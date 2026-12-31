@@ -152,6 +152,8 @@ pub struct Text { pub field: str, pub text: str, pub open: Option<str> = .None }
 /// public keys, for the vault and for devices that may read the entry by themselves.
 pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypto.Crypto } fails { Problem } {
     if is_open_field(t.field) { return Value { open: .Some(t.text.clone()) } }
+    // A value that is only said in the open, such as a field that points to another or a yes.
+    if t.text.is_empty() && t.open.is_some() { return Value { open: t.open.clone() } }
     let context = std.bytes.of_str("${s.id}|$id|$entry|${t.field}")
     let value = Value { open: t.open.clone() }
     try {

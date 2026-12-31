@@ -4,7 +4,8 @@
 namespace app
 
 /// One field to write. Only some are stored in the open: see `vault.is_open_field`.
-pub struct Change { pub name: str, pub value: str }
+/// `kind` is only for a field of one's own: `text`, `hidden`, `boolean` or `linked`.
+pub struct Change { pub name: str, pub value: str, pub kind: str = "" }
 
 /// What opened values are for.
 @derive(Copy, Eq)
@@ -369,7 +370,7 @@ priv fn make(url: str, code: str, keys: vault.Keys, name: str) -> vault.State ne
     s
 }
 
-priv fn text_of(c: Change) -> vault.Text { vault.Text { field: c.name.clone(), text: c.value.clone(), open: if c.name == "number" { .Some(card_end(c.value)) } else { .None } } }
+priv fn text_of(c: Change) -> vault.Text { vault.text_of(c.name, c.value, c.kind) }
 
 priv fn write_field(mut s: vault.State, me: vault.Me, entry: str, c: Change) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     if c.value.is_empty() { empty(mut s, me, entry, c.name)? } else { s.set(me, entry, text_of(c))? }
@@ -383,13 +384,6 @@ priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { 
 priv fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
     let found = sync.tickets(mut s, me)?
     tell(d, .Asked { all: [ask_of(s, t) for t in found] })
-}
-
-/// What everyone may see of a card's number.
-priv fn card_end(number: str) -> str {
-    let digits = number.replace(" ", "").replace("-", "")
-    if digits.len() < 8 || !digits.is_char_boundary(digits.len() - 4) { return "••••" }
-    "•••• ${digits[digits.len() - 4..]}"
 }
 
 /// The encrypted fields of an entry, or only the one named `field`. Files stay closed.

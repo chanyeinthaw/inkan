@@ -82,6 +82,8 @@ nonisolated enum Agents: Codable, Hashable {
 nonisolated struct Value: Codable, Hashable {
     var name: String
     var value: String
+    /// Of a field of one's own: `text`, `hidden`, `boolean` or `linked`.
+    var kind: String? = nil
 }
 
 nonisolated struct Version: Codable, Identifiable, Hashable {

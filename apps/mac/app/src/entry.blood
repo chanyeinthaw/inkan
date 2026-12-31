@@ -130,6 +130,10 @@ priv fn field_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry, name: str, is_fi
         line(mut v, "n", field_label(name), 13.0, SANS, k.ink)
         if !is_sealed(e, name) {
             if name == "urls" { return sites_draw(k, mut v, open) }
+            if name.starts_with("x:") && (open.starts_with("boolean:") || open.starts_with("linked:")) {
+                let (kind, value) = extra_of(open, .None)
+                return line_end(mut v, "v", if kind == "boolean" { if value == "true" { "Yes" } else { "No" } } else { "Linked to ${if value == "password" { "Password" } else { "Username" }}" }, 13.0, SANS, k.dim)
+            }
             line_end(mut v, "v", open, 13.0, SANS, k.dim)
             return icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: open.clone() })
         }

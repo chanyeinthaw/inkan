@@ -28,7 +28,7 @@ pub struct Form {
 pub struct Part { pub name: str = "", pub value: str = "", pub format: str = "", pub old: Option<(str, str, str)> = .None }
 
 /// A field of the owner's own. `old` is how it was, and none when it is new.
-pub struct Extra { pub name: str = "", pub value: str = "", pub old: Option<(str, str)> = .None }
+pub struct Extra { pub name: str = "", pub value: str = "", pub kind: str = "text", pub old: Option<(str, str, str)> = .None }
 
 @derive(Copy)
 pub enum PartField { Name, Value, Format }
@@ -39,6 +39,8 @@ pub enum FormMsg {
     AddUrl
     DropUrl { at: u64 }
     Extra { at: u64, is_name: bool, text: str }
+    ExtraKind { at: u64 }
+    ExtraSwitch { at: u64 }
     AddExtra
     DropExtra { at: u64 }
     Favourite
@@ -82,16 +84,18 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     let parts: Vec<Part> = []
     let extras: Vec<Extra> = []
     for c in values {
-        if c.name.starts_with("x:") {
-            extras.push(Extra { name: c.name[2..].clone(), value: c.value.clone(), old: .Some((c.name[2..].clone(), c.value.clone())) })
-            continue
-        }
+        if c.name.starts_with("x:") { continue }
         if kind == "pair" && c.name.starts_with(vault.PART) {
             let (name, format) = (c.name[vault.PART.len()..].clone(), e.open("${vault.FORMAT}${c.name}"))
             parts.push(Part { name: name.clone(), value: c.value.clone(), format: format.clone(), old: .Some((name, c.value.clone(), format)) })
         } else if !names.contains(c.name) { names.push(c.name.clone()) }
     }
     if !e.open("hint").is_empty() { names.push("hint") }
+    for n in e.fields.keys() {
+        if !n.starts_with("x:") || e.open(n).is_empty() { continue }
+        let (kind, value) = extra_of(e.open(n), value_of(values, n))
+        extras.push(Extra { name: n[2..].clone(), value: value.clone(), kind: kind.clone(), old: .Some((n[2..].clone(), value, kind)) })
+    }
     let fields: Vec<Change> = []
     for n in names {
         let value = value_of(values, n) ?? e.open(n)
@@ -166,6 +170,15 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
         .Url { at, text } => f.urls[at] = text.clone(),
         .AddUrl => f.urls.push(""),
         .DropUrl { at } => { let _ = f.urls.try_remove(at) },
+        .ExtraKind { at } => {
+            let next = match f.extras[at].kind { "text" => "hidden", "hidden" => "boolean", "boolean" => "linked", _ => "text" }
+            f.extras[at].kind = next.clone()
+            f.extras[at].value = match next { "boolean" => "false", "linked" => "username", _ => "" }
+        },
+        .ExtraSwitch { at } => {
+            let x = f.extras[at].clone()
+            f.extras[at].value = match x.kind { "boolean" => if x.value == "true" { "false" } else { "true" }, _ => if x.value == "username" { "password" } else { "username" } }
+        },
         .Extra { at, is_name, text } => if is_name { f.extras[at].name = text.clone() } else { f.extras[at].value = text.clone() },
         .AddExtra => f.extras.push(Extra {}),
         .DropExtra { at } => {
@@ -220,18 +233,19 @@ priv fn extra_changes(mut f: Form, mut changes: Vec<Change>) {
     let names: Vec<str> = []
     for x in f.extras {
         let name = x.name.trim().clone()
+        let is_plain = x.kind == "boolean" || x.kind == "linked"
         if name.is_empty() && x.value.is_empty() { continue }
-        if name.is_empty() || x.value.is_empty() || names.contains(name) || name.contains(":") { return f.error = "Give each field a name of its own, and a value" }
+        if name.is_empty() || (x.value.is_empty() && !is_plain) || names.contains(name) || name.contains(":") { return f.error = "Give each field a name of its own, and a value" }
         names.push(name)
     }
     for x in f.extras {
         let name = x.name.trim().clone()
         if name.is_empty() { continue }
         let is_same = x.old is .Some(o) && o.0 == name
-        if x.old is .Some(o) && !is_same && !names.contains(o.0) { changes.push(Change { name: "x:${o.0}", value: "" }) }
-        if !(is_same && x.old is .Some(o) && o.1 == x.value) { changes.push(Change { name: "x:$name", value: x.value.clone() }) }
+        if x.old is .Some(o) && !is_same && !names.contains(o.0) { changes.push(Change { name: "x:${o.0}", value: "", kind: "text" }) }
+        if !(is_same && x.old is .Some(o) && o.1 == x.value && o.2 == x.kind) { changes.push(Change { name: "x:$name", value: x.value.clone(), kind: x.kind.clone() }) }
     }
-    for g in f.gone { if !names.contains(g) { changes.push(Change { name: "x:$g", value: "" }) } }
+    for g in f.gone { if !names.contains(g) { changes.push(Change { name: "x:$g", value: "", kind: "text" }) } }
 }
 
 /// A value that got another name moves to another field.
@@ -346,7 +360,17 @@ priv fn urls_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
     }
 }
 
-/// Fields of the owner's own, kept encrypted.
+/// What a custom field is, in words.
+pub fn kind_label(kind: str) -> str { match kind { "hidden" => "Hidden", "boolean" => "Checkbox", "linked" => "Linked", _ => "Text" } }
+
+/// The kind and value that a field of one's own says in the open, or that was read.
+pub fn extra_of(open: str, secret: Option<str>) -> (str, str) {
+    if open.starts_with("boolean:") { return ("boolean", open["boolean:".len()..].clone()) }
+    if open.starts_with("linked:") { return ("linked", open["linked:".len()..].clone()) }
+    (if open == "hidden" { "hidden" } else { "text" }, secret.clone() ?? "")
+}
+
+/// Fields of the owner's own. What kind each is, is public, and the value is encrypted unless there is nothing to hide.
 priv fn extras_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
     if !f.extras.is_empty() {
         v.col("extras-s", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
@@ -357,7 +381,18 @@ priv fn extras_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
                     v.row("n", ui.Box { w: px(110.0) }) { mut v =>
                         field(k, mut v, "name", "Name", f.extras[i].name, SANS, false, |move t| .Form { m: .Extra { at: i, is_name: true, text: t } })
                     }
-                    field(k, mut v, "value", "Value", f.extras[i].value, MONO, false, |move t| .Form { m: .Extra { at: i, is_name: false, text: t } })
+                    button(k, mut v, "kind", kind_label(f.extras[i].kind), 0, .No, .Hug, true, .Form { m: .ExtraKind { at: i } })
+                    match f.extras[i].kind {
+                        "boolean" => {
+                            grow(mut v, "g")
+                            toggle(k, mut v, "on", f.extras[i].value == "true", .Form { m: .ExtraSwitch { at: i } })
+                        },
+                        "linked" => {
+                            grow(mut v, "g")
+                            button(k, mut v, "to", if f.extras[i].value == "password" { "Password" } else { "Username" }, I_LINK, .Bare, .Hug, true, .Form { m: .ExtraSwitch { at: i } })
+                        },
+                        _ => field(k, mut v, "value", "Value", f.extras[i].value, MONO, f.extras[i].kind == "hidden", |move t| .Form { m: .Extra { at: i, is_name: false, text: t } }),
+                    }
                     icon_button(k, mut v, "drop", I_X, 13.0, .Form { m: .DropExtra { at: i } })
                 }
             }

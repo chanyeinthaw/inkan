@@ -87,13 +87,13 @@ priv fn save_entry(q: Save) -> Ref needs { crypto.Crypto, vault.Log, std.sys.Clo
     let me = need_me()?
     let s = vault.load()?
     if q.id is .Some(id) {
-        for f in q.fields { s.edit(me, id, f.name, f.value)? }
+        for f in q.fields { s.edit(me, id, f)? }
         return Ref { id: id.clone() }
     }
     for needed in ["kind", "title"] {
         if !q.fields.any({ f => f.name == needed && !f.value.trim().is_empty() }) { fail vault.problem("An entry needs a $needed") }
     }
-    Ref { id: s.add(me, [vault.text_of(f.name, f.value) for f in q.fields if !f.value.is_empty()])? }
+    Ref { id: s.add(me, [vault.text_of(f.name, f.value, f.kind) for f in q.fields if !f.value.is_empty()])? }
 }
 
 @derive(std.Json)
@@ -181,7 +181,7 @@ priv struct FileRef { priv id: str, priv file: str }
 
 priv fn remove_file(q: FileRef) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let s = vault.load()?
-    s.edit(need_me()?, q.id, "file:${q.file}", "")?
+    s.edit(need_me()?, q.id, vault.Plain { name: "file:${q.file}", value: "" })?
     Nothing {}
 }
 

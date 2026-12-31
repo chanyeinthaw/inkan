@@ -3,10 +3,19 @@ namespace vault
 
 /// One field's text, open or decrypted.
 @derive(std.Json)
-pub struct Plain { pub name: str, pub value: str }
+pub struct Plain { pub name: str, pub value: str, @std.Json(omit_empty) pub kind: str = "" }
 
-/// What to write into `field`. A card keeps its last digits in the open, to tell it from others.
-pub fn text_of(field: str, value: str) -> Text {
+/// What to write into `field`. A card keeps its last digits in the open, to tell it from others. A field of one's own,
+/// `x:<name>`, has a `kind` that anyone may see: `text` and `hidden` keep the value encrypted, `boolean` is `true` or
+/// `false` and `linked` is `username` or `password`, both in the open.
+pub fn text_of(field: str, value: str, kind: str) -> Text {
+    if field.starts_with("x:") {
+        return match kind {
+            "boolean" => Text { field: field.clone(), text: "", open: .Some("boolean:$value") },
+            "linked" => Text { field: field.clone(), text: "", open: .Some("linked:$value") },
+            _ => Text { field: field.clone(), text: value.clone(), open: .Some(if kind == "hidden" { "hidden" } else { "text" }) },
+        }
+    }
     Text { field: field.clone(), text: value.clone(), open: if field == "number" { .Some(card_end(value)) } else { .None } }
 }
 
@@ -17,8 +26,8 @@ priv fn card_end(number: str) -> str {
 }
 
 /// Writes a field as an approver typed it. An empty one has nothing left to hide, so it is stored in the open.
-pub fn State.edit(mut s: State, me: Me, entry: str, field: str, value: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    if value.is_empty() { s.set_value(me, new_id()?, entry, field, Value { open: .Some("") })? } else { s.set(me, entry, text_of(field, value))? }
+pub fn State.edit(mut s: State, me: Me, entry: str, p: Plain) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if p.value.is_empty() { s.set_value(me, new_id()?, entry, p.name, Value { open: .Some("") })? } else { s.set(me, entry, text_of(p.name, p.value, p.kind))? }
 }
 
 /// The text of the current version of a field, or of `version`. Only an encrypted one needs `keys`.

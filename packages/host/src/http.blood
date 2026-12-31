@@ -31,3 +31,9 @@ priv fn exchange(q: fetch.Request) -> fetch.Response needs { Ffi, std.sys.Poll }
     for h in meta.headers { headers.push((h[0].clone(), h[1].clone())) }
     fetch.Response { status: meta.status, url: meta.url.clone(), headers, body: raw.slice(body_at, raw.len()) }
 }
+
+/// The icon of a website as a small PNG, found on the site itself. Only for public sites: names that lead inside
+/// are refused.
+pub fn site_icon(site: str) -> Vec<u8> needs { Ffi, std.sys.Poll } fails { Failure } {
+    wait_job(take_reply(Ffi.icon(std.bytes.of_str(site)))?)?
+}

@@ -45,7 +45,6 @@ struct Pages<First: View>: View {
                     case .devices: DevicesPage()
                     case .generator: GeneratorPage()
                     case .unattended: UnattendedPage()
-                    case .backups: BackupsPage()
                     case .trash: TrashPage()
                     case .settings: SettingsPage()
                     }

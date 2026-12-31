@@ -142,7 +142,7 @@ priv fn ask_write(q: AskWrite) -> Asked needs { crypto.Crypto, sync.Wire, vault.
     let s = vault.load()?
     let _ = sync.run(mut s, me)?
     if q.fields.is_empty() { fail vault.problem("There is nothing to change") }
-    send_request(mut s, me, approval.ask(s, me, [], approval.writes_of(s, q.id, [vault.text_of(f.name, f.value) for f in q.fields])?, "", "", q.site)?)?
+    send_request(mut s, me, approval.ask(s, me, [], approval.writes_of(s, q.id, [vault.text_of(f.name, f.value, f.kind) for f in q.fields])?, "", "", q.site)?)?
 }
 
 priv fn ask_vault() -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {

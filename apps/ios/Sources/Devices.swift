@@ -45,7 +45,7 @@ struct DevicesPage: View {
             if !devices.isEmpty {
                 Card {
                     ForEach(devices) { device in
-                        Button { opened = device } label: { Line(device.name, device.isThis ? "This iPhone" : device.isPrimary ? "Primary" : "", icon: device.kind.icon, style: .color) }.buttonStyle(.plain)
+                        Button { opened = device } label: { DeviceRow(device: device) }.buttonStyle(.plain)
                     }
                 }
             }
@@ -56,6 +56,41 @@ struct DevicesPage: View {
         .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("Add Device", "scan") { isScanning = true } } } }
         .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
         .sheet(item: $opened) { DeviceSheet(device: $0) }
+    }
+}
+
+/// A device in a list: what it is, what it may do, and what it is to this vault.
+private struct DeviceRow: View {
+    let device: Device
+
+    private var role: (text: String, tint: Color)? {
+        if device.isThis { return ("This \(device.kind == .iphone ? "iPhone" : "device")", .secondary) }
+        if device.isPrimary { return ("Primary", .seal) }
+        if device.url != nil { return ("Standby", .link) }
+        return nil
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Icon(name: device.kind.icon, style: .color, side: 30)
+                .frame(width: 46, height: 46)
+                .background(Color.page, in: .rect(cornerRadius: 13))
+                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.08)) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name).fontWeight(.medium).lineLimit(1)
+                Text([device.kind.name, device.isApprover ? "Approves" : nil].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let role {
+                Text(role.text).font(.caption.weight(.semibold)).foregroundStyle(role.tint)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(role.tint.opacity(0.12), in: .capsule)
+            }
+            Icon(name: "chev", side: 17).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .contentShape(.rect)
     }
 }
 
@@ -105,7 +140,11 @@ private struct DeviceSheet: View {
     @State private var action = Action()
     @State private var isRemoving = false
     @State private var isPromoting = false
+    @State private var isAskingAddress = false
     @State private var url = ""
+
+    /// Only these can serve a vault, and so wait to take over.
+    private var canServe: Bool { (device.kind == .cli || device.kind == .mac) && !device.isPrimary }
 
     var body: some View {
         FittedSheet {
@@ -118,6 +157,12 @@ private struct DeviceSheet: View {
                 Line(label: "Key") { Text(device.fingerprint).font(.callout.monospaced()) }
                 Line("Can approve", device.isApprover ? "Yes" : "No")
                 if device.isPrimary { Line("Primary", device.url ?? "") }
+                if canServe {
+                    Toggle("Standby", isOn: .init { device.url != nil } set: { isOn in
+                        if isOn { (url, isAskingAddress) = ("", true) } else { run("End standby of \(device.name)") { try await $0.setStandby(device.id, url: "", keys: $1) } }
+                    })
+                    .tint(.green).padding(.horizontal, 16).frame(minHeight: 50).disabled(!vault.keys.isHere || device.isThis)
+                }
             }
             if vault.keys.isHere, !device.isPrimary, !device.isThis {
                 HStack(spacing: 10) {
@@ -132,6 +177,11 @@ private struct DeviceSheet: View {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { run("Remove \(device.name)") { try await $0.removeDevice(device.id, keys: $1) } }
         }
+        .alert("Address of \(device.name)", isPresented: $isAskingAddress) {
+            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            Button("Turn On") { run("Make \(device.name) a standby") { try await $0.setStandby(device.id, url: address(url), keys: $1) } }.disabled(url.isEmpty)
+        }
         .alert("Address of \(device.name)", isPresented: $isPromoting) {
             TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Cancel", role: .cancel) {}
@@ -145,43 +195,6 @@ private struct DeviceSheet: View {
             try await vault.change(reason, work)
             close()
         }
-    }
-}
-
-/// The standbys, which hold a copy of the vault and can become the primary.
-struct BackupsPage: View {
-    @Environment(Vault.self) private var vault
-    @State private var action = Action()
-    @State private var chosen: Device?
-    @State private var url = ""
-
-    var body: some View {
-        let devices = vault.devices.filter { ($0.kind == .cli || $0.kind == .mac) && !$0.isPrimary }
-        CardPage {
-            if !devices.isEmpty {
-                Card {
-                    ForEach(devices) { device in
-                        Toggle(isOn: .init { device.url != nil } set: { isOn in
-                            if isOn { (url, chosen) = ("", device) } else { set(device, "") }
-                        }) { DeviceLabel(name: device.name, kind: device.kind) }
-                            .tint(.green).padding(.horizontal, 16).frame(minHeight: 50).disabled(!vault.keys.isHere)
-                    }
-                }
-            }
-        }
-        .overlay { if devices.isEmpty { Text("No Devices").foregroundStyle(.secondary) } }
-        .onPage()
-        .acting(action)
-        .navigationTitle("Backups")
-        .alert("Address of \(chosen?.name ?? "")", isPresented: .init { chosen != nil } set: { if !$0 { chosen = nil } }, presenting: chosen) { device in
-            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Cancel", role: .cancel) {}
-            Button("Turn On") { set(device, address(url)) }.disabled(url.isEmpty)
-        }
-    }
-
-    private func set(_ device: Device, _ url: String) {
-        action.run { try await vault.change("Change Backups") { try await $0.setStandby(device.id, url: url, keys: $1) } }
     }
 }
 

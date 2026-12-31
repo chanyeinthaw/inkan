@@ -54,6 +54,17 @@ struct EntryPage: View {
                     if !entry.format(field).isEmpty { Line("Format", entry.format(field)) }
                 }
             }
+            // Fields of one's own that have nothing to hide.
+            let own = entry.fields.filter { $0.name.hasPrefix("x:") && !$0.isSealed && ($0.open ?? "").contains(":") }
+            if !own.isEmpty {
+                Card {
+                    ForEach(own, id: \.name) { field in
+                        let open = field.open ?? ""
+                        let value = String(open.drop { $0 != ":" }.dropFirst())
+                        Line(fieldName(field.name), open.hasPrefix("boolean:") ? (value == "true" ? "Yes" : "No") : "Linked to \(value.capitalized)")
+                    }
+                }
+            }
             if !entry.urls.isEmpty || !entry.files.isEmpty || !entry.tags.isEmpty {
                 Card {
                     ForEach(entry.urls, id: \.self) { url in

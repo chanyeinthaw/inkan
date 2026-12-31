@@ -8,9 +8,14 @@ private struct Part {
 }
 
 /// A field of the owner's own, kept encrypted as `x:<name>`.
-private struct Extra {
+private struct Extra: Equatable {
     var name = ""
     var value = ""
+    /// Anyone may see what it is: `text` and `hidden` keep the value encrypted, a `boolean` is `true` or `false`, and a
+    /// `linked` field points to `username` or `password`.
+    var kind = "text"
+
+    static let kinds = [("text", "Text"), ("hidden", "Hidden"), ("boolean", "Checkbox"), ("linked", "Linked")]
 }
 
 /// Makes an entry, or changes one.
@@ -20,6 +25,7 @@ struct EntryForm: View {
     private let id: String?
     /// The fields as they were, of which only changed ones are saved.
     private let before: [String: String]
+    private let wasExtras: [Extra]
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var fields: [String: String]
@@ -42,6 +48,7 @@ struct EntryForm: View {
         websites = [""]
         parts = [Part(), Part()]
         extras = []
+        wasExtras = []
         isGenerating = kind == .login
     }
 
@@ -58,7 +65,16 @@ struct EntryForm: View {
         websites = entry.urls + [""]
         let found = values.keys.filter { $0.hasPrefix("part:") }.sorted().map { Part(name: String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
         parts = Array((found + [Part(), Part()]).prefix(max(2, found.count)))
-        extras = values.keys.filter { $0.hasPrefix("x:") }.sorted().map { Extra(name: String($0.dropFirst(2)), value: values[$0] ?? "") }
+        let own = entry.fields.filter { $0.name.hasPrefix("x:") }.map { field -> Extra in
+            let open = field.open ?? ""
+            let name = String(field.name.dropFirst(2))
+            if open.hasPrefix("boolean:") { return Extra(name: name, value: String(open.dropFirst(8)), kind: "boolean") }
+            if open.hasPrefix("linked:") { return Extra(name: name, value: String(open.dropFirst(7)), kind: "linked") }
+            return Extra(name: name, value: values[field.name] ?? "", kind: open == "hidden" ? "hidden" : "text")
+        }
+        .filter { !$0.name.isEmpty }.sorted { $0.name < $1.name }
+        extras = own
+        wasExtras = own
         isGenerating = false
     }
 
@@ -105,13 +121,7 @@ struct EntryForm: View {
                     Button { isImporting = true } label: { Line("Add File", icon: "clip") }.buttonStyle(.plain)
                 }
                 Card {
-                    ForEach(extras.indices, id: \.self) { at in
-                        HStack(spacing: 8) {
-                            FieldLine(label: "Name", text: $extras[at].name, prompt: "Field")
-                            FieldLine(label: "Value", text: $extras[at].value, isMono: true)
-                            RowButton("Remove field", "x") { extras.remove(at: at) }
-                        }
-                    }
+                    ForEach(extras.indices, id: \.self) { at in extraRow(at) }
                     Button { extras.append(Extra()) } label: { Line("Add Field", icon: "plus") }.buttonStyle(.plain)
                 }
                 Card { Toggle("Favourite", isOn: .init { self["favourite"] == "1" } set: { fields["favourite"] = $0 ? "1" : "" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50) }
@@ -137,6 +147,36 @@ struct EntryForm: View {
     }
 
     /// Whether both values of a pair are there, each with a name of its own.
+    /// A field of one's own: its name and kind, then a value that fits the kind.
+    @ViewBuilder private func extraRow(_ at: Int) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                FieldLine(label: "Name", text: $extras[at].name, prompt: "Field name")
+                Menu {
+                    Picker("Type", selection: $extras[at].kind) { ForEach(Extra.kinds, id: \.0) { Text($0.1).tag($0.0) } }
+                } label: {
+                    HStack(spacing: 4) { Text(Extra.kinds.first { $0.0 == extras[at].kind }?.1 ?? "Text"); Icon(name: "sort", side: 14) }
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                }
+                RowButton("Remove field", "x") { extras.remove(at: at) }
+            }
+            switch extras[at].kind {
+            case "boolean":
+                Toggle("Value", isOn: .init { extras[at].value == "true" } set: { extras[at].value = $0 ? "true" : "false" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            case "linked":
+                Picker("Linked to", selection: $extras[at].value) { Text("Username").tag("username"); Text("Password").tag("password") }
+                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
+            default:
+                if extras[at].kind == "hidden" {
+                    SecureField("Value", text: $extras[at].value).font(.body.monospaced()).padding(.horizontal, 16).frame(minHeight: 50)
+                } else { FieldLine(label: "Value", text: $extras[at].value, isMono: true) }
+            }
+        }
+        .onChange(of: extras[at].kind) { _, kind in
+            if kind == "boolean" { extras[at].value = "false" } else if kind == "linked" { extras[at].value = "username" } else if ["true", "false", "username", "password"].contains(extras[at].value) { extras[at].value = "" }
+        }
+    }
+
     private var hasExtras: Bool { !extras.contains { $0.name.isEmpty != $0.value.isEmpty } && Set(extras.filter { !$0.name.isEmpty }.map(\.name)).count == extras.filter { !$0.name.isEmpty }.count }
 
     private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty || $0.value.isEmpty } && Set(parts.map(\.name)).count == parts.count }
@@ -190,10 +230,10 @@ struct EntryForm: View {
                 after["format:part:\(part.name)"] = part.format
             }
         }
-        // A renamed or removed field is emptied, and the others are written.
-        for name in before.keys where name.hasPrefix("x:") { after[name] = "" }
-        for extra in extras where !extra.name.isEmpty { after["x:\(extra.name)"] = extra.value }
         var changed = after.filter { $0.value != before[$0.key] ?? "" }.map { Value(name: $0.key, value: $0.value) }
+        // A renamed or removed field is emptied, and a new or changed one is written.
+        for old in wasExtras where !extras.contains(where: { $0.name == old.name }) { changed.append(Value(name: "x:\(old.name)", value: "", kind: "text")) }
+        for extra in extras where !extra.name.isEmpty && !wasExtras.contains(extra) { changed.append(Value(name: "x:\(extra.name)", value: extra.value, kind: extra.kind)) }
         if id == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
         try await vault.change { core in
             if made == nil { made = changed.isEmpty ? id : try await core.save(id: id, fields: changed) }

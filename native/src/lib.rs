@@ -5,6 +5,8 @@ mod crypto;
 #[cfg(feature = "host")]
 mod http;
 #[cfg(feature = "host")]
+mod icon;
+#[cfg(feature = "host")]
 mod job;
 #[cfg(feature = "host")]
 mod qr;
