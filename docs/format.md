@@ -84,11 +84,13 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 
 | Field | Value | |
 | --- | --- | --- |
-| `kind` | open | `login`, `card`, `note` or `secret` |
+| `kind` | open | `login`, `secret` (one `value`), `pair` (two `part:<name>`), `card` or `note` |
 | `title`, `key`, `username`, `hint` | open | `key` is the path that commands use, such as `cloudflare/api-token` |
 | `urls`, `tags` | open | One per line |
 | `agents` | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
 | `trashed` | open | `1` or empty |
+| `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
+| `part:<name>` | sealed | One value of a pair. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID` |
 | `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's key |
 | `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |
 

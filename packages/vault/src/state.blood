@@ -59,9 +59,14 @@ pub fn State.new() -> State {
 @derive(Eq, Show)
 pub enum Refusal { Damaged, OtherVault, UnknownAuthor, BadSignature, NotAllowed, Removed, Replaced, Erased }
 
+/// Before the name of an encrypted field: what its value looks like, so that agents know without reading it.
+pub const FORMAT: str = "format:"
+/// Before the name of one value of a pair, which is also its environment variable.
+pub const PART: str = "part:"
+
 /// Everything that is stored in the open. The rest is encrypted.
 pub fn is_open_field(field: str) -> bool {
-    match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "agents" | "trashed" => true, _ => false }
+    match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "agents" | "trashed" => true, _ => field.starts_with(FORMAT) }
 }
 
 /// Reads an item from elsewhere and checks that its author wrote it and may do so. It is not applied yet.
