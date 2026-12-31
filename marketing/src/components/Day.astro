@@ -8,11 +8,11 @@ const reads = [8.5, 9.6, 11.1, 12.3, 14, 15.2, 16.2, 18.1, 19.3]
 
 <div class="day" id="day">
   <div class="day-row">
-    <div><h3>Ask each time</h3></div>
+    <div><h3>Ask each time</h3><p>Approve each use of a production key.</p></div>
     <div class="line each">{reads.map(h => <i class="ink" style={`left:${at(h)}`} />)}</div>
   </div>
   <div class="day-row">
-    <div><h3>Set a time limit</h3></div>
+    <div><h3>Set a time limit</h3><p>Allow a day of testing. End access early when you finish.</p></div>
     <div class="line" id="cache" data-start={START} data-hours={HOURS}>
       <span class="band" style={`left:${at(8.5)};--end:${at(16.5)}`}></span>
       {reads.slice(1).map(h => <b style={`left:${at(h)}`} data-at={h} class:list={{ asks: h > 16.5 }} />)}
@@ -22,7 +22,7 @@ const reads = [8.5, 9.6, 11.1, 12.3, 14, 15.2, 16.2, 18.1, 19.3]
     </div>
   </div>
   <div class="day-row">
-    <div><h3>Allow trusted devices</h3></div>
+    <div><h3>Allow trusted devices</h3><p>Let your backup server run overnight without waking you.</p></div>
     <div class="line">{reads.map(h => <b style={`left:${at(h)}`} />)}</div>
   </div>
   <div class="day-row hours" aria-hidden="true">

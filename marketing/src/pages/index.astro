@@ -4,10 +4,11 @@ import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wg
 import Apps from '../components/Apps.astro'
 import Day from '../components/Day.astro'
 import Logo from '../components/Logo.astro'
+import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
 import Status from '../components/Status.astro'
 
-const description = 'Choose which passwords and API keys your AI agents can use and for how long.'
+const description = 'Give an AI agent the API key it needs without pasting it into chat. Review the request on your Mac or iPhone and decide how long to allow access.'
 ---
 
 <!doctype html>
@@ -35,20 +36,36 @@ const description = 'Choose which passwords and API keys your AI agents can use 
     <main id="main">
       <section class="wrap hero">
         <div class="pitch">
-          <h1>A self-hosted password manager.</h1>
+          <h1>A password manager for you and your agents.</h1>
           <p>{description}</p>
         </div>
         <Stage />
       </section>
 
       <section class="wrap">
-        <h2>Agent access</h2>
+        <div class="intro">
+          <h2>Set access for each secret</h2>
+          <p>Agents can save new secrets on their own. Changing an existing password or key always needs your approval.</p>
+        </div>
         <Day />
       </section>
 
       <section class="wrap">
-        <h2>Mac, iPhone and browser</h2>
+        <div class="intro">
+          <h2>Everyday logins</h2>
+          <p>Fill a login in your browser, look up a password offline on your phone, or restore an earlier version on your Mac.</p>
+        </div>
         <Apps />
+      </section>
+
+      <section class="server">
+        <div class="wrap">
+          <div class="intro">
+            <h2>Host your own vault</h2>
+            <p>Your server can see names, websites and usernames. Passwords and keys stay encrypted. Pick a secret to see what an approved agent receives.</p>
+          </div>
+          <ServerView />
+        </div>
       </section>
     </main>
 
@@ -60,6 +77,7 @@ const description = 'Choose which passwords and API keys your AI agents can use 
     <script>
       import '../scripts/stage'
       import '../scripts/day'
+      import '../scripts/server'
     </script>
   </body>
 </html>
