@@ -1,0 +1,5 @@
+---
+import { release } from '../release'
+---
+
+{release.state === 'soon' ? <span class="status">Coming soon</span> : <code class="status">{release.install}</code>}

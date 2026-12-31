@@ -1,0 +1,27 @@
+---
+/** A vault as the server has it. Pressing a line approves that one value. */
+import { createHash } from 'node:crypto'
+const entries = [
+  { name: 'aws/prod', value: 'wJalrXUtnFEMIK7MDENG' },
+  { name: 'mail/smtp', value: 'tidal-Quartz-48-fern' },
+  { name: 'atlas/database', value: '9fJx!2mQvT7-bLw' },
+  { name: 'atlas/signing-key', value: 'mika-5Hq0Zt-atlas' },
+  { name: 'bank/login', value: 'hV7!qRt2mZ-xKw94bE' },
+  { name: 'home/wifi', value: 'seventeen paper boats' },
+]
+const sealed = (name: string) => createHash('sha512').update(name).digest('base64').replaceAll('=', '') + createHash('sha512').update(`${name}.`).digest('base64').replaceAll('=', '')
+---
+
+<ul class="rows" id="rows">
+  {
+    entries.map(e => (
+      <li>
+        <button aria-label={`Approve ${e.name}`} data-open={e.value}>
+          <span class="row-name">{e.name}</span>
+          <span class="row-value">{sealed(e.name)}</span>
+          <i class="ink" />
+        </button>
+      </li>
+    ))
+  }
+</ul>

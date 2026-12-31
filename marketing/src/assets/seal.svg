@@ -1,0 +1,25 @@
+<!-- The impression of the made-up owner's seal: "Mika" in folded seal script. `scripts/seal.sh` renders it to seal.webp. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="1200" height="1200">
+  <defs>
+    <filter id="press" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="3" seed="4" result="edge" />
+      <feDisplacementMap in="SourceGraphic" in2="edge" scale=".36" result="cut" />
+      <feTurbulence type="fractalNoise" baseFrequency="2.6" numOctaves="2" seed="9" />
+      <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -13 0 0 0 9.9" result="grain" />
+      <feTurbulence type="fractalNoise" baseFrequency=".09" numOctaves="3" seed="21" />
+      <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 -2.2 0 0 2.2" result="pool" />
+      <feComposite in="cut" in2="grain" operator="in" result="speckled" />
+      <feComposite in="speckled" in2="pool" operator="in" />
+    </filter>
+    <mask id="carving">
+      <rect x="1" y="1" width="34" height="34" rx="2.4" fill="#fff" />
+      <g fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="square">
+        <path transform="translate(4.2 4.2)" d="M0 12V0H12V12M6 0V12M3 12V3M9 12V3" />
+        <path transform="translate(19.8 4.2)" d="M0 0H12M0 12H12M6 0V12M0 3H3V9H0M12 3H9V9H12" />
+        <path transform="translate(4.2 19.8)" d="M0 0V12M12 0V3H3V6H12M0 6H3M3 9H12V12M3 6V12" />
+        <path transform="translate(19.8 19.8)" d="M0 12V0H12V12M0 6H12M3 3H9M3 12V9H9V12" />
+      </g>
+    </mask>
+  </defs>
+  <g filter="url(#press)"><rect width="36" height="36" mask="url(#carving)" /></g>
+</svg>

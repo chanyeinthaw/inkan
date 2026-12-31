@@ -1,0 +1,10 @@
+---
+/** The logo, everywhere on the site. A placeholder: replace it together with public/favicon.svg. */
+type Props = { size?: number }
+const { size = 24 } = Astro.props
+---
+
+<svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
+  <rect x="4.5" y="4.5" width="23" height="23" rx="3.5" stroke="currentColor" stroke-width="3"></rect>
+  <rect x="11.5" y="11.5" width="9" height="9" rx="1.2" fill="currentColor"></rect>
+</svg>

@@ -1,0 +1,7 @@
+# Its own workspace, so the extension's lockfile and builds never see it.
+packages:
+  - .
+
+allowBuilds:
+  esbuild: true
+  sharp: true
