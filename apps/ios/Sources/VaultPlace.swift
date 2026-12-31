@@ -5,12 +5,20 @@ struct VaultPlace: View {
     @State private var kind: EntryKind?
     @State private var search = ""
     @State private var new: EntryKind?
+    /// Whether entries are under the kinds, which then have a line below them.
+    @State private var isScrolled = false
+    @Environment(\.displayScale) private var scale
 
     var body: some View {
         Pages(place: .vault) {
             ScrollView { EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair }) }
                 .scrollDismissesKeyboard(.immediately)
-                .safeAreaInset(edge: .top, spacing: 0) { KindTabs(kind: $kind) }
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, isUnder in isScrolled = isUnder }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    KindTabs(kind: $kind)
+                        .background { Color.page.ignoresSafeArea(edges: .top) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
+                }
                 .background(Color.page.ignoresSafeArea())
                 .dock {
                     if search.isEmpty { WaitingCard() }
