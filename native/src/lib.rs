@@ -65,6 +65,10 @@ pub unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } }
 }
 
+pub fn utf8(bytes: &[u8]) -> Result<&str, Failure> {
+    std::str::from_utf8(bytes).map_err(|_| Failure::new(ERR_INTERNAL, "text is not UTF-8"))
+}
+
 /// The byte length of a reply, or 0 for an unknown handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn inkan_buf_len(handle: u64) -> u64 {

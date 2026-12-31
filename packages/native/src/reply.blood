@@ -5,8 +5,19 @@ namespace native
 pub shareable extern service Ffi {
     priv fn buf_len(handle: u64) -> u64 = "inkan_buf_len";
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
-    priv fn xchacha_seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "inkan_xchacha_seal";
-    priv fn xchacha_open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "inkan_xchacha_open";
+    priv fn phrase_new() -> u64 = "inkan_phrase_new";
+    priv fn phrase_words() -> u64 = "inkan_phrase_words";
+    priv fn phrase_secrets(text: [u8]) -> u64 = "inkan_phrase_secrets";
+    priv fn random(len: u32) -> u64 = "inkan_random";
+    priv fn sha256(data: [u8]) -> u64 = "inkan_sha256";
+    priv fn seal(key: [u8], data: [u8], header: [u8]) -> u64 = "inkan_seal";
+    priv fn open(key: [u8], sealed: [u8], header: [u8]) -> u64 = "inkan_open";
+    priv fn box_public(secret: [u8]) -> u64 = "inkan_box_public";
+    priv fn lock(public: [u8], data: [u8], context: [u8]) -> u64 = "inkan_lock";
+    priv fn unlock(secret: [u8], lock: [u8], context: [u8]) -> u64 = "inkan_unlock";
+    priv fn sign_public(secret: [u8]) -> u64 = "inkan_sign_public";
+    priv fn sign(secret: [u8], domain: [u8], text: [u8]) -> u64 = "inkan_sign";
+    priv fn verify(public: [u8], domain: [u8], text: [u8], signature: [u8]) -> u64 = "inkan_verify";
 }
 
 /// A failed native call. `code` is one of the `ERR_*` values in `native/`.

@@ -2,10 +2,30 @@
 namespace native
 
 pub layer Crypto: crypto.Crypto needs { Ffi } {
-    fn seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } {
-        take_reply(Ffi.xchacha_seal(key, nonce, data, header)) catch { e => fail crypto.Failure { message: e.message } }
+    fn new_phrase() -> str fails { crypto.Failure } { text(answer(Ffi.phrase_new())?) }
+    fn words() -> str fails { crypto.Failure } { text(answer(Ffi.phrase_words())?) }
+    fn secrets(phrase: str) -> crypto.Secrets fails { crypto.Failure } {
+        let both = answer(Ffi.phrase_secrets(std.bytes.of_str(phrase)))?
+        crypto.Secrets { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
     }
-    fn open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } {
-        take_reply(Ffi.xchacha_open(key, nonce, data, header)) catch { e => fail crypto.Failure { message: e.message } }
+    fn random(len: u32) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.random(len))? }
+    fn sha256(data: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.sha256(data))? }
+    fn seal(key: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.seal(key, data, header))? }
+    fn open(key: [u8], sealed: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.open(key, sealed, header))? }
+    fn box_public(secret: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.box_public(secret))? }
+    fn lock(public: [u8], data: [u8], context: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.lock(public, data, context))? }
+    fn unlock(secret: [u8], lock: [u8], context: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.unlock(secret, lock, context))? }
+    fn sign_public(secret: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.sign_public(secret))? }
+    fn sign(secret: [u8], domain: str, text: str) -> Vec<u8> fails { crypto.Failure } {
+        answer(Ffi.sign(secret, std.bytes.of_str(domain), std.bytes.of_str(text)))?
+    }
+    fn verify(public: [u8], domain: str, text: str, signature: [u8]) fails { crypto.Failure } {
+        let _ = answer(Ffi.verify(public, std.bytes.of_str(domain), std.bytes.of_str(text), signature))?
     }
 }
+
+priv fn answer(handle: u64) -> Vec<u8> needs { Ffi } fails { crypto.Failure } {
+    take_reply(handle) catch { e => fail crypto.Failure { message: e.message } }
+}
+
+priv fn text(bytes: Vec<u8>) -> str { std.text.from_utf8_lossy(bytes) }

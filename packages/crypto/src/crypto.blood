@@ -1,12 +1,40 @@
-/// What the vault needs from cryptography. Everything here is implemented in Rust, never in Blood.
+/// What the vault needs from cryptography, as `docs/format.md` describes it. Everything here is implemented in
+/// Rust, never in Blood.
 namespace crypto
 
 /// A failed operation. It never says why a decryption failed.
 @derive(Eq, Show)
 pub struct Failure { pub message: str }
 
+/// What a recovery phrase holds.
+pub struct Secrets { pub vault: Vec<u8>, pub owner: Vec<u8> }
+
+pub const VAULT_SECRET: u64 = 96
+pub const OWNER_SECRET: u64 = 64
+
 pub shareable service Crypto {
-    /// XChaCha20-Poly1305 with a 24-byte nonce. `header` is authenticated but stays readable. The tag follows the ciphertext.
-    fn seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }
-    fn open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }
+    /// 12 new words.
+    fn new_phrase() -> str fails { Failure }
+    /// The words a phrase can have, one per line.
+    fn words() -> str fails { Failure }
+    /// Fails with a message for people when a word is unknown or the last word does not fit.
+    fn secrets(phrase: str) -> Secrets fails { Failure }
+
+    /// Up to 64 KB.
+    fn random(len: u32) -> Vec<u8> fails { Failure }
+    fn sha256(data: [u8]) -> Vec<u8> fails { Failure }
+
+    /// Encrypts with a 32-byte key. `header` is authenticated and has to be the same to open it.
+    fn seal(key: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }
+    fn open(key: [u8], sealed: [u8], header: [u8]) -> Vec<u8> fails { Failure }
+
+    /// Box secrets are any `VAULT_SECRET` random bytes.
+    fn box_public(secret: [u8]) -> Vec<u8> fails { Failure }
+    fn lock(public: [u8], data: [u8], context: [u8]) -> Vec<u8> fails { Failure }
+    fn unlock(secret: [u8], lock: [u8], context: [u8]) -> Vec<u8> fails { Failure }
+
+    /// Signing secrets are any `OWNER_SECRET` random bytes.
+    fn sign_public(secret: [u8]) -> Vec<u8> fails { Failure }
+    fn sign(secret: [u8], domain: str, text: str) -> Vec<u8> fails { Failure }
+    fn verify(public: [u8], domain: str, text: str, signature: [u8]) fails { Failure }
 }

@@ -1,15 +1,60 @@
 namespace native
 
+const PHRASE: str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+
 test "crypto opens what it seals and refuses changed data or another header" {
-    provide { Ffi } {
-        provide { Crypto } {
-            let key: Vec<u8> = Vec.filled(32, 7)
-            let nonce: Vec<u8> = Vec.filled(24, 9)
-            let sealed = crypto.Crypto.seal(key, nonce, b"secret", b"entry")?
-            assert crypto.Crypto.open(key, nonce, sealed, b"entry")? == b"secret"
-            assert (try crypto.Crypto.open(key, nonce, sealed, b"other")).is_err()
-            sealed[0] = sealed[0] ^ 1
-            assert (try crypto.Crypto.open(key, nonce, sealed, b"entry")).is_err()
+    provide { Ffi, Crypto } {
+        let key: Vec<u8> = Vec.filled(32, 7)
+        let sealed = crypto.Crypto.seal(key, b"secret", b"entry")?
+        assert crypto.Crypto.open(key, sealed, b"entry")? == b"secret"
+        assert (try crypto.Crypto.open(key, sealed, b"other")).is_err()
+        sealed[30] = sealed[30] ^ 1
+        assert (try crypto.Crypto.open(key, sealed, b"entry")).is_err()
+    }
+}
+
+test "crypto unlocks only with the right secret, context and lock" {
+    provide { Ffi, Crypto } {
+        let (secret, other) = (crypto.Crypto.random(96)?, crypto.Crypto.random(96)?)
+        let lock = crypto.Crypto.lock(crypto.Crypto.box_public(secret)?, b"key", b"context")?
+        assert crypto.Crypto.unlock(secret, lock, b"context")? == b"key"
+        assert (try crypto.Crypto.unlock(other, lock, b"context")).is_err()
+        assert (try crypto.Crypto.unlock(secret, lock, b"another")).is_err()
+        for at in [0u64, 5, 40, lock.len() - 1] {
+            let changed = lock.clone()
+            changed[at] = changed[at] ^ 1
+            assert (try crypto.Crypto.unlock(secret, changed, b"context")).is_err()
         }
+    }
+}
+
+test "crypto needs both signatures to be valid" {
+    provide { Ffi, Crypto } {
+        let secret = crypto.Crypto.random(64)?
+        let public = crypto.Crypto.sign_public(secret)?
+        let signature = crypto.Crypto.sign(secret, "item", "text")?
+        crypto.Crypto.verify(public, "item", "text", signature)?
+        assert (try crypto.Crypto.verify(public, "item", "texts", signature)).is_err()
+        assert (try crypto.Crypto.verify(public, "request", "text", signature)).is_err()
+        for at in [3u64, 100] {
+            let changed = signature.clone()
+            changed[at] = changed[at] ^ 1
+            assert (try crypto.Crypto.verify(public, "item", "text", changed)).is_err()
+        }
+    }
+}
+
+/// These were worked out by hand with Python from `docs/format.md`. If this fails, existing vaults cannot be opened.
+test "crypto derives the same keys from a phrase forever" {
+    provide { Ffi, Crypto } {
+        let s = crypto.Crypto.secrets("  ${std.text.ascii_upper_str(PHRASE)} ")?
+        let found = std.enc.hex_str(crypto.Crypto.sha256(s.vault)?)
+        assert found == "67ba800d05300e01c7cfe089f9af03afe0d771539c116a14297b29e9ac4ee224"
+        let owner = std.enc.hex_str(crypto.Crypto.sha256(s.owner)?)
+        assert owner == "7d7fbd4d8b4106d26f947da4183eb904c0ddaf31aeafd01a0a3b95984b885609"
+        assert (try crypto.Crypto.secrets("abandon abandon")).is_err()
+        let words = crypto.Crypto.new_phrase()?
+        assert words.split(" ").len() == 12
+        assert crypto.Crypto.secrets(words)?.owner.len() == 64
     }
 }

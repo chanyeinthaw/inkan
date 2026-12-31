@@ -1,0 +1,129 @@
+# Format
+
+How Inkan stores, encrypts and syncs a vault. It is enough to open a vault without Inkan.
+
+`||` joins bytes. Bytes in JSON are standard base64 with padding. Ids are 16 random bytes in lowercase hex. Times are milliseconds since 1970.
+
+## Keys
+
+```
+seed   = BIP39 seed(phrase, "")                     # 12 to 24 English words
+vault  = HKDF-SHA256(seed, info "inkan-v1 x25519", 32) || HKDF-SHA256(seed, info "inkan-v1 ml-kem-768", 64)
+owner  = HKDF-SHA256(seed, info "inkan-v1 ed25519", 32) || HKDF-SHA256(seed, info "inkan-v1 ml-dsa-65", 32)
+```
+
+HKDF has no salt. The ML-KEM part is the FIPS 203 seed `d || z`, and the ML-DSA part is the FIPS 204 seed `ξ`.
+
+There are two kinds of key pair. A **box** pair locks things, and a **sign** pair signs them. The vault pair is a box pair and the owner pair a sign pair. Each device has one of each, from random bytes.
+
+| | Secret | Public |
+| --- | --- | --- |
+| Box | 96 bytes, as `vault` above | X25519 (32) \|\| ML-KEM-768 (1184) |
+| Sign | 64 bytes, as `owner` above | Ed25519 (32) \|\| ML-DSA-65 (1952) |
+
+A public key's fingerprint is the first 4 bytes of its SHA-256, shown as `7F2A 91C4`.
+
+## Operations
+
+**Seal** encrypts with a 32-byte key: `nonce (24, random) || XChaCha20-Poly1305(key, nonce, data, header)`.
+
+**Lock** encrypts to a box public key:
+
+```
+epk, ct = ephemeral X25519 public key, ML-KEM-768 ciphertext
+key     = HKDF-SHA256(mlkem_secret || x25519_secret, info "inkan-v1 lock" || epk || ct || recipient X25519 key, 32)
+lock    = 0x01 || epk (32) || ct (1088) || XChaCha20-Poly1305(key, 24 zero bytes, data, context)
+```
+
+**Sign** signs `"inkan-v1 " || domain || 0x00 || text` with both algorithms: `Ed25519 (64) || ML-DSA-65 (3309)`. The ML-DSA context is empty. Both signatures must be valid.
+
+## Log
+
+A vault is a log of items. An item is `{ "text": <JSON as a string>, "sig": <base64> }`, signed over exactly that text with domain `item`. Every text has:
+
+| Field | |
+| --- | --- |
+| `id` | The item's id. The first item's is the vault's id |
+| `vault` | The vault's id |
+| `by` | The device that signed it, or `owner` |
+| `epoch` | Which owner key signed it, for `owner` only |
+| `type` | One of the types below |
+
+Items by `owner`:
+
+| Type | Fields | |
+| --- | --- | --- |
+| `genesis` | `owner`, `box` | The first item. Holds epoch 0's public keys and is signed by that owner |
+| `epoch` | `next`, `owner`, `box`, `previous` | A changed phrase. Signed by the owner before it. `previous` is the old vault and owner secrets, locked to the new `box` with context `epoch\|<next>` |
+| `device` | `device`, `name`, `kind`, `sign`, `box`, `approver` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension` |
+| `remove` | `device` | Removes a device |
+| `primary` | `term`, `device`, `url`, `standbys` | Which device is the primary. The highest `term` counts. `standbys` lists `{ device, url }` |
+
+Items by a device. Only an approver may write those marked ◆:
+
+| Type | Fields | |
+| --- | --- | --- |
+| `set` | `entry`, `field`, `at`, `base`, `value` | A new version of a field |
+| `restore` ◆ | `entry`, `field`, `at`, `base`, `from` | Makes version `from` current again |
+| `grant` ◆ | `change`, `device`, `lock` | Lets a device read one version by itself |
+| `erase` ◆ | `entry` | Removes an entry and its history for good |
+
+### Values
+
+`value` has `open`, `sealed` or both. `open` is public text. `sealed` is encrypted:
+
+```
+{ "open": "•••• 4242", "sealed": <seal(field key, text, context)>, "locks": [{ "to": "vault:0", "box": <lock(field key, context)> }] }
+context = "<vault>|<item id>|<entry>|<field>"
+```
+
+Each version has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id.
+
+### Fields
+
+| Field | Value | |
+| --- | --- | --- |
+| `kind` | open | `login`, `card`, `note` or `secret` |
+| `title`, `key`, `username`, `hint` | open | `key` is the path that commands use, such as `cloudflare/api-token` |
+| `urls`, `tags` | open | One per line |
+| `agents` ◆ | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
+| `trashed` | open | `1` or empty |
+| `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's key |
+| `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |
+
+### Versions
+
+`base` lists the versions that the writer saw as current. A version is a head until another names it in `base`. The head with the highest `(at, id)` is the field's value. More than one head means that devices changed it at the same time, and a new version that names all heads settles it.
+
+`at` is the writer's clock, or one more than the highest `at` it has seen when that is later.
+
+The `base` of `trashed` lists the heads of all the entry's fields. An entry is in the trash while `trashed` is `1` and every other head is in that `base`, so an edit made elsewhere at the same time brings it back.
+
+### Files
+
+A file is `seal(file key, content, "blob")`. Its blob id is the SHA-256 of that, in hex. Files are up to 25 MB.
+
+## Sync
+
+One device, the primary, numbers the items. It checks every item as a device does, and also refuses items that:
+
+- come from a removed device, unless an approver passes them on
+- are signed by an owner key that has been replaced
+- belong to an erased entry
+
+A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. Each primary's log has a random id. When it changes, the device offers all its items to the new primary and reads its log from the start.
+
+## Messages
+
+These are signed like items, with another domain, and are not in the log.
+
+| Domain | Fields | |
+| --- | --- | --- |
+| `session` | `device`, `nonce` | Signs in to the primary. `device` is `owner` during recovery |
+| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `box`, `command`, `folder`, `site` | Asks to read. `box` is a one-time public key. `reads` lists `{ change, entry, field }`. `want` is `read`, or `vault` for the extension's PIN |
+| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks` | `locks` lists `{ change, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<request id>`. For `vault`, `change` is `vault` and the content is the vault secret |
+| `revoke` | `request`, `device` | Ends the caching of an answer |
+
+A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
+
+A link to join is `<primary>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` the vault and owner secrets, locked to the new device's `box` with context `secrets|<device>`, or absent if it cannot approve.
