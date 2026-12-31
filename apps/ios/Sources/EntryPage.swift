@@ -85,7 +85,9 @@ struct EntryPage: View {
         }
         .quickLookPreview($file)
         .onChange(of: file) { old, _ in if let old { try? FileManager.default.removeItem(at: old) } }
-        .confirmationDialog("Erase \(entry.title) and its history?", isPresented: $isErasing, titleVisibility: .visible) {
+        // An alert: a dialog would point at the menu, which has closed by then.
+        .alert("Erase \(entry.title) and its history?", isPresented: $isErasing) {
+            Button("Cancel", role: .cancel) {}
             Button("Erase", role: .destructive) { action.run { try await vault.change { try await $0.erase(entry.id) } } }
         }
     }

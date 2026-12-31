@@ -128,7 +128,8 @@ private struct DeviceSheet: View {
             }
         }
         .acting(action)
-        .confirmationDialog("Remove \(device.name)?", isPresented: $isRemoving, titleVisibility: .visible) {
+        .alert("Remove \(device.name)?", isPresented: $isRemoving) {
+            Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { run("Remove \(device.name)") { try await $0.removeDevice(device.id, keys: $1) } }
         }
         .alert("Address of \(device.name)", isPresented: $isPromoting) {
