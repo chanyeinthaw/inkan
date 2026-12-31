@@ -1,0 +1,144 @@
+import Foundation
+
+// The replies of the core, as docs/core.md describes them.
+
+nonisolated enum Stage: String, Codable { case new, joining, ready, removed }
+nonisolated enum DeviceKind: String, Codable { case mac, iphone, cli, `extension` }
+nonisolated enum EntryKind: String, Codable, CaseIterable { case login, card, note, secret }
+
+nonisolated struct Status: Codable, Equatable {
+    var stage: Stage
+    var device: String?
+    var name: String?
+    var url: String?
+    var isOffline: Bool
+}
+
+nonisolated struct Entry: Codable, Identifiable, Hashable {
+    struct Field: Codable, Hashable {
+        var name: String
+        var open: String?
+        var isSealed: Bool
+    }
+
+    struct File: Codable, Identifiable, Hashable {
+        var id: String
+        var name: String
+        var size: Int
+    }
+
+    var id: String
+    var kind: EntryKind
+    var title: String
+    var key: String
+    var username: String
+    var hint: String
+    var urls: [String]
+    var tags: [String]
+    var agents: Agents
+    var isTrashed: Bool
+    var changedAt: Date
+    var fields: [Field]
+    var files: [File]
+    var conflicts: [String]
+    var versions: Int
+
+    func has(_ field: String) -> Bool { fields.contains { $0.name == field } }
+}
+
+/// What agents may do with an entry: `ask`, `cache:<hours>` or `unattended:<device>,<device>`.
+nonisolated enum Agents: Codable, Hashable {
+    case ask, cache(Int), unattended([String])
+
+    init(from decoder: any Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        let parts = text.split(separator: ":", maxSplits: 1)
+        switch parts.first {
+        case "cache": self = .cache(parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
+        case "unattended": self = .unattended(parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : [])
+        default: self = .ask
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(text)
+    }
+
+    var text: String {
+        switch self {
+        case .ask: "ask"
+        case .cache(let hours): "cache:\(hours)"
+        case .unattended(let devices): "unattended:\(devices.joined(separator: ","))"
+        }
+    }
+}
+
+nonisolated struct Value: Codable, Hashable {
+    var name: String
+    var value: String
+}
+
+nonisolated struct Version: Codable, Identifiable, Hashable {
+    var id: String
+    var field: String
+    var at: Date
+    var device: String
+    var open: String?
+    var isCurrent: Bool
+    var isConflict: Bool
+}
+
+nonisolated struct Request: Codable, Identifiable, Hashable {
+    enum Want: String, Codable { case read, vault }
+    enum State: String, Codable { case waiting, approved, denied, revoked, expired }
+
+    var id: String
+    var device: String
+    var deviceKind: DeviceKind
+    var at: Date
+    var want: Want
+    var titles: [String]
+    var entry: String?
+    var command: String
+    var folder: String
+    var site: String
+    var hours: Int
+    var state: State
+    var until: Date?
+    var answeredAt: Date?
+}
+
+nonisolated struct Requests: Codable, Equatable {
+    var waiting: [Request] = []
+    var cached: [Request] = []
+    var past: [Request] = []
+}
+
+nonisolated struct Device: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var kind: DeviceKind
+    var fingerprint: String
+    var isApprover: Bool
+    var isThis: Bool
+    var isPrimary: Bool
+    var url: String?
+}
+
+/// A device that wants to join.
+nonisolated struct Newcomer: Codable, Hashable {
+    var name: String
+    var kind: DeviceKind
+    var fingerprint: String
+}
+
+nonisolated struct Joining: Codable, Hashable {
+    var link: String
+    var fingerprint: String
+}
+
+nonisolated struct Code: Codable, Hashable {
+    var code: String
+    var secondsLeft: Int
+}

@@ -1,0 +1,247 @@
+import SwiftUI
+
+/// An icon from `icons` in the repository or in this app. Its line and solid versions take the text's colour.
+struct Icon: View {
+    enum Style: String { case color, line, solid }
+
+    let name: String
+    var style = Style.line
+    var side: CGFloat = 22
+
+    var body: some View { Image("\(style.rawValue)-\(name)").resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true) }
+}
+
+struct Seal: View {
+    let side: CGFloat
+    var body: some View { Icon(name: "seal", style: .color, side: side) }
+}
+
+/// The look of the app's pages: near white or near black, with outlined cards on them.
+extension Color {
+    private static func either(_ light: UIColor, _ dark: UIColor) -> Color { Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light }) }
+
+    static let page = either(UIColor(white: 0.988, alpha: 1), UIColor(red: 0.043, green: 0.043, blue: 0.047, alpha: 1))
+    static let raised = either(.white, UIColor(red: 0.102, green: 0.102, blue: 0.11, alpha: 1))
+    static let edge = either(UIColor(white: 0, alpha: 0.1), UIColor(white: 1, alpha: 0.13))
+    static let fill = either(UIColor(red: 0.925, green: 0.925, blue: 0.933, alpha: 1), UIColor(red: 0.173, green: 0.173, blue: 0.184, alpha: 1))
+    /// Only for the seal and what waits for the owner.
+    static let seal = either(UIColor(red: 0.835, green: 0.251, blue: 0.169, alpha: 1), UIColor(red: 0.886, green: 0.322, blue: 0.235, alpha: 1))
+    static let link = either(UIColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1), UIColor(red: 0.357, green: 0.608, blue: 1, alpha: 1))
+}
+
+extension View {
+    /// The outlined square that a list's icon is in.
+    func iconTile(_ side: CGFloat = 42) -> some View { frame(width: side, height: side).outlined(side * 0.28) }
+
+    func outlined(_ radius: CGFloat, _ color: Color = .edge) -> some View {
+        background(Color.raised, in: .rect(cornerRadius: radius)).overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(color) }
+    }
+}
+
+/// Rows under each other in one outline, with a line between them.
+struct Card<Content: View>: View {
+    var title: String?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title { Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 14).accessibilityAddTraits(.isHeader) }
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id { Rectangle().fill(Color.edge).frame(height: 1).padding(.leading, 16) }
+                        row
+                    }
+                }
+            }
+            .clipShape(.rect(cornerRadius: 24))
+            .outlined(24)
+        }
+    }
+}
+
+/// A row of a card: what it is, and at its end the value or controls.
+struct Line<Value: View>: View {
+    let label: String
+    var icon: String?
+    var style = Icon.Style.line
+    @ViewBuilder let value: Value
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let icon { Icon(name: icon, style: style, side: style == .color ? 25 : 21) }
+            Text(label).lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) { value }.foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
+        .contentShape(.rect)
+    }
+}
+
+extension Line where Value == Text {
+    init(_ label: String, _ value: String = "", icon: String? = nil, style: Icon.Style = .line) {
+        self.init(label: label, icon: icon, style: style) { Text(value) }
+    }
+}
+
+/// A button that is only an icon, named for VoiceOver.
+struct IconButton: View {
+    let name: String
+    let icon: String
+    var side: CGFloat = 22
+    let action: () -> Void
+
+    init(_ name: String, _ icon: String, side: CGFloat = 22, action: @escaping () -> Void) { (self.name, self.icon, self.side, self.action) = (name, icon, side, action) }
+
+    var body: some View { Button(action: action) { IconLabel(name: name, icon: icon, side: side) }.tint(Color.primary) }
+}
+
+struct IconLabel: View {
+    let name: String
+    let icon: String
+    var side: CGFloat = 22
+
+    var body: some View { Label { Text(name) } icon: { Icon(name: icon, side: side) }.labelStyle(.iconOnly) }
+}
+
+/// A small icon button inside a row.
+struct RowButton: View {
+    let name: String
+    let icon: String
+    let action: () -> Void
+
+    init(_ name: String, _ icon: String, action: @escaping () -> Void) { (self.name, self.icon, self.action) = (name, icon, action) }
+
+    var body: some View {
+        IconButton(name, icon, side: 19, action: action).foregroundStyle(.secondary).buttonStyle(.plain)
+            .frame(width: 32, height: 38).contentShape(.rect)
+    }
+}
+
+/// The wide buttons at the end of a page or sheet.
+struct WideButton: View {
+    enum Look { case main, quiet, link }
+
+    let label: String
+    var icon: String?
+    var look = Look.main
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ label: String, icon: String? = nil, look: Look = .main, action: @escaping () -> Void) { (self.label, self.icon, self.look, self.action) = (label, icon, look, action) }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let icon { Icon(name: icon, side: 21) }
+                Text(label).fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity).frame(height: 50)
+            .foregroundStyle(isEnabled ? ink : .secondary)
+            .background(isEnabled ? back : .fill, in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var ink: Color { look == .main ? .page : look == .link ? .link : .primary }
+    private var back: Color { look == .main ? .primary : look == .link ? .clear : .fill }
+}
+
+/// An entry's picture: a login's first letter, or what kind of entry it is.
+struct EntryTile: View {
+    let entry: Entry
+
+    private static let colors: [Color] = [.primary, .orange, .purple, .teal, .indigo, .brown]
+
+    var body: some View {
+        Group {
+            switch entry.kind {
+            case .login: Text(entry.title.prefix(1).uppercased()).fontWeight(.semibold).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
+            case .card: Icon(name: "card").foregroundStyle(Color.link)
+            case .note: Icon(name: "note").foregroundStyle(.green)
+            case .secret: Icon(name: "secrets").foregroundStyle(Color(red: 0.77, green: 0.54, blue: 0.1))
+            }
+        }
+        .iconTile()
+        .accessibilityHidden(true)
+    }
+}
+
+struct EntryRow: View {
+    let entry: Entry
+
+    var body: some View {
+        HStack(spacing: 13) {
+            EntryTile(entry: entry)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.title).lineLimit(1)
+                Text(entry.about).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if !entry.conflicts.isEmpty { Circle().fill(Color.seal).frame(width: 9, height: 9).accessibilityLabel("Conflict") }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .contentShape(.rect)
+    }
+}
+
+extension EntryKind {
+    var name: String {
+        switch self {
+        case .login: "Login"
+        case .card: "Card"
+        case .note: "Note"
+        case .secret: "Secret"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .login: "globe"
+        case .card: "card"
+        case .note: "note"
+        case .secret: "secrets"
+        }
+    }
+}
+
+extension Entry {
+    /// What its row says under its title.
+    var about: String { [username, key, hint].first { !$0.isEmpty } ?? kind.name }
+
+    func matches(_ search: String) -> Bool {
+        search.isEmpty || ([title, username, key, hint] + urls + tags).contains { $0.localizedStandardContains(search) }
+    }
+}
+
+extension [Entry] {
+    /// Those that are not in the trash and fit the search, by title.
+    func found(_ search: String) -> [Entry] {
+        filter { !$0.isTrashed && $0.matches(search) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+}
+
+/// Something a person started: whether it still runs, and why it failed.
+@Observable
+final class Action {
+    private(set) var isBusy = false
+    var problem = ""
+
+    func run(_ work: @escaping () async throws -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            do { try await work() } catch { if !isCancelled(error) { problem = error.localizedDescription } }
+        }
+    }
+}
+
+extension View {
+    /// Blocks the page while the action runs, and says why it failed.
+    func acting(_ action: Action) -> some View {
+        disabled(action.isBusy).alert(action.problem, isPresented: .init { !action.problem.isEmpty } set: { if !$0 { action.problem = "" } }) { Button("OK") {} }
+    }
+}

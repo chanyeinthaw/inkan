@@ -1,0 +1,212 @@
+import Foundation
+
+nonisolated struct CoreError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Answers the calls of docs/core.md in JSON, and blocks while it does.
+nonisolated protocol Engine: Sendable {
+    func reply(to name: String, with input: Data) throws -> Data
+}
+
+#if !INKAN_DEMO
+/// The core library that is linked into the app.
+nonisolated struct Library: Engine {
+    func reply(to name: String, with input: Data) throws -> Data {
+        let name = Array(name.utf8), input = Array(input)
+        let handle = inkan_call(name, name.count, input, input.count)
+        var reply = [UInt8](repeating: 0, count: Int(inkan_buf_len(handle)))
+        _ = inkan_buf_take(handle, &reply, reply.count)
+        guard reply.first == 0 else { throw CoreError(message: String(decoding: reply.dropFirst(), as: UTF8.self)) }
+        return Data(reply.dropFirst())
+    }
+}
+#endif
+
+/// The vault's calls, typed. Each runs on a background thread.
+nonisolated struct Core: Sendable {
+    let engine: any Engine
+    /// Where the core keeps its database and files.
+    let dir: URL
+
+    static let kind = DeviceKind.iphone
+
+    // MARK: Setup
+
+    func status() async throws -> Status { try await call("status") }
+    func newPhrase() async throws -> [String] { try await (call("phrase.new") as Words).words }
+    func words() async throws -> [String] { try await (call("phrase.words") as Words).words }
+    func check(phrase: String) async throws { try await run("phrase.check", ["phrase": phrase]) }
+
+    func create(url: String, code: String, phrase: String, name: String) async throws -> String {
+        try await (call("vault.create", ["url": url, "code": code, "phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
+    }
+
+    func recover(url: String, phrase: String, name: String) async throws -> String {
+        try await (call("vault.recover", ["url": url, "phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
+    }
+
+    func startJoining(url: String, name: String) async throws -> Joining {
+        try await call("join.start", ["url": url, "name": name, "kind": Self.kind])
+    }
+
+    func pollJoining() async throws -> JoinPoll { try await call("join.poll") }
+
+    // MARK: Vault
+
+    func sync() async throws { try await run("sync") }
+    /// Returns after a change on the primary, or after 25 seconds.
+    func wait() async throws -> Bool { try await (call("wait") as Changed).hasChanged }
+    func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
+
+    @discardableResult
+    func save(id: String?, fields: [Value]) async throws -> String {
+        try await (call("entry.save", ["id": id, "fields": fields]) as Identified).id
+    }
+
+    func read(_ id: String, _ names: [String], version: String? = nil, keys: String) async throws -> [Value] {
+        try await (call("entry.read", ["id": id, "names": names, "version": version, "keys": keys]) as Values).values
+    }
+
+    func trash(_ id: String) async throws { try await run("entry.trash", ["id": id]) }
+    func untrash(_ id: String) async throws { try await run("entry.untrash", ["id": id]) }
+    func erase(_ id: String) async throws { try await run("entry.erase", ["id": id]) }
+
+    func setAgents(_ id: String, _ agents: Agents, keys: String) async throws {
+        try await run("entry.agents", ["id": id, "agents": agents, "keys": keys])
+    }
+
+    func history(_ id: String) async throws -> [Version] { try await (call("entry.history", ["id": id]) as Versions).versions }
+
+    func rollBack(_ id: String, field: String, to version: String) async throws {
+        try await run("entry.rollback", ["id": id, "field": field, "version": version])
+    }
+
+    func addFile(_ id: String, at url: URL, name: String) async throws {
+        try await run("file.add", ["id": id, "path": url.path, "name": name])
+    }
+
+    /// Decrypts a file into the temporary folder. The caller deletes it.
+    func openFile(_ id: String, _ file: String, keys: String) async throws -> URL {
+        URL(filePath: try await (call("file.open", ["id": id, "file": file, "keys": keys]) as Opened).path)
+    }
+
+    func removeFile(_ id: String, _ file: String) async throws { try await run("file.remove", ["id": id, "file": file]) }
+
+    // MARK: Tools
+
+    func generate(length: Int, hasNumbers: Bool, hasSymbols: Bool) async throws -> String {
+        try await (call("generate", ["length": length, "has_numbers": hasNumbers, "has_symbols": hasSymbols]) as Generated).password
+    }
+
+    func code(_ address: String) async throws -> Code { try await call("otp.code", ["address": address]) }
+    /// The logins for a page's address.
+    func match(_ page: String) async throws -> [String] { try await (call("match", ["page": page]) as Entries<String>).entries }
+
+    // MARK: Approvals
+
+    func requests() async throws -> Requests { try await call("requests") }
+    func openRequest(_ link: String) async throws -> Request { try await call("request.open", ["link": link]) }
+
+    func approve(_ id: String, hours: Int, keys: String) async throws {
+        try await run("request.answer", ["id": id, "is_approved": true, "hours": hours, "keys": keys])
+    }
+
+    func deny(_ id: String) async throws { try await run("request.answer", ["id": id, "is_approved": false, "hours": 0]) }
+    func revoke(_ id: String) async throws { try await run("request.revoke", ["id": id]) }
+
+    // MARK: Devices
+
+    func devices() async throws -> [Device] { try await (call("devices") as Devices).devices }
+    func openJoin(_ link: String) async throws -> Newcomer { try await call("join.open", ["link": link]) }
+
+    func approveJoin(_ link: String, canApprove: Bool, keys: String) async throws {
+        try await run("join.approve", ["link": link, "can_approve": canApprove, "keys": keys])
+    }
+
+    func removeDevice(_ id: String, keys: String) async throws { try await run("device.remove", ["id": id, "keys": keys]) }
+    func promote(_ id: String, url: String, keys: String) async throws { try await run("primary.promote", ["id": id, "url": url, "keys": keys]) }
+    /// An empty address ends it.
+    func setStandby(_ id: String, url: String, keys: String) async throws { try await run("standby.set", ["id": id, "url": url, "keys": keys]) }
+
+    func changePhrase(_ phrase: String, keys: String) async throws -> String {
+        try await (call("phrase.change", ["phrase": phrase, "keys": keys]) as Keyed).keys
+    }
+
+    // MARK: Calling
+
+    struct JoinPoll: Codable {
+        let isDone: Bool
+        /// Absent when this device cannot approve.
+        let keys: String?
+    }
+
+    private struct Words: Decodable { let words: [String] }
+    private struct Keyed: Decodable { let keys: String }
+    private struct Changed: Decodable { let hasChanged: Bool }
+    private struct Entries<Item: Decodable & Sendable>: Decodable { let entries: [Item] }
+    private struct Identified: Decodable { let id: String }
+    private struct Values: Decodable { let values: [Value] }
+    private struct Versions: Decodable { let versions: [Version] }
+    private struct Opened: Decodable { let path: String }
+    private struct Generated: Decodable { let password: String }
+    private struct Devices: Decodable { let devices: [Device] }
+    private struct Nothing: Decodable {}
+
+    private struct Name: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Leaves out what is nil.
+    private struct Input: Encodable {
+        let values: [String: (any Encodable & Sendable)?]
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: Name.self)
+            for case (let name, let value?) in values { try container.encode(value, forKey: Name(stringValue: name)) }
+        }
+    }
+
+    private func run(_ name: String, _ input: [String: (any Encodable & Sendable)?] = [:]) async throws {
+        let _: Nothing = try await call(name, input)
+    }
+
+    private func call<Reply: Decodable & Sendable>(_ name: String, _ input: [String: (any Encodable & Sendable)?] = [:]) async throws -> Reply {
+        let data = try JSONEncoder().encode(Input(values: input.merging(["dir": dir.path]) { $1 }))
+        // Not a Swift task, whose few threads must not block.
+        let reply = try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async { done.resume(with: Result { try engine.reply(to: name, with: data) }) }
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return try decoder.decode(Reply.self, from: reply)
+    }
+}
+
+extension Core {
+    #if INKAN_AUTOFILL
+    /// Shared with the AutoFill extension.
+    private static let home = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.inkan.ios")!
+    #else
+    private static let home = URL.applicationSupportDirectory
+    #endif
+
+    /// The vault on this iPhone. Its folder holds this device's own keys, so it stays out of backups.
+    static func onDisk() throws -> Core {
+        var dir = home.appending(path: "vault", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUnlessOpen])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        #if INKAN_DEMO
+        return Core(engine: Demo(dir: dir), dir: dir)
+        #else
+        return Core(engine: Library(), dir: dir)
+        #endif
+    }
+}
