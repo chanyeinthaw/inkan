@@ -63,12 +63,7 @@ struct DevicesPage: View {
 private struct DeviceRow: View {
     let device: Device
 
-    private var role: (text: String, tint: Color)? {
-        if device.isThis { return ("This \(device.kind == .iphone ? "iPhone" : "device")", .secondary) }
-        if device.isPrimary { return ("Primary", .seal) }
-        if device.url != nil { return ("Standby", .link) }
-        return nil
-    }
+    private var role: String? { device.isThis ? "This iPhone" : device.isPrimary ? "Primary" : device.url != nil ? "Standby" : nil }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -83,11 +78,10 @@ private struct DeviceRow: View {
             }
             Spacer(minLength: 8)
             if let role {
-                Text(role.text).font(.caption.weight(.semibold)).foregroundStyle(role.tint)
+                Text(role).font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(role.tint.opacity(0.12), in: .capsule)
+                    .background(Color.fill, in: .capsule)
             }
-            Icon(name: "chev", side: 17).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .contentShape(.rect)

@@ -114,7 +114,17 @@ struct TrashPage: View {
         .listStyle(.plain).scrollContentBackground(.hidden)
         .environment(\.editMode, $editMode)
         .overlay { if entries.isEmpty { Text("Trash Is Empty").foregroundStyle(.secondary) } }
-        .onPage()
+        .background(Color.page.ignoresSafeArea())
+        .dock {
+            if isSelecting {
+                HStack(spacing: 10) {
+                    WideButton("Erase", look: .quiet) { erasing = chosen }
+                    WideButton("Restore") { restore(chosen) }
+                }
+                .disabled(chosen.isEmpty)
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+        }
         .acting(action)
         .navigationTitle("Trash")
         .toolbar {
@@ -125,13 +135,6 @@ struct TrashPage: View {
                     Button("Erase All", systemImage: "trash", role: .destructive) { erasing = entries }
                 } label: { IconLabel(name: "Actions", icon: "dots") }
                 .disabled(entries.isEmpty) }
-            }
-            ToolbarItemGroup(placement: .bottomBar) {
-                if isSelecting {
-                    Button("Restore") { restore(chosen) }.disabled(chosen.isEmpty)
-                    Spacer()
-                    Button("Erase", role: .destructive) { erasing = chosen }.disabled(chosen.isEmpty)
-                }
             }
         }
         // An alert, because a dialog would point at a menu that has closed.

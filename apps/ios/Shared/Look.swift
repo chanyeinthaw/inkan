@@ -214,6 +214,7 @@ struct EntryRow: View {
                 Text(entry.about).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if entry.isFavourite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Favourite") }
             if !entry.conflicts.isEmpty { Circle().fill(Color.seal).frame(width: 9, height: 9).accessibilityLabel("Conflict") }
         }
         .padding(.horizontal, 18).padding(.vertical, 8)
@@ -246,15 +247,17 @@ extension Entry {
     /// What its row says under its title.
     var about: String { [username, key, hint, fields.first { $0.name == "number" }?.open ?? ""].first { !$0.isEmpty } ?? kind.name }
 
+    var isFavourite: Bool { fields.contains { $0.name == "favourite" && $0.open == "1" } }
+
     func matches(_ search: String) -> Bool {
         search.isEmpty || ([title, username, key, hint] + urls + tags).contains { $0.localizedStandardContains(search) }
     }
 }
 
 extension [Entry] {
-    /// Those that are not in the trash and fit the search, by title.
+    /// Those that are not in the trash and fit the search: favourites first, then by title.
     func found(_ search: String) -> [Entry] {
-        filter { !$0.isTrashed && $0.matches(search) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        filter { !$0.isTrashed && $0.matches(search) }.sorted { $0.isFavourite == $1.isFavourite ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : $0.isFavourite }
     }
 }
 

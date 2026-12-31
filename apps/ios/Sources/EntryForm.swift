@@ -359,7 +359,7 @@ struct GeneratorPage: View {
 
     var body: some View {
         CardPage {
-            Card {
+            VStack(spacing: 0) {
                 Text(isPassphrase ? AttributedString(made) : Self.colored(made)).font(.title2.monospaced()).multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, minHeight: 96).padding(.horizontal, 18).padding(.vertical, 10)
                     .contentTransition(.opacity).animation(.snappy(duration: 0.15), value: made)
@@ -374,6 +374,7 @@ struct GeneratorPage: View {
                 }
                 .padding(14)
             }
+            .outlined(24)
             Picker("Type", selection: $isPassphrase) { Text("Password").tag(false); Text("Passphrase").tag(true) }.pickerStyle(.segmented).controlSize(.large)
             if isPassphrase { passphraseChoices } else { passwordChoices }
             Card {
@@ -397,7 +398,7 @@ struct GeneratorPage: View {
         Card {
             HStack(spacing: 14) {
                 Text("Length").accessibilityHidden(true)
-                Slider(value: .init { Double(length) } set: { length = Int($0) }, in: 8...64, step: 1) { Text("Length") }.tint(.primary)
+                Slider(value: .init { Double(length) } set: { length = Int($0.rounded()) }, in: 8...64) { Text("Length") }.tint(.primary)
                 Text(length, format: .number).monospacedDigit().frame(width: 28, alignment: .trailing).accessibilityHidden(true)
             }
             .padding(.horizontal, 16).frame(minHeight: 50)
@@ -464,7 +465,7 @@ struct GeneratorHistoryPage: View {
                                 RowButton("Show", "eye") { reveal(item) }
                             }
                         }
-                        .padding(.horizontal, 16).frame(minHeight: 58)
+                        .padding(.horizontal, 16).padding(.vertical, 11)
                     }
                 }
             }

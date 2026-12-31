@@ -51,11 +51,14 @@ struct ApprovalsPlace: View {
                                 TimelineView(.everyMinute) { now in Text("\(request.device) · \(left(request.until ?? now.date, from: now.date))") }
                                 RowButton("Revoke \(request.title)", "x") { action.run { try await vault.change { try await $0.revoke(request.id) } } }
                             }
+                            .contentShape(.rect)
+                            .onTapGesture { vault.asked = .request(request) }
+                            .accessibilityAction(named: "Show") { vault.asked = .request(request) }
                         }
                     }
                 }
                 if !today.isEmpty {
-                    Card(title: "Today") { ForEach(today) { past($0) } }
+                    Card(title: "Today") { ForEach(today) { request in Button { vault.asked = .request(request) } label: { past(request) }.buttonStyle(.plain) } }
                 }
             }
             .overlay { if vault.requests.waiting.isEmpty, vault.requests.cached.isEmpty, today.isEmpty { Text("No Requests").foregroundStyle(.secondary) } }
@@ -77,6 +80,7 @@ struct ApprovalsPlace: View {
             Text(request.answeredAt ?? request.at, format: .dateTime.hour().minute()).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 16).frame(minHeight: 50)
+        .contentShape(.rect)
     }
 
     private func left(_ until: Date, from now: Date) -> String {
@@ -148,10 +152,14 @@ struct ApproveSheet: View {
                     }
                     .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
                 }
+                if request.state != .waiting {
+                    Line(request.state.rawValue.capitalized, (request.answeredAt ?? request.at).formatted(date: .abbreviated, time: .shortened), icon: request.state == .approved ? "check" : "x")
+                    if let until = request.until, until > .now { Line("Cached until", until.formatted(date: .omitted, time: .shortened), icon: "schedules") }
+                }
                 if let values { Text(values).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
             }
             if request.state != .waiting {
-                Text(request.state.rawValue.capitalized).foregroundStyle(.secondary)
+                EmptyView()
             } else if vault.keys.isHere {
                 if request.want == .read {
                     Picker("Cache", selection: $hours) {
