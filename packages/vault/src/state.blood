@@ -1,0 +1,218 @@
+/// What the log adds up to. Devices that have the same items have the same state, in whichever order edits came.
+namespace vault
+
+pub struct Device {
+    pub id: str
+    pub name: str
+    /// `mac`, `iphone`, `cli` or `extension`.
+    pub kind: str
+    pub sign: Vec<u8>
+    pub box: Vec<u8>
+    pub is_approver: bool
+    pub is_removed: bool = false
+}
+
+/// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one.
+pub struct Owner { pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "" }
+
+pub struct Primary { pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
+
+pub struct Version {
+    pub id: str
+    pub by: str
+    pub at: i64
+    /// The versions it replaced.
+    pub base: Vec<str>
+    pub value: Value
+    /// The item whose content this is: another than `id` after a restore.
+    pub origin: str
+}
+
+/// `versions` are all there ever were, the oldest first. `heads` are those that nobody replaced yet.
+pub struct Field { pub versions: Vec<Version> = [], pub heads: Vec<str> = [], priv replaced: Set<str> = [] }
+
+pub struct Entry { pub id: str, pub fields: std.OrderedMap<str, Field> }
+
+pub struct State {
+    /// Empty before the first item.
+    pub id: str = ""
+    pub owners: Vec<Owner> = []
+    pub devices: std.OrderedMap<str, Device>
+    pub primary: Primary
+    pub entries: std.OrderedMap<str, Entry>
+    /// Field keys for one device, by `<item>|<device>`.
+    pub grants: Map<str, str>
+    pub erased: Set<str>
+    /// The highest time of any version.
+    pub latest: i64 = 0
+}
+
+pub fn State.new() -> State {
+    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new() }
+}
+
+/// Why an item is not taken. The one who sent it does not try again.
+@derive(Eq, Show)
+pub enum Refusal { Damaged, OtherVault, UnknownAuthor, BadSignature, NotAllowed, Removed, Replaced, Erased }
+
+/// Field names that agents may not write, because they decide what agents can read.
+priv fn is_owners_field(field: str) -> bool { field == "agents" }
+
+/// Everything that is stored in the open. The rest is encrypted.
+pub fn is_open_field(field: str) -> bool {
+    match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "agents" | "trashed" => true, _ => false }
+}
+
+/// Reads an item from elsewhere and checks that its author wrote it and may do so. It is not applied yet.
+/// `is_vouched` says that an approver passes it on, which lets in what a removed device wrote before.
+pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { crypto.Crypto } fails { Refusal } {
+    let item = read<Item>(signed.text) catch { _ => fail Refusal.Damaged }
+    if !is_id(item.id) { fail Refusal.Damaged }
+    if item.body is .Genesis { owner, .. } {
+        if !s.id.is_empty() || item.vault != item.id || item.by != OWNER || item.epoch != 0 { fail Refusal.OtherVault }
+        check_signature(unbase64(owner) catch { _ => fail Refusal.Damaged }, signed)?
+        return item
+    }
+    if s.id.is_empty() || item.vault != s.id { fail Refusal.OtherVault }
+    if item.by == OWNER {
+        if item.epoch + 1 != s.owners.len() { fail Refusal.Replaced }
+        check_signature(s.owners[item.epoch].sign, signed)?
+    } else {
+        let .Some(author) = s.devices.get_view(item.by) else { fail Refusal.UnknownAuthor }
+        if author.is_removed && !is_vouched { fail Refusal.Removed }
+        check_signature(author.sign, signed)?
+    }
+    s.check_rules(item)?
+    item
+}
+
+priv fn check_signature(public: [u8], signed: Signed) needs { crypto.Crypto } fails { Refusal } {
+    let sig = unbase64(signed.sig) catch { _ => fail Refusal.Damaged }
+    crypto.Crypto.verify(public, "item", signed.text, sig) catch { _ => fail Refusal.BadSignature }
+}
+
+/// What each author may write. This also keeps out what `apply` could not use.
+priv fn State.check_rules(s: State, item: Item) fails { Refusal } {
+    let is_owner = item.by == OWNER
+    let is_approver = !is_owner && (s.devices.get_view(item.by) is .Some(d) && d.is_approver)
+    match item.body {
+        .Genesis { .. } => fail Refusal.OtherVault,
+        .Epoch { next, .. } => if !is_owner || next != s.owners.len() { fail Refusal.NotAllowed },
+        .Device { device, .. } => if !is_owner || !is_id(device) { fail Refusal.NotAllowed },
+        .Remove { .. } | .Primary { .. } => if !is_owner { fail Refusal.NotAllowed },
+        .Set { entry, field, value, .. } => {
+            if is_owner || (is_owners_field(field) && !is_approver) { fail Refusal.NotAllowed }
+            if !is_id(entry) || field.is_empty() || (value.open.is_none() && value.sealed.is_empty()) { fail Refusal.Damaged }
+            if s.erased.contains(entry) { fail Refusal.Erased }
+        },
+        .Restore { entry, field, version, .. } => {
+            if !is_approver { fail Refusal.NotAllowed }
+            if s.erased.contains(entry) { fail Refusal.Erased }
+            if s.version(entry, field, version).is_none() { fail Refusal.Damaged }
+        },
+        .Grant { .. } | .Erase { .. } => if !is_approver { fail Refusal.NotAllowed },
+    }
+}
+
+/// Adds an item that was checked when it was stored.
+pub fn State.apply(mut s: State, item: Item) {
+    match item.body {
+        .Genesis { owner, box } => {
+            s.id = item.id.clone()
+            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [] })
+        },
+        .Epoch { owner, box, previous, .. } =>
+            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone() }),
+        .Device { device, name, kind, sign, box, approver } => {
+            s.devices.insert(device.clone(), Device {
+                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver
+            })
+        },
+        .Remove { device } => if s.devices.get_cloned(device) is .Some(known) {
+            s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known })
+        },
+        .Primary { term, device, url, standbys } => if term > s.primary.term {
+            s.primary = Primary { term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
+        },
+        .Set { entry, field, at, base, value } =>
+            s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), value: value.clone(), origin: item.id.clone() }),
+        .Restore { entry, field, at, base, version } => if s.version(entry, field, version) is .Some(old) {
+            s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), ..old })
+        },
+        .Grant { change, device, lock } => s.grants.insert("$change|$device", lock.clone()),
+        .Erase { entry } => {
+            let _ = s.entries.remove(entry)
+            let _ = s.erased.insert(entry.clone())
+        },
+    }
+}
+
+priv fn State.add_version(mut s: State, entry: str, field: str, move version: Version) {
+    if s.erased.contains(entry) { return }
+    s.latest = std.num.max(s.latest, version.at)
+    let e = s.entries.remove(entry) ?? Entry { id: entry.clone(), fields: std.OrderedMap.new() }
+    let f = e.fields.remove(field) ?? Field {}
+    for id in version.base { let _ = f.replaced.insert(id.clone()) }
+    f.versions.push(version)
+    f.versions.sort_by { a, b => if is_later(a, b) { Ordering.Greater } else if is_later(b, a) { Ordering.Less } else { Ordering.Equal } }
+    f.heads = [v.id.clone() for v in f.versions if !f.replaced.contains(v.id)]
+    e.fields.insert(field.clone(), f)
+    s.entries.insert(entry.clone(), e)
+}
+
+/// The order of versions, which every device works out alike.
+priv fn is_later(a: Version, b: Version) -> bool { a.at > b.at || (a.at == b.at && a.id > b.id) }
+
+pub fn State.version(s: State, entry: str, field: str, id: str) -> Option<Version> {
+    let .Some(e) = s.entries.get_view(entry) else { return .None }
+    let .Some(f) = e.fields.get_view(field) else { return .None }
+    for v in f.versions { if v.id == id { return .Some(v.clone()) } }
+    .None
+}
+
+/// The version that counts: of the heads, the latest.
+pub fn Field.current(f: Field) -> Option<Version> {
+    for i in 0..f.versions.len() {
+        let v = f.versions[f.versions.len() - 1 - i]
+        if f.heads.contains(v.id) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// The public text of a field, or empty.
+pub fn Entry.open(e: Entry, field: str) -> str {
+    let .Some(f) = e.fields.get_view(field) else { return "" }
+    match f.current() { .Some(v) => v.value.open ?? "", .None => "" }
+}
+
+/// Fields that two devices changed at the same time, for the owner to look at.
+pub fn Entry.conflicts(e: Entry) -> Vec<str> {
+    let out: Vec<str> = []
+    e.fields.for_each { name, f => if f.heads.len() > 1 && name != "trashed" { out.push(name.clone()) } }
+    out
+}
+
+/// Whether it is in the trash. An edit that the one who put it there did not know of brings it back.
+pub fn Entry.is_trashed(e: Entry) -> bool {
+    let .Some(f) = e.fields.get_view("trashed") else { return false }
+    let .Some(trashed) = f.current() else { return false }
+    if trashed.value.open != .Some("1") { return false }
+    let is_known = true
+    e.fields.for_each { name, f => if name != "trashed" { for id in f.heads { if !trashed.base.contains(id) { is_known = false } } } }
+    is_known
+}
+
+/// The epoch of the phrase that counts now.
+pub fn State.epoch(s: State) -> u64 { s.owners.len() - 1 }
+
+/// Devices that an entry's `agents` lets read it by themselves.
+pub fn unattended(agents: str) -> Vec<str> {
+    if !agents.starts_with("unattended:") { return [] }
+    let devices = agents["unattended:".len()..].clone().split(",")
+    [d.clone() for d in devices if is_id(d)]
+}
+
+/// How many hours an entry may be cached for after an approval, by its `agents`.
+pub fn cache_hours(agents: str) -> u64 {
+    if agents.starts_with("cache:") { std.text.parse_u64(agents["cache:".len()..]) ?? 0 } else { 0 }
+}

@@ -47,7 +47,7 @@ A vault is a log of items. An item is `{ "text": <JSON as a string>, "sig": <bas
 | `vault` | The vault's id |
 | `by` | The device that signed it, or `owner` |
 | `epoch` | Which owner key signed it, for `owner` only |
-| `type` | One of the types below |
+| `body` | An object with `type`, one of those below, and its fields |
 
 Items by `owner`:
 
@@ -64,7 +64,7 @@ Items by a device. Only an approver may write those marked ◆:
 | Type | Fields | |
 | --- | --- | --- |
 | `set` | `entry`, `field`, `at`, `base`, `value` | A new version of a field |
-| `restore` ◆ | `entry`, `field`, `at`, `base`, `from` | Makes version `from` current again |
+| `restore` ◆ | `entry`, `field`, `at`, `base`, `version` | Makes an older `version` of the field current again |
 | `grant` ◆ | `change`, `device`, `lock` | Lets a device read one version by itself |
 | `erase` ◆ | `entry` | Removes an entry and its history for good |
 
@@ -77,7 +77,7 @@ Items by a device. Only an approver may write those marked ◆:
 context = "<vault>|<item id>|<entry>|<field>"
 ```
 
-Each version has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id.
+Each version has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id. A restored version keeps the context of the item it came from.
 
 ### Fields
 

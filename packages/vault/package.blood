@@ -1,0 +1,6 @@
+/// The vault: a log of signed items, what they add up to, and the store that keeps them. `docs/format.md` describes it.
+Package {
+    name: "vault"
+    src: "src"
+    deps: [Dep { name: "crypto" }]
+}
