@@ -107,6 +107,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             stored[try index(id)].entry.files.append(file)
             touch()
             return try json(["file": file.id])
+        case "icon.fetch": return try json(["path": ""])
         case "file.open":
             guard let file = stored[try index(id)].entry.files.first(where: { $0.id == text("file") }) else { throw Refusal(message: "The file is gone") }
             let folder = URL.temporaryDirectory.appending(path: Self.id())

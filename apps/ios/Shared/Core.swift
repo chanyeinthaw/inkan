@@ -97,6 +97,12 @@ nonisolated struct Core: Sendable {
         URL(filePath: try await (call("file.open", ["id": id, "file": file, "keys": keys]) as Opened).path)
     }
 
+    /// The icon of a website, kept in this vault's folder, or nil when it has none.
+    func siteIcon(_ host: String) async -> URL? {
+        guard let path = try? await (call("icon.fetch", ["host": host]) as IconPath).path, !path.isEmpty else { return nil }
+        return URL(filePath: path)
+    }
+
     func removeFile(_ id: String, _ file: String) async throws { try await run("file.remove", ["id": id, "file": file]) }
 
     // MARK: Tools
@@ -169,6 +175,7 @@ nonisolated struct Core: Sendable {
     private struct Versions: Decodable { let versions: [Version] }
     private struct Opened: Decodable { let path: String }
     private struct Generated: Decodable { let password: String }
+    private struct IconPath: Decodable { let path: String }
     private struct PastPasswords: Decodable { let items: [PastPassword] }
     private struct Devices: Decodable { let devices: [Device] }
     private struct Nothing: Decodable {}

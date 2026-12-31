@@ -37,6 +37,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.H
                     },
                     "file.add" => encode(add_file(read(input)?)?),
                     "file.open" => encode(open_file(read(input)?)?),
+                    "icon.fetch" => encode(site_icon(read(input)?)?),
                     _ => call(name, input)?,
                 }
             }
@@ -100,6 +101,43 @@ priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, fetch.Http, 
         std.sys.Fs.write(path, content)?
     } catch { std.sys.IoError { .. } => fail vault.problem("Cannot save $name") }
     OpenedFile { path }
+}
+
+@derive(std.Json)
+priv struct SiteIcon { priv dir: str, priv host: str }
+
+/// Where the icon of a site is kept: its picture, or an empty path when there is none to show.
+@derive(std.Json)
+priv struct IconPath { priv path: str }
+
+/// The icon of a site as a PNG in the app's folder. The primary finds it, so no site learns who asks. A site that has
+/// none is not asked again for a day, and one that has is kept for a week.
+priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let folder = std.path.join(q.dir, "icons")
+    let (file, none) = (std.path.join(folder, "${q.host}.png"), std.path.join(folder, "${q.host}.none"))
+    if is_fresh(file, 7 * DAY_MS) { return IconPath { path: file } }
+    if is_fresh(none, DAY_MS) { return IconPath { path: "" } }
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => fail vault.problem("Cannot keep the icon") }
+    let me = need_me()?
+    let s = vault.load()?
+    let found: Option<Vec<u8>> = try { Option.Some(sync.fetch_icon(mut s, me, q.host)?) } catch {
+        sync.Trouble { status, .. } => {
+            // Offline is not an answer, so it is asked again next time.
+            if status == 0 { return IconPath { path: "" } }
+            Option<Vec<u8>>.None
+        },
+    }
+    try {
+        match found {
+            .Some(bytes) => { std.sys.Fs.write(file, bytes)?; IconPath { path: file } },
+            .None => { std.sys.Fs.write(none, [])?; IconPath { path: "" } },
+        }
+    } catch { std.sys.IoError { .. } => fail vault.problem("Cannot keep the icon") }
+}
+
+priv fn is_fresh(path: str, ms: i64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let info = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    info.modified.ns / 1_000_000 + ms >= vault.now()
 }
 
 /// Another device chose the name, which must not lead out of the folder.

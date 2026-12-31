@@ -31,7 +31,7 @@ private struct Root: View {
 
     var body: some View {
         switch vault {
-        case .success(let vault): Home().environment(vault).tint(.primary)
+        case .success(let vault): Home().environment(vault).environment(\.siteIcon) { [core = vault.core] host in await core.siteIcon(host) }.tint(.primary)
         case .failure(let error): ContentUnavailableView(error.localizedDescription, systemImage: "exclamationmark.triangle")
         }
     }

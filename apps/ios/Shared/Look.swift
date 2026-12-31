@@ -155,15 +155,39 @@ struct WideButton: View {
     private var back: Color { look == .main ? .primary : look == .link ? .clear : .fill }
 }
 
-/// An entry's picture: a login's first letter, or what kind of entry it is.
+/// How a view gets the icon of a website: a file in the app's folder, or none. Unset where there is no vault, as in
+/// AutoFill, and then a login shows its first letter.
+private struct SiteIconKey: EnvironmentKey { static let defaultValue: (@Sendable (String) async -> URL?)? = nil }
+
+extension EnvironmentValues {
+    var siteIcon: (@Sendable (String) async -> URL?)? {
+        get { self[SiteIconKey.self] }
+        set { self[SiteIconKey.self] = newValue }
+    }
+}
+
+extension Entry {
+    /// The website that a login belongs to, when it is one on the internet.
+    var siteHost: String? {
+        guard kind == .login, let url = urls.first else { return nil }
+        let text = url.contains("://") ? url : "https://\(url)"
+        guard let host = URL(string: text)?.host(percentEncoded: false)?.lowercased(), host.contains("."), !host.allSatisfy({ $0.isNumber || $0 == "." }), host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else { return nil }
+        return host
+    }
+}
+
+/// An entry's picture: the icon of its website, a login's first letter, or what kind of entry it is.
 struct EntryTile: View {
     let entry: Entry
+    @Environment(\.siteIcon) private var siteIcon
+    @State private var picture: UIImage?
 
     private static let colors: [Color] = [.primary, .orange, .purple, .teal, .indigo, .brown]
 
     var body: some View {
         Group {
             switch entry.kind {
+            case .login where picture != nil: Image(uiImage: picture!).resizable().scaledToFit().clipShape(.rect(cornerRadius: 8)).padding(7)
             case .login: Text(entry.title.prefix(1).uppercased()).fontWeight(.semibold).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
             case .card: Icon(name: "card").foregroundStyle(Color.link)
             case .note: Icon(name: "note").foregroundStyle(.green)
@@ -172,6 +196,10 @@ struct EntryTile: View {
         }
         .iconTile()
         .accessibilityHidden(true)
+        .task(id: entry.siteHost) {
+            guard let host = entry.siteHost, let siteIcon, let file = await siteIcon(host) else { return picture = nil }
+            picture = UIImage(contentsOfFile: file.path)
+        }
     }
 }
 
