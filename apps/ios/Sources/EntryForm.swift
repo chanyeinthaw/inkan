@@ -7,6 +7,12 @@ private struct Part {
     var format = ""
 }
 
+/// A field of the owner's own, kept encrypted as `x:<name>`.
+private struct Extra {
+    var name = ""
+    var value = ""
+}
+
 /// Makes an entry, or changes one.
 struct EntryForm: View {
     let kind: EntryKind
@@ -19,6 +25,7 @@ struct EntryForm: View {
     @State private var fields: [String: String]
     @State private var websites: [String]
     @State private var parts: [Part]
+    @State private var extras: [Extra]
     @State private var isGenerating: Bool
     @State private var action = Action()
     @State private var isScanning = false
@@ -34,6 +41,7 @@ struct EntryForm: View {
         fields = [:]
         websites = [""]
         parts = [Part(), Part()]
+        extras = []
         isGenerating = kind == .login
     }
 
@@ -42,11 +50,15 @@ struct EntryForm: View {
         kind = entry.kind
         id = entry.id
         let formats = entry.fields.filter { $0.name.hasPrefix("format:") }.map { ($0.name, $0.open ?? "") }
-        before = values.merging(formats) { $1 }.merging(["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n")]) { $1 }
-        fields = before.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
+        let open = ["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n"),
+                    "favourite": entry.fields.first { $0.name == "favourite" }?.open ?? "", "brand": entry.fields.first { $0.name == "brand" }?.open ?? ""]
+        let was = values.merging(formats) { $1 }.merging(open) { $1 }
+        before = was
+        fields = was.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
         websites = entry.urls + [""]
         let found = values.keys.filter { $0.hasPrefix("part:") }.sorted().map { Part(name: String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
         parts = Array((found + [Part(), Part()]).prefix(max(2, found.count)))
+        extras = values.keys.filter { $0.hasPrefix("x:") }.sorted().map { Extra(name: String($0.dropFirst(2)), value: values[$0] ?? "") }
         isGenerating = false
     }
 
@@ -64,6 +76,7 @@ struct EntryForm: View {
                     case .secret, .pair: text("Key", "key", prompt: "cloudflare/api-token")
                     case .card:
                         text("Holder", "holder", caps: .words)
+                        text("Brand", "brand", prompt: "Visa", caps: .words)
                         text("Number", "number", keyboard: .numberPad)
                         text("Expiry", "expiry", prompt: "04/29", keyboard: .numbersAndPunctuation)
                         text("CVV", "cvv", keyboard: .numberPad)
@@ -91,12 +104,23 @@ struct EntryForm: View {
                     ForEach(files, id: \.self) { file in Line(label: file.lastPathComponent, icon: "clip") { RowButton("Remove \(file.lastPathComponent)", "x") { files.removeAll { $0 == file } } } }
                     Button { isImporting = true } label: { Line("Add File", icon: "clip") }.buttonStyle(.plain)
                 }
+                Card {
+                    ForEach(extras.indices, id: \.self) { at in
+                        HStack(spacing: 8) {
+                            FieldLine(label: "Name", text: $extras[at].name, prompt: "Field")
+                            FieldLine(label: "Value", text: $extras[at].value, isMono: true)
+                            RowButton("Remove field", "x") { extras.remove(at: at) }
+                        }
+                    }
+                    Button { extras.append(Extra()) } label: { Line("Add Field", icon: "plus") }.buttonStyle(.plain)
+                }
+                Card { Toggle("Favourite", isOn: .init { self["favourite"] == "1" } set: { fields["favourite"] = $0 ? "1" : "" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50) }
             }
             .acting(action)
             .navigationTitle(id == nil ? "New \(kind.name)" : "Edit \(kind.name)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { IconButton("Cancel", "x") { close() } }
-                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || !hasParts || action.isBusy) }
+                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || !hasParts || !hasExtras || action.isBusy) }
             }
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true) { files += (try? $0.get()) ?? [] }
             .sheet(isPresented: $isScanning) {
@@ -113,6 +137,8 @@ struct EntryForm: View {
     }
 
     /// Whether both values of a pair are there, each with a name of its own.
+    private var hasExtras: Bool { !extras.contains { $0.name.isEmpty != $0.value.isEmpty } && Set(extras.filter { !$0.name.isEmpty }.map(\.name)).count == extras.filter { !$0.name.isEmpty }.count }
+
     private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty || $0.value.isEmpty } && Set(parts.map(\.name)).count == parts.count }
 
     private subscript(_ name: String) -> String { fields[name] ?? "" }
@@ -164,6 +190,9 @@ struct EntryForm: View {
                 after["format:part:\(part.name)"] = part.format
             }
         }
+        // A renamed or removed field is emptied, and the others are written.
+        for name in before.keys where name.hasPrefix("x:") { after[name] = "" }
+        for extra in extras where !extra.name.isEmpty { after["x:\(extra.name)"] = extra.value }
         var changed = after.filter { $0.value != before[$0.key] ?? "" }.map { Value(name: $0.key, value: $0.value) }
         if id == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
         try await vault.change { core in

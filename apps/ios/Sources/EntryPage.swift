@@ -11,7 +11,7 @@ func fieldName(_ name: String) -> String {
     case "title": "Name"
     case "trashed": "Trash"
     case _ where name.hasPrefix("file:"): "File"
-    case _ where name.hasPrefix("part:"): String(name.dropFirst(5))
+    case _ where name.hasPrefix("part:") || name.hasPrefix("x:"): String(name.drop { $0 != ":" }.dropFirst())
     case _ where name.hasPrefix("format:"): "\(fieldName(String(name.dropFirst(7)))) Format"
     default: name.capitalized
     }
@@ -48,6 +48,7 @@ struct EntryPage: View {
             Card {
                 if !entry.key.isEmpty { open("Key", entry.key) }
                 if !entry.username.isEmpty { open("Username", entry.username) }
+                if let brand = entry.fields.first(where: { $0.name == "brand" })?.open, !brand.isEmpty { open("Brand", brand) }
                 ForEach(sealed(entry), id: \.self) { field in
                     SealedLine(entry: entry, field: field)
                     if !entry.format(field).isEmpty { Line("Format", entry.format(field)) }
