@@ -67,7 +67,7 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
         // In a column of its own, a menu takes no gap.
         v.col("top", ui.Box { w: .Fill }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
-                tile(k, mut v, face_of(kind, title), 36.0)
+                tile(k, mut v, face_in(s, s.selected), 36.0)
                 line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
                 icon_button(k, mut v, "more", I_DOTS, 18.0, .Menu { name: "more" })
             }
@@ -139,7 +139,7 @@ priv fn field_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry, name: str, is_fi
         }
         let found = value_of(values, name)
         if found.is_none() {
-            line_end(mut v, "v", if open.is_empty() { "•••••••••••" } else { open }, 13.0, SANS, k.dim)
+            line_end(mut v, "v", if open.is_empty() || name.starts_with("x:") { "•••••••••••" } else { open }, 13.0, SANS, k.dim)
             icon_button(k, mut v, "eye", I_EYE, 16.0, .Show)
             return icon_button(k, mut v, "copy", I_COPY, 15.0, .CopyField { field: name.clone() })
         }

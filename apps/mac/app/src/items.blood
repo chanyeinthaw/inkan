@@ -2,10 +2,10 @@
 namespace app
 
 /// What stands for an entry in its square. No color is the text's own.
-pub struct Face { pub letter: str = "", pub icon: u32 = 0, pub color: Option<ui.Color> = .None }
+pub struct Face { pub letter: str = "", pub icon: u32 = 0, pub color: Option<ui.Color> = .None, pub picture: ui.ImageId = ui.ImageId.none() }
 
 /// An entry in the list.
-pub struct Item { pub id: str, pub kind: str, pub title: str, pub note: str, pub face: Face, pub is_trashed: bool, priv words: str }
+pub struct Item { pub id: str, pub kind: str, pub title: str, pub note: str, pub face: Face, pub is_trashed: bool, pub site: str, pub is_favourite: bool, priv words: str }
 
 priv const LETTERS: [u32; 5] = [0xe8792b, 0x8b5cf6, 0x2f7cf6, 0x26a544, 0xd5402b]
 
@@ -28,7 +28,7 @@ pub fn face_of(kind: str, title: str) -> Face {
     }
 }
 
-/// All entries by title.
+/// All entries: favourites first, then by title.
 pub fn items_of(state: vault.State) -> Vec<Item> {
     let out: Vec<Item> = []
     state.entries.for_each { id, e =>
@@ -41,10 +41,27 @@ pub fn items_of(state: vault.State) -> Vec<Item> {
             _ => "Note",
         }
         let words = std.text.ascii_lower_str("$title\n$note\n${e.open("urls")}\n${e.open("tags")}\n${e.open("hint")}")
-        out.push(Item { id: id.clone(), kind, face: face_of(e.open("kind"), title), title, note, is_trashed: e.is_trashed(), words })
+        out.push(Item { id: id.clone(), kind, face: face_of(e.open("kind"), title), title, note, is_trashed: e.is_trashed(), site: if e.open("kind") == "login" { site_now(e) } else { "" }, is_favourite: e.open("favourite") == "1", words })
     }
-    out.sort_by { a, b => std.text.ascii_lower_str(a.title).cmp(std.text.ascii_lower_str(b.title)) }
+    out.sort_by { a, b => if a.is_favourite != b.is_favourite { b.is_favourite.cmp(a.is_favourite) } else { std.text.ascii_lower_str(a.title).cmp(std.text.ascii_lower_str(b.title)) } }
     out
+}
+
+/// The website that a login belongs to: its first one.
+priv fn site_now(e: vault.Entry) -> str {
+    let lines = e.open("urls").lines()
+    if lines.is_empty() { "" } else { sync.site_of(lines[0].trim()) }
+}
+
+/// What stands for an entry, with the icon of its website once that is there.
+pub fn face_in(s: App, id: str) -> Face {
+    for i in s.items {
+        if i.id != id { continue }
+        let face = i.face.clone()
+        face.picture = s.pictures.get(i.site) ?? ui.ImageId.none()
+        return face
+    }
+    Face {}
 }
 
 pub fn entry_title(state: vault.State, id: str) -> str { match state.entries.get_view(id) { .Some(e) => e.open("title"), .None => "" } }
@@ -101,6 +118,7 @@ pub fn sidebar(s: App, mut v: ui.View<Msg>) {
         space(mut v, "gap", 1.0, 8.0)
         side_item(s, mut v, .Approvals, I_STAMP, "Approvals", waiting(s))
         side_item(s, mut v, .Devices, I_DEVICES, "Devices", 0)
+        side_item(s, mut v, .Generator, I_GENERATOR, "Generator", 0)
         side_item(s, mut v, .Trash, I_TRASH, "Trash", 0)
         v.rect("grow", ui.Box { w: px(1.0), h: .Fill })
         if !s.is_online { v.row("off", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v => line(mut v, "t", "Offline", 12.0, SANS, k.dim) } }
@@ -116,7 +134,9 @@ priv fn edge_line(k: Look, mut v: ui.View<Msg>, key: str) {
 }
 
 /// A row of the middle column.
-pub fn list_row(k: Look, mut v: ui.View<Msg>, i: u64, face: Face, title: str, note: str, on: bool, move msg: Msg) {
+pub fn list_row(k: Look, mut v: ui.View<Msg>, i: u64, face: Face, title: str, note: str, on: bool, move msg: Msg) { starred_row(k, mut v, i, face, title, note, on, false, move msg) }
+
+priv fn starred_row(k: Look, mut v: ui.View<Msg>, i: u64, face: Face, title: str, note: str, on: bool, has_star: bool, move msg: Msg) {
     let st = v.style(ui.Style { radius: 8.0, bg: if on { .Some(k.fill) } else { .None }, hover_bg: .Some(k.fill) })
     v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(44.0), gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
         v.on_click(msg.clone())
@@ -125,6 +145,7 @@ pub fn list_row(k: Look, mut v: ui.View<Msg>, i: u64, face: Face, title: str, no
             line_fill(mut v, "title", title, 13.0, SANS, k.ink)
             if !note.is_empty() { line_fill(mut v, "note", note, 12.0, SANS, k.dim) }
         }
+        if has_star { icon(mut v, "star", I_STAR, 12.0, k.dim) }
     }
 }
 
@@ -138,7 +159,7 @@ pub fn list_add(k: Look, mut v: ui.View<Msg>, move msg: Msg) {
 }
 
 pub fn list_column(s: App, mut v: ui.View<Msg>) {
-    if s.page == .Settings { return }
+    if s.page == .Settings || s.page == .Generator { return }
     let k = s.look
     v.col("list", ui.Box { w: px(212.0), h: .Fill, gap: 8.0, pad: pad(8.0, 10.0, 8.0, 0.0) }) { mut v =>
         match s.page {
@@ -165,7 +186,7 @@ priv fn entry_rows(s: App, mut v: ui.View<Msg>) {
         let n: u64 = 0
         for item in s.items {
             if !is_on(s.page, item) || !item.words.contains(words) { continue }
-            list_row(s.look, mut v, n, item.face, item.title, item.note, item.id == s.selected, .Select { id: item.id.clone() })
+            starred_row(s.look, mut v, n, face_in(s, item.id), item.title, item.note, item.id == s.selected, item.is_favourite, .Select { id: item.id.clone() })
             n += 1
         }
         if n == 0 { nothing(s.look, mut v, if words.is_empty() { "Nothing here" } else { "Nothing found" }) }

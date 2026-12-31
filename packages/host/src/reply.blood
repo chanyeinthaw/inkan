@@ -8,6 +8,7 @@ pub shareable extern service Ffi {
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "inkan_http_start";
     priv fn qr(text: [u8]) -> u64 = "inkan_qr";
     priv fn icon(host: [u8]) -> u64 = "inkan_icon";
+    priv fn icon_pixels(png: [u8]) -> u64 = "inkan_icon_pixels";
     priv fn job_take(id: u64) -> u64 = "inkan_job_take";
     priv fn sqlite_open(path: [u8], readonly: u32) -> u64 = "inkan_sqlite_open";
     priv fn sqlite_close(handle: u64) = "inkan_sqlite_close";

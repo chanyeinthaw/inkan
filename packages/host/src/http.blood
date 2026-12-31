@@ -37,3 +37,9 @@ priv fn exchange(q: fetch.Request) -> fetch.Response needs { Ffi, std.sys.Poll }
 pub fn site_icon(site: str) -> Vec<u8> needs { Ffi, std.sys.Poll } fails { Failure } {
     wait_job(take_reply(Ffi.icon(std.bytes.of_str(site)))?)?
 }
+
+/// Pixels of the side of what `icon_pixels` answers.
+pub const ICON_SIDE: u64 = 64
+
+/// The pixels of an icon that `site_icon` found, for a window: RGBA with straight alpha.
+pub fn icon_pixels(png: [u8]) -> Vec<u8> needs { Ffi } fails { Failure } { take_reply(Ffi.icon_pixels(png))? }

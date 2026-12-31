@@ -12,7 +12,7 @@ pub const VERSION: str = "0.0.0"
 pub enum Win { Setup, Main, Pop }
 
 @derive(Copy, Eq)
-pub enum Page { All, Logins, Cards, Notes, Secrets, Approvals, Devices, Trash, Settings }
+pub enum Page { All, Logins, Cards, Notes, Secrets, Approvals, Devices, Generator, Trash, Settings }
 
 /// Where this Mac stands.
 @derive(Copy, Eq)
@@ -22,7 +22,7 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, RemoveDevice { id: str }, Forget }
+pub enum Confirm { Erase { id: str }, RemoveDevice { id: str }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -105,6 +105,11 @@ pub struct App {
     pub server: ui.ImageId = ui.ImageId.none()
     /// The app's icon, which every window has for itself.
     pub marks: Marks = Marks {}
+    /// The icons of websites by name, in the main window.
+    pub pictures: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    /// The words that passphrases are made of.
+    pub words: Vec<str> = []
+    pub maker: Maker = Maker {}
 }
 
 pub enum Msg {
@@ -153,6 +158,7 @@ pub enum Msg {
     Address { text: str }
     Promote
     Standby { is_on: bool }
+    Maker { m: MakerMsg }
     Settings { m: SettingsMsg }
 }
 
@@ -175,11 +181,12 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } }
+pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
     s.shown = .None
+    s.maker.shown = .None
     s.form = .None
     s.in_history = false
     s.menu = ""
@@ -192,6 +199,7 @@ pub fn go(mut s: App, page: Page) {
     leave(mut s)
     s.page = page
     s.selected = ""
+    if page == .Generator { ask_for(mut s, .PastMade) }
 }
 
 priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
@@ -229,6 +237,8 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
             s.form = .None
             s.selected = id.clone()
         },
+        .PastMade { all } => s.maker.past = all.clone(),
+        .MadeOpened { id, password } => s.maker.shown = .Some(ShownMade { id: id.clone(), password: password.clone(), until: s.now + 30_000 }),
         .FileAt { path } => s.wishes.push(.ShowFile { path: path.clone() }),
         .Found { id } => {
             s.link = ""
@@ -386,6 +396,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Address { text } => s.address = text.clone(),
         .Promote => if !is_busy(s) { ask_for(mut s, .Promote { id: s.selected.clone(), name: device_name(s, s.selected), url: s.address.clone() }) },
         .Standby { is_on } => if !is_busy(s) { ask_for(mut s, .Standby { id: s.selected.clone(), name: device_name(s, s.selected), url: if is_on { s.address.clone() } else { "" } }) },
+        .Maker { m } => maker_update(mut s, m),
         .Settings { m } => settings_update(mut s, m),
     }
 }
@@ -397,6 +408,7 @@ priv fn confirmed(mut s: App) {
             ask_for(mut s, .Erase { id: id.clone() })
             s.selected = ""
         },
+        .Some(.ClearMade) => ask_for(mut s, .ClearMade),
         .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
         .Some(.Forget) => ask_for(mut s, .Forget),
         .None => {},
@@ -406,13 +418,14 @@ priv fn confirmed(mut s: App) {
 priv fn tick(mut s: App) {
     if s.now > s.notice_until { s.notice = "" }
     if s.shown is .Some(v) && s.now > v.until { s.shown = .None }
+    if s.maker.shown is .Some(m) && s.now > m.until { s.maker.shown = .None }
     if s.writes is .Some(v) && s.now > v.until { s.writes = .None }
     if s.standing == .Joining && s.setup.step == .Waiting && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
     settings_tick(mut s)
 }
 
 /// Whether something on screen counts in seconds.
-priv fn counts(s: App) -> bool { !s.notice.is_empty() || s.shown.is_some() || s.writes.is_some() || s.copied.is_some() }
+priv fn counts(s: App) -> bool { !s.notice.is_empty() || s.shown.is_some() || s.maker.shown.is_some() || s.writes.is_some() || s.copied.is_some() }
 
 priv fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
     let k = s.look
@@ -456,6 +469,7 @@ priv fn detail(s: App, mut v: ui.View<Msg>) {
     match s.page {
         .Approvals => ask_detail(s, mut v),
         .Devices => device_detail(s, mut v),
+        .Generator => maker_draw(s, mut v),
         .Settings => settings_draw(s, mut v),
         _ => entry_detail(s, mut v),
     }
@@ -478,6 +492,7 @@ priv fn notice_draw(s: App, mut v: ui.View<Msg>) {
 priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
     let k = s.look
     let (title, yes) = match what {
+        .ClearMade => ("Clear the history?", "Clear"),
         .Erase { id } => ("Delete ${entry_title(s.state, id)} for good?", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
         .Forget => ("Forget this vault on this Mac?", "Forget"),

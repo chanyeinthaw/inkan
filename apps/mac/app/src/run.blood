@@ -61,13 +61,19 @@ pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, N
     defer std.sync.Channel.release(move jobs)
     let news = std.sync.Channel.unbounded<News>()
     defer std.sync.Channel.release(move news)
+    let sites = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move sites)
+    let icons = std.sync.Channel.unbounded<SitePixels>()
+    defer std.sync.Channel.release(move icons)
+    let words = (try crypto.Crypto.words()).ok() ?? ""
     scope {
         // Several, so that one that waits for Touch ID or the network holds up none of the others.
         let a: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let b: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let c: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let d: std.tasks.Task<(), std.tasks.NoError> = fork { follow_task(path, news) }
-        show(home, assets, bell, jobs, news, move driver)
+        let e: std.tasks.Task<(), std.tasks.NoError> = fork { icon_task(path, "$home/icons", sites, icons) }
+        show(home, assets, bell, jobs, news, sites, icons, words.lines(), move driver)
         clear(opened)
         // The tasks may wait for the network or for Touch ID, and none of them has to end well.
         std.os.exit(0)
@@ -75,6 +81,7 @@ pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, N
         std.tasks.Task.join_ok<()>(move b)
         std.tasks.Task.join_ok<()>(move c)
         std.tasks.Task.join_ok<()>(move d)
+        std.tasks.Task.join_ok<()>(move e)
     }
     0
 }
@@ -89,10 +96,47 @@ priv fn follow_task(path: str, news: std.sync.Channel<News>) needs { Native, cry
     try { provide { host.Sqlite(path, false), db.Log } { follow(news) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
 }
 
+/// The icon of a website as a window wants it.
+pub struct SitePixels { pub site: str, pub pixels: Vec<u8> }
+
+/// Finds icons one after the other, apart from the jobs, so that nothing the owner does waits for them.
+priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>) needs { Native, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try { provide { host.Sqlite(path, false), db.Log } {
+        loop {
+            let site = sites.recv() catch { std.sync.ChannelClosed { .. } => return }
+            loop {
+                let found = icon_file(folder, site) catch { sync.Trouble { .. } => {
+                    // Without the primary it waits, and asks again.
+                    std.tasks.sleep(std.time.seconds(60)) catch { std.tasks.Cancelled { .. } => return }
+                    continue
+                } }
+                if !found.is_empty() {
+                    let pixels = (try host.icon_pixels(std.sys.Fs.read(found) ?? [])).ok() ?? []
+                    if !pixels.is_empty() {
+                        let _ = icons.try_send(SitePixels { site: site.clone(), pixels })
+                        Native.ring()
+                    }
+                }
+                break
+            }
+        }
+    } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+}
+
+priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { sync.Trouble } {
+    let .Some(me) = sync.me()? else { return "" }
+    let s = vault.load() catch { e => fail sync.Trouble { message: e.message } }
+    sync.site_icon(mut s, me, folder, site)?
+}
+
 priv fn clear(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
 
-priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, move driver: Driver) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
-    let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now() }
+priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>, words: Vec<str>, move driver: Driver) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
+    let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now(), words: words.clone() }
+    maker_make(mut s)
+    // Every website is asked for once, and a window that opens again gets all icons again.
+    let asked: Set<str> = Set.new<str>()
+    let pixels: Vec<SitePixels> = []
     s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
     settings_load(mut s, home)
     ask_for(mut s, .Load)
@@ -126,6 +170,16 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             has_news = true
             if one is .Idle { s.running = std.num.max(s.running, 1) - 1 } else { took(mut s, one) }
         }
+        for i in s.items {
+            if i.site.is_empty() || asked.contains(i.site) { continue }
+            asked.insert(i.site.clone())
+            let _ = sites.try_send(i.site.clone())
+        }
+        while icons.try_recv() is .Ok(one) {
+            if r.is_open(.Main) { let _ = r.with_window(.Main) { mut sh => s.pictures.insert(one.site.clone(), sh.upload_image(one.pixels, host.ICON_SIDE, host.ICON_SIDE)) } }
+            pixels.push(one)
+            has_news = true
+        }
         if has_news { r.invalidate_all() }
         if s.settings.is_changed { settings_save(mut s, home) }
 
@@ -141,7 +195,10 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             let _ = r.with_window(win) { mut sh =>
                 let icon = upload(mut sh, "$assets/icon.svg")
                 match win {
-                    .Main => s.marks.main = icon,
+                    .Main => {
+                        s.marks.main = icon
+                        for p in pixels { s.pictures.insert(p.site.clone(), sh.upload_image(p.pixels, host.ICON_SIDE, host.ICON_SIDE)) }
+                    },
                     .Pop => s.marks.pop = icon,
                     .Setup => {
                         s.marks.setup = icon

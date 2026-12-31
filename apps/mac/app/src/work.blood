@@ -52,6 +52,11 @@ pub enum Job {
     Promote { id: str, name: str, url: str }
     Standby { id: str, name: str, url: str }
     ChangePhrase { phrase: str }
+    /// Remembers a password that was copied from the generator.
+    KeepMade { password: str }
+    PastMade
+    OpenMade { id: str }
+    ClearMade
     Newest { is_stable: bool }
     Update { version: str }
 }
@@ -72,6 +77,8 @@ pub enum News {
     /// Show this to a device that may approve.
     JoinLink { link: str }
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
+    PastMade { all: Vec<vault.PastMade> }
+    MadeOpened { id: str, password: str }
     CopyThis { text: str }
     Saved { id: str }
     FileAt { path: str }
@@ -225,6 +232,20 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             let s = vault.load()?
             let keys = keys_for(s, need_me()?, if purpose == .Edit { "edit $title" } else { "show $title" })?
             tell(d, .Opened { entry: entry.clone(), purpose, values: opened(s, keys, entry, "")? })
+        },
+        .KeepMade { password } => {
+            vault.keep_made(vault.load()?, password)?
+            tell(d, .PastMade { all: vault.past_made()? })
+        },
+        .PastMade => tell(d, .PastMade { all: vault.past_made()? }),
+        .OpenMade { id } => {
+            let s = vault.load()?
+            let keys = keys_for(s, need_me()?, "show a password")?
+            tell(d, .MadeOpened { id: id.clone(), password: vault.open_made(s, keys, id)? })
+        },
+        .ClearMade => {
+            vault.clear_made()?
+            tell(d, .PastMade { all: [] })
         },
         .CopyField { entry, title, field } => {
             let s = vault.load()?

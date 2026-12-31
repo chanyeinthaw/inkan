@@ -1,0 +1,174 @@
+/// The generator's page: a password or a passphrase, what it is made of, and those that were used.
+namespace app
+
+/// A used password that was opened, and when it hides again.
+pub struct ShownMade { pub id: str, pub password: str, pub until: i64 }
+
+pub struct Maker {
+    pub made: str = ""
+    /// What went into the history last, so that copying again does not add it twice.
+    pub kept: str = ""
+    pub is_phrase: bool = false
+    pub options: logins.Options = logins.Options {}
+    pub phrase: logins.Phrase = logins.Phrase {}
+    pub separator: u64 = 0
+    pub is_sliding: bool = false
+    pub past: Vec<vault.PastMade> = []
+    pub shown: Option<ShownMade> = .None
+}
+
+pub enum MakerMsg {
+    Kind { is_phrase: bool }
+    Again
+    Length { length: u64, is_sliding: bool }
+    Slid
+    Numbers
+    Symbols
+    Lookalikes
+    MinNumbers { count: u64 }
+    MinSymbols { count: u64 }
+    Words { count: u64 }
+    Separator { at: u64 }
+    Capitals
+    WordNumber
+    Copy
+    Open { id: str }
+    Hide
+}
+
+priv const SEPARATORS: [str; 4] = ["-", ".", " ", "_"]
+
+pub fn maker_make(mut s: App) needs { std.sys.Random } {
+    let m = s.maker
+    let made = (if m.is_phrase { try logins.passphrase(s.words, m.phrase, SEPARATORS[m.separator]) } else { try logins.generate(m.options) }).ok() ?? ""
+    s.maker.made = made
+}
+
+pub fn maker_update(mut s: App, m: MakerMsg) needs { std.sys.Random } {
+    match m {
+        .Kind { is_phrase } => s.maker.is_phrase = is_phrase,
+        .Again => {},
+        .Length { length, is_sliding } => {
+            s.maker.is_sliding = is_sliding
+            if length == s.maker.options.length { return }
+            s.maker.options.length = length
+        },
+        .Slid => return s.maker.is_sliding = false,
+        .Numbers => s.maker.options.has_numbers = !s.maker.options.has_numbers,
+        .Symbols => s.maker.options.has_symbols = !s.maker.options.has_symbols,
+        .Lookalikes => s.maker.options.avoids_lookalikes = !s.maker.options.avoids_lookalikes,
+        .MinNumbers { count } => s.maker.options.min_numbers = count,
+        .MinSymbols { count } => s.maker.options.min_symbols = count,
+        .Words { count } => s.maker.phrase.count = count,
+        .Separator { at } => s.maker.separator = at,
+        .Capitals => s.maker.phrase.is_capitalized = !s.maker.phrase.is_capitalized,
+        .WordNumber => s.maker.phrase.has_number = !s.maker.phrase.has_number,
+        // Copying is using, and what was used is kept.
+        .Copy => {
+            if s.maker.made.is_empty() { return }
+            s.wishes.push(.CopySecret { text: s.maker.made.clone() })
+            if s.maker.made == s.maker.kept { return }
+            s.maker.kept = s.maker.made.clone()
+            return ask_for(mut s, .KeepMade { password: s.maker.made.clone() })
+        },
+        .Open { id } => {
+            if !is_busy(s) { ask_for(mut s, .OpenMade { id: id.clone() }) }
+            return
+        },
+        .Hide => return s.maker.shown = .None,
+    }
+    maker_make(mut s)
+}
+
+pub fn maker_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let m = s.maker
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", "Generator", 17.0, SEMIBOLD, k.ink) }
+        v.col("column", ui.Box { w: .Fill, max_w: 520.0, gap: 14.0 }) { mut v =>
+            card(k, mut v, "made") { mut v =>
+                v.col("made", ui.Box { w: .Fill, min_h: 84.0, align: .Center, justify: .Center, pad: pad_xy(13.0, 16.0) }) { mut v =>
+                    if m.is_phrase && m.made.len() > 46 { paragraph(mut v, "p", m.made, 17.0, MONO, k.ink) } else if m.is_phrase { line(mut v, "p", m.made, 17.0, MONO, k.ink) } else { colored(k, mut v, m.made) }
+                }
+                v.row("strength", ui.Box { w: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v => strength_draw(k, mut v, if m.is_phrase { m.phrase.bits() } else { m.options.bits() }) }
+                v.row("acts", ui.Box { w: .Fill, gap: 9.0, pad: pad_xy(13.0, 14.0) }) { mut v =>
+                    button(k, mut v, "again", "Regenerate", I_REFRESH, .No, .Fill, true, .Maker { m: .Again })
+                    button(k, mut v, "copy", "Copy", I_COPY, .Go, .Fill, true, .Maker { m: .Copy })
+                }
+            }
+            segments(k, mut v, "kind", ["Password", "Passphrase"], if m.is_phrase { 1 } else { 0 }, |i| .Maker { m: .Kind { is_phrase: i == 1 } })
+            if m.is_phrase { phrase_choices(k, mut v, m) } else { password_choices(k, mut v, m) }
+            if !m.past.is_empty() { past_draw(s, mut v) }
+        }
+    }
+}
+
+priv fn password_choices(k: Look, mut v: ui.View<Msg>, m: Maker) {
+    let o = m.options
+    card(k, mut v, "password") { mut v =>
+        row(k, mut v, "length", true) { mut v =>
+            line(mut v, "n", "Length", 13.0, SANS, k.ink)
+            slider(k, mut v, o.length, m.is_sliding, true)
+            v.row("at", ui.Box { w: px(20.0), justify: .End }) { mut v => line(mut v, "t", "${o.length}", 13.0, SANS, k.ink) }
+        }
+        switch_row(k, mut v, "numbers", "Numbers", o.has_numbers, .Numbers)
+        switch_row(k, mut v, "symbols", "Symbols", o.has_symbols, .Symbols)
+        switch_row(k, mut v, "alike", "Avoid look-alikes", o.avoids_lookalikes, .Lookalikes)
+        if o.has_numbers { count_row(k, mut v, "least-n", "Minimum numbers", o.min_numbers, 0, 9, false, |n| .Maker { m: .MinNumbers { count: n } }) }
+        if o.has_symbols { count_row(k, mut v, "least-s", "Minimum symbols", o.min_symbols, 0, 9, false, |n| .Maker { m: .MinSymbols { count: n } }) }
+    }
+}
+
+priv fn phrase_choices(k: Look, mut v: ui.View<Msg>, m: Maker) {
+    card(k, mut v, "phrase") { mut v =>
+        count_row(k, mut v, "words", "Words", m.phrase.count, 3, 12, true, |n| .Maker { m: .Words { count: n } })
+        row(k, mut v, "separator", false) { mut v =>
+            line_fill(mut v, "n", "Separator", 13.0, SANS, k.ink)
+            v.row("pick", ui.Box { w: px(260.0) }) { mut v => segments(k, mut v, "s", ["Hyphen", "Dot", "Space", "Line"], m.separator, |i| .Maker { m: .Separator { at: i } }) }
+        }
+        switch_row(k, mut v, "capitals", "Capitals", m.phrase.is_capitalized, .Capitals)
+        switch_row(k, mut v, "number", "Number", m.phrase.has_number, .WordNumber)
+    }
+}
+
+priv fn switch_row(k: Look, mut v: ui.View<Msg>, key: str, name: str, is_on: bool, move m: MakerMsg) {
+    row(k, mut v, key, false) { mut v =>
+        line_fill(mut v, "n", name, 13.0, SANS, k.ink)
+        toggle(k, mut v, "on", is_on, .Maker { m: m.clone() })
+    }
+}
+
+/// A number with buttons for one less and one more.
+priv fn count_row(k: Look, mut v: ui.View<Msg>, key: str, name: str, count: u64, least: u64, most: u64, is_first: bool, change: |u64| -> Msg) {
+    row(k, mut v, key, is_first) { mut v =>
+        line_fill(mut v, "n", name, 13.0, SANS, k.ink)
+        small_button(k, mut v, "less", "−", change(if count > least { count - 1 } else { least }))
+        v.row("at", ui.Box { w: px(20.0), justify: .Center }) { mut v => line(mut v, "t", "$count", 13.0, SANS, k.ink) }
+        small_button(k, mut v, "more", "+", change(std.num.min(count + 1, most)))
+    }
+}
+
+priv fn past_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    v.col("past-s", ui.Box { w: .Fill }) { mut v =>
+        v.row("past-h", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            heading(k, mut v, "h", "History")
+            small_button(k, mut v, "clear", "Clear", .Ask { what: .ClearMade })
+        }
+        space(mut v, "gap", 1.0, 6.0)
+        card(k, mut v, "past") { mut v =>
+            for i in 0..s.maker.past.len() {
+                let p = s.maker.past[i]
+                let shown = match s.maker.shown { .Some(m) => if m.id == p.id { m.password.clone() } else { "" }, .None => "" }
+                row(k, mut v, p.id, i == 0) { mut v =>
+                    line_fill(mut v, "p", if shown.is_empty() { "•••••••••••" } else { shown }, 13.0, MONO, if shown.is_empty() { k.dim } else { k.ink })
+                    line(mut v, "at", moment(s, p.at), 12.0, SANS, k.dim)
+                    if shown.is_empty() { icon_button(k, mut v, "eye", I_EYE, 16.0, .Maker { m: .Open { id: p.id.clone() } }) } else {
+                        icon_button(k, mut v, "eye", I_EYE, 16.0, .Maker { m: .Hide })
+                        icon_button(k, mut v, "copy", I_COPY, 15.0, .CopySecret { text: shown.clone() })
+                    }
+                }
+            }
+        }
+    }
+}

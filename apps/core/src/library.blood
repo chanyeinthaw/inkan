@@ -110,35 +110,10 @@ priv struct SiteIcon { priv dir: str, priv host: str }
 @derive(std.Json)
 priv struct IconPath { priv path: str }
 
-/// The icon of a site as a PNG in the app's folder. The primary finds it, so no site learns who asks. A site that has
-/// none is not asked again for a day, and one that has is kept for a week.
 priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
-    if !sync.is_site(q.host) { return IconPath { path: "" } }
-    let folder = std.path.join(q.dir, "icons")
-    let (file, none) = (std.path.join(folder, "${q.host}.png"), std.path.join(folder, "${q.host}.none"))
-    if is_fresh(file, 7 * DAY_MS) { return IconPath { path: file } }
-    if is_fresh(none, DAY_MS) { return IconPath { path: "" } }
-    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => fail vault.problem("Cannot keep the icon") }
     let me = need_me()?
     let s = vault.load()?
-    let found: Option<Vec<u8>> = try { Option.Some(sync.fetch_icon(mut s, me, q.host)?) } catch {
-        sync.Trouble { status, .. } => {
-            // Only that there is none is worth remembering. Anything else is asked again next time.
-            if status != 404 { return IconPath { path: "" } }
-            Option<Vec<u8>>.None
-        },
-    }
-    try {
-        match found {
-            .Some(bytes) => { std.sys.Fs.write(file, bytes)?; IconPath { path: file } },
-            .None => { std.sys.Fs.write(none, [])?; IconPath { path: "" } },
-        }
-    } catch { std.sys.IoError { .. } => fail vault.problem("Cannot keep the icon") }
-}
-
-priv fn is_fresh(path: str, ms: i64) -> bool needs { std.sys.Clock, std.sys.Fs } {
-    let info = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
-    info.modified.ns / 1_000_000 + ms >= vault.now()
+    IconPath { path: sync.site_icon(mut s, me, std.path.join(q.dir, "icons"), q.host) catch { sync.Trouble { message, .. } => fail vault.Problem { message } } }
 }
 
 /// Another device chose the name, which must not lead out of the folder.

@@ -73,7 +73,7 @@ pub fn generate(options: Options) -> str needs { std.sys.Random } fails { std.os
 
 @derive(Copy)
 pub struct Phrase {
-    pub count: u64 = 5
+    pub count: u64 = 6
     pub is_capitalized: bool = true
     pub has_number: bool = false
 }
@@ -94,3 +94,16 @@ pub fn passphrase(list: Vec<str>, phrase: Phrase, separator: str) -> str needs {
     }
     std.text.join(words, separator)
 }
+
+/// How strong something with this many bits of choice is: bars out of four, and a word.
+pub fn strength(bits: f64) -> (u64, str) { if bits < 45.0 { (1, "Weak") } else if bits < 65.0 { (2, "Fair") } else if bits < 90.0 { (3, "Good") } else { (4, "Strong") } }
+
+pub fn Options.bits(o: Options) -> f64 {
+    let letters = without_lookalikes("$LOWER$UPPER", o.avoids_lookalikes).len()
+    let digits = if o.has_numbers { without_lookalikes(DIGITS, o.avoids_lookalikes).len() } else { 0 }
+    let all = letters + digits + (if o.has_symbols { SYMBOLS.len() } else { 0 })
+    o.length.to_f64() * std.f64.log2(all.to_f64())
+}
+
+/// Of a list of 2048 words.
+pub fn Phrase.bits(p: Phrase) -> f64 { p.count.to_f64() * 11.0 }

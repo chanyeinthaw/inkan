@@ -1,0 +1,42 @@
+/// The passwords that were made and used on this device. Each is locked to the vault's public key, so that it takes the
+/// owner to read one again. They stay on the device.
+namespace vault
+
+@derive(std.Json)
+priv struct Made { priv id: str, priv at: i64, priv epoch: u64, priv lock: str }
+
+@derive(std.Json)
+pub struct PastMade { pub id: str, pub at: i64 }
+
+priv const MADE: str = "generated"
+priv const MADE_KEPT: u64 = 50
+
+priv fn made() -> Vec<Made> needs { Log } fails { Problem } {
+    let text = Log.note(MADE)? ?? ""
+    if text.is_empty() { return [] }
+    std.json.decode<Vec<Made>>(text) catch { std.json.Bad { .. } => fail problem("The history is damaged") }
+}
+
+pub fn keep_made(s: State, password: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let id = new_id()?
+    let epoch = s.epoch()
+    let lock = crypto.Crypto.lock(s.owners[epoch].box, std.bytes.of_str(password), std.bytes.of_str("generated|$id")) catch { e => fail Problem { message: e.message } }
+    let all: Vec<Made> = [Made { id, at: now(), epoch, lock: base64(lock) }]
+    for old in made()? { if all.len() < MADE_KEPT { all.push(old.clone()) } }
+    Log.set_note(MADE, std.json.encode(all))?
+}
+
+/// The newest first.
+pub fn past_made() -> Vec<PastMade> needs { Log } fails { Problem } { [PastMade { id: m.id.clone(), at: m.at } for m in made()?] }
+
+pub fn open_made(s: State, keys: Keys, id: str) -> str needs { crypto.Crypto, Log } fails { Problem } {
+    for m in made()? {
+        if m.id != id { continue }
+        let then = s.keys_of(keys, m.epoch)?
+        let plain = crypto.Crypto.unlock(then.vault, unbase64(m.lock)?, std.bytes.of_str("generated|$id")) catch { _ => fail problem("These keys do not open it") }
+        return std.text.from_utf8_lossy(plain)
+    }
+    fail problem("It is not in the history anymore")
+}
+
+pub fn clear_made() needs { Log } fails { Problem } { Log.set_note(MADE, "")? }

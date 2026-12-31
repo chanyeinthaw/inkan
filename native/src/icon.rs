@@ -199,3 +199,19 @@ pub unsafe extern "C" fn inkan_icon(host: *const u8, len: usize) -> u64 {
         job::start(find(host))
     })
 }
+
+/// The pixels of a small picture in the middle of a square of 64: RGBA, straight alpha, row by row.
+///
+/// # Safety
+/// `png` must address `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn inkan_icon_pixels(png: *const u8, len: usize) -> u64 {
+    let png = unsafe { slice(png, len) };
+    reply(|| {
+        let picture = image::load_from_memory_with_format(png, ImageFormat::Png).map_err(|_| failed("not a picture"))?;
+        let picture = if picture.width() > SIDE || picture.height() > SIDE { picture.thumbnail(SIDE, SIDE) } else { picture }.into_rgba8();
+        let mut square = image::RgbaImage::new(SIDE, SIDE);
+        image::imageops::overlay(&mut square, &picture, ((SIDE - picture.width()) / 2).into(), ((SIDE - picture.height()) / 2).into());
+        Ok(square.into_raw())
+    })
+}

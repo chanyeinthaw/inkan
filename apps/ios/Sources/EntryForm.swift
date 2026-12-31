@@ -336,12 +336,14 @@ struct GeneratorPage: View {
     @AppStorage("generator.lookalikes") private var avoidsLookalikes = false
     @AppStorage("generator.minNumbers") private var minNumbers = 1
     @AppStorage("generator.minSymbols") private var minSymbols = 1
-    @AppStorage("generator.words") private var words = 5
+    @AppStorage("generator.words") private var words = 6
     @AppStorage("generator.separator") private var separator = "-"
     @AppStorage("generator.capitalized") private var isCapitalized = true
     @AppStorage("generator.wordNumber") private var hasWordNumber = false
     @State private var made = ""
     @State private var turn = 0
+    /// What went into the history last, so that copying again does not add it twice.
+    @State private var kept = ""
     @State private var copies = 0
 
     private struct Choices: Hashable { var mode: Bool, length: Int, numbers: Bool, symbols: Bool, lookalikes: Bool, minNumbers: Int, minSymbols: Int, words: Int, separator: String, capitalized: Bool, wordNumber: Bool, turn: Int }
@@ -425,6 +427,8 @@ struct GeneratorPage: View {
         guard !made.isEmpty else { return }
         copy(made)
         copies += 1
+        guard made != kept else { return }
+        kept = made
         let password = made
         Task { try? await vault.core.keepGenerated(password) }
     }

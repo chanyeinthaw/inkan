@@ -25,16 +25,18 @@ pub const I_COPY: u32 = 0xf11c
 pub const I_DOTS: u32 = 0xf11d
 pub const I_EYE: u32 = 0xf11e
 pub const I_FINGER: u32 = 0xf11f
-pub const I_GLOBE: u32 = 0xf120
-pub const I_LINK: u32 = 0xf121
-pub const I_NOTE: u32 = 0xf122
-pub const I_PLUS: u32 = 0xf123
-pub const I_REFRESH: u32 = 0xf124
-pub const I_SORT: u32 = 0xf125
-pub const I_STAMP: u32 = 0xf126
-pub const I_TRASH: u32 = 0xf127
-pub const I_VAULT: u32 = 0xf128
-pub const I_X: u32 = 0xf129
+pub const I_GENERATOR: u32 = 0xf120
+pub const I_GLOBE: u32 = 0xf121
+pub const I_LINK: u32 = 0xf122
+pub const I_NOTE: u32 = 0xf123
+pub const I_PLUS: u32 = 0xf124
+pub const I_REFRESH: u32 = 0xf125
+pub const I_SORT: u32 = 0xf126
+pub const I_STAMP: u32 = 0xf127
+pub const I_STAR: u32 = 0xf128
+pub const I_TRASH: u32 = 0xf129
+pub const I_VAULT: u32 = 0xf12a
+pub const I_X: u32 = 0xf12b
 
 /// The colours of one appearance, named as in `docs/mockups`.
 pub struct Look {
@@ -124,12 +126,15 @@ pub fn mark(k: Look, mut v: ui.View<Msg>, side: f32, picture: ui.ImageId) {
     v.row("mark", ui.Box { style: st, w: px(side), h: px(side) }) { mut v => if !picture.is_none() { v.image("i", ui.Size { w: side, h: side }, picture) } }
 }
 
-/// The square in front of an entry: a letter, or an icon.
+/// The square in front of an entry: the icon of its website, a letter, or an icon.
 pub fn tile(k: Look, mut v: ui.View<Msg>, face: Face, side: f32) {
     let st = v.style(ui.Style { radius: side * 0.27, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0 })
     let color = face.color ?? k.ink
     v.row("tile", ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v =>
-        if face.icon != 0 { icon(mut v, "i", face.icon, side * 0.55, color) } else { line(mut v, "t", face.letter, side * 0.43, SEMIBOLD, color) }
+        if !face.picture.is_none() {
+            let inside = v.style(ui.Style { radius: side * 0.17, clip_children: true })
+            v.row("p", ui.Box { style: inside, w: px(side * 0.64), h: px(side * 0.64) }) { mut v => v.image("i", ui.Size { w: side * 0.64, h: side * 0.64 }, face.picture) }
+        } else if face.icon != 0 { icon(mut v, "i", face.icon, side * 0.55, color) } else { line(mut v, "t", face.letter, side * 0.43, SEMIBOLD, color) }
     }
 }
 
