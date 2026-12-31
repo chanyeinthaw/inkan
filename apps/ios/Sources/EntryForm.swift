@@ -1,0 +1,237 @@
+import SwiftUI
+
+/// Makes an entry, or changes one.
+struct EntryForm: View {
+    let kind: EntryKind
+    /// The entry that changes.
+    private let id: String?
+    /// The fields as they were, of which only changed ones are saved.
+    private let before: [String: String]
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+    @State private var fields: [String: String]
+    @State private var websites: [String]
+    @State private var isGenerating: Bool
+    @State private var action = Action()
+    @State private var isScanning = false
+    @State private var isImporting = false
+    @State private var files: [URL] = []
+    /// The entry once it is made, so that a file that fails does not make it again.
+    @State private var made: String?
+
+    init(kind: EntryKind) {
+        self.kind = kind
+        id = nil
+        before = [:]
+        fields = [:]
+        websites = [""]
+        isGenerating = kind == .login
+    }
+
+    /// `values` are the sealed fields.
+    init(entry: Entry, values: [String: String]) {
+        kind = entry.kind
+        id = entry.id
+        before = values.merging(["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n")]) { $1 }
+        fields = before.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
+        websites = entry.urls + [""]
+        isGenerating = false
+    }
+
+    var body: some View {
+        NavigationStack {
+            CardPage {
+                Card {
+                    text("Name", "title", caps: .sentences)
+                    switch kind {
+                    case .login:
+                        ForEach(websites.indices, id: \.self) { at in
+                            FieldLine(label: "Website", text: website(at), keyboard: .URL)
+                        }
+                        text("Username", "username", keyboard: .emailAddress)
+                    case .secret: text("Key", "key", prompt: "cloudflare/api-token")
+                    case .card:
+                        text("Holder", "holder", caps: .words)
+                        text("Number", "number", keyboard: .numberPad)
+                        text("Expiry", "expiry", prompt: "04/29", keyboard: .numbersAndPunctuation)
+                        text("CVV", "cvv", keyboard: .numberPad)
+                    case .note: EmptyView()
+                    }
+                }
+                if kind == .login { secret("Password", "password") }
+                if kind == .secret { secret("Value", "value") }
+                Card { TextField("Note", text: field("note"), axis: .vertical).lineLimit((kind == .note ? 8 : 1)...20).padding(16) }
+                Card {
+                    text("Tags", "tags", prompt: "work, home")
+                    if kind == .login { codeRow }
+                    ForEach(files, id: \.self) { file in Line(label: file.lastPathComponent, icon: "clip") { RowButton("Remove \(file.lastPathComponent)", "x") { files.removeAll { $0 == file } } } }
+                    Button { isImporting = true } label: { Line("Add File", icon: "clip") }.buttonStyle(.plain)
+                }
+            }
+            .acting(action)
+            .navigationTitle(id == nil ? "New \(kind.name)" : "Edit \(kind.name)").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { IconButton("Cancel", "x") { close() } }
+                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || action.isBusy) }
+            }
+            .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true) { files += (try? $0.get()) ?? [] }
+            .sheet(isPresented: $isScanning) {
+                ScanSheet { text in
+                    // Some sites show the bare key instead of an address.
+                    let key = text.filter { !$0.isWhitespace }.uppercased()
+                    let address = text.hasPrefix("otpauth://") ? text : "otpauth://totp/Inkan?secret=\(key)"
+                    _ = try await vault.core.code(address)
+                    fields["otp"] = address
+                }
+            }
+        }
+        .interactiveDismissDisabled(!self["title"].isEmpty)
+    }
+
+    private subscript(_ name: String) -> String { fields[name] ?? "" }
+    private func field(_ name: String) -> Binding<String> { .init { fields[name] ?? "" } set: { fields[name] = $0 } }
+
+    /// Keeps an empty row at the end for one more.
+    private func website(_ at: Int) -> Binding<String> {
+        .init { websites[at] } set: {
+            websites[at] = $0
+            if websites.last?.isEmpty == false { websites.append("") }
+        }
+    }
+
+    private func text(_ label: String, _ name: String, prompt: String = "", keyboard: UIKeyboardType = .default, caps: TextInputAutocapitalization = .never) -> some View {
+        FieldLine(label: label, text: field(name), prompt: prompt, keyboard: keyboard, caps: caps)
+    }
+
+    @ViewBuilder private func secret(_ label: String, _ name: String) -> some View {
+        if isGenerating {
+            GeneratorCard(password: field(name)) { Button("Type It") { isGenerating = false } }
+        } else {
+            Card {
+                HStack {
+                    TextField(label, text: field(name), axis: .vertical).font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    RowButton("Generate", "refresh") { isGenerating = true }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
+            }
+        }
+    }
+
+    @ViewBuilder private var codeRow: some View {
+        if self["otp"].isEmpty {
+            Button { isScanning = true } label: { Line("Add Code", icon: "scan") }.buttonStyle(.plain)
+        } else {
+            Line(label: "Code", icon: "scan") { RowButton("Remove Code", "x") { fields["otp"] = "" } }
+        }
+    }
+
+    private func save() async throws {
+        var after = fields
+        after["urls"] = websites.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        after["tags"] = self["tags"].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        var changed = after.filter { $0.value != before[$0.key] ?? "" }.map { Value(name: $0.key, value: $0.value) }
+        if id == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
+        try await vault.change { core in
+            if made == nil { made = changed.isEmpty ? id : try await core.save(id: id, fields: changed) }
+            while let file = files.first, let made {
+                try await core.addFile(made, picked: file)
+                files.removeFirst()
+            }
+        }
+        close()
+    }
+}
+
+/// A row to type in.
+struct FieldLine: View {
+    let label: String
+    @Binding var text: String
+    var prompt = ""
+    var keyboard = UIKeyboardType.default
+    var caps = TextInputAutocapitalization.never
+    var isMono = false
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label).accessibilityHidden(true)
+            TextField(label, text: $text, prompt: Text(prompt)).focused($isFocused)
+                .font(isMono ? .body.monospaced() : .body).multilineTextAlignment(.trailing)
+                .keyboardType(keyboard).textInputAutocapitalization(caps).autocorrectionDisabled()
+                .accessibilityLabel(label)
+        }
+        .padding(.horizontal, 16).frame(minHeight: 50)
+        .contentShape(.rect)
+        .onTapGesture { isFocused = true }
+    }
+}
+
+/// A new password and what it is made of. `other` stands beside the button that makes another.
+struct GeneratorCard<Other: View>: View {
+    private struct Options: Hashable {
+        var length = 20.0
+        var hasNumbers = true
+        var hasSymbols = true
+        /// Counts how often another was asked for.
+        var turn = 0
+    }
+
+    @Binding var password: String
+    @ViewBuilder let other: Other
+    @Environment(Vault.self) private var vault
+    @State private var options = Options()
+
+    var body: some View {
+        Card {
+            Text(Self.colored(password)).font(.title3.monospaced()).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 16).padding(.vertical, 8)
+            HStack(spacing: 14) {
+                Text("Length").accessibilityHidden(true)
+                Slider(value: $options.length, in: 8...64, step: 1) { Text("Length") }.tint(.primary)
+                Text(options.length, format: .number).monospacedDigit().frame(width: 26, alignment: .trailing).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Numbers", isOn: $options.hasNumbers).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Symbols", isOn: $options.hasSymbols).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            HStack(spacing: 0) {
+                Button { options.turn += 1 } label: { HStack(spacing: 8) { Icon(name: "refresh", side: 19); Text("Regenerate") }.frame(maxWidth: .infinity, minHeight: 50).contentShape(.rect) }
+                other.frame(maxWidth: .infinity, minHeight: 50).contentShape(.rect)
+            }
+            .fontWeight(.medium).foregroundStyle(Color.link).buttonStyle(.plain)
+        }
+        .task(id: options) {
+            // It only fails without a source of random bytes, and then there is no password to show.
+            password = (try? await vault.core.generate(length: Int(options.length), hasNumbers: options.hasNumbers, hasSymbols: options.hasSymbols)) ?? ""
+        }
+    }
+
+    /// Digits and symbols stand out from letters.
+    private static func colored(_ password: String) -> AttributedString {
+        password.reduce(into: AttributedString()) { text, character in
+            var part = AttributedString(String(character))
+            if character.isNumber { part.foregroundColor = .link } else if !character.isLetter { part.foregroundColor = .orange }
+            text += part
+        }
+    }
+}
+
+struct GeneratorPage: View {
+    @State private var password = ""
+
+    var body: some View {
+        CardPage { GeneratorCard(password: $password) { CopyText(text: password) } }.onPage().navigationTitle("Generator")
+    }
+
+    private struct CopyText: View {
+        let text: String
+        @State private var copies = 0
+
+        var body: some View {
+            Button("Copy") {
+                copy(text)
+                copies += 1
+            }
+            .sensoryFeedback(.success, trigger: copies)
+        }
+    }
+}

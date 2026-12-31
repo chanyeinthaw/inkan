@@ -8,7 +8,7 @@ struct Icon: View {
     var style = Style.line
     var side: CGFloat = 22
 
-    var body: some View { Image("\(style.rawValue)-\(name)").resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true) }
+    var body: some View { Image(decorative: "\(style.rawValue)-\(name)").resizable().scaledToFit().frame(width: side, height: side) }
 }
 
 struct Seal: View {
@@ -18,7 +18,8 @@ struct Seal: View {
 
 /// The look of the app's pages: near white or near black, with outlined cards on them.
 extension Color {
-    private static func either(_ light: UIColor, _ dark: UIColor) -> Color { Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light }) }
+    /// SwiftUI may ask for the colour on any thread.
+    private static func either(_ light: UIColor, _ dark: UIColor) -> Color { Color(UIColor { @Sendable in $0.userInterfaceStyle == .dark ? dark : light }) }
 
     static let page = either(UIColor(white: 0.988, alpha: 1), UIColor(red: 0.043, green: 0.043, blue: 0.047, alpha: 1))
     static let raised = either(.white, UIColor(red: 0.102, green: 0.102, blue: 0.11, alpha: 1))

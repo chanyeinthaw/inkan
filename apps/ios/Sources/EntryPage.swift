@@ -1,0 +1,409 @@
+import QuickLook
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// What a field is called.
+func fieldName(_ name: String) -> String {
+    switch name {
+    case "otp": "Code"
+    case "cvv": "CVV"
+    case "urls": "Website"
+    case "title": "Name"
+    case "trashed": "Trash"
+    case _ where name.hasPrefix("file:"): "File"
+    default: name.capitalized
+    }
+}
+
+struct EntryPage: View {
+    private enum Sheet: Identifiable {
+        case edit([String: String]), devices
+        var id: Bool { if case .edit = self { true } else { false } }
+    }
+
+    let id: String
+    @Environment(Vault.self) private var vault
+    @Environment(Navigator.self) private var navigator
+    @State private var action = Action()
+    @State private var sheet: Sheet?
+    @State private var isImporting = false
+    @State private var isErasing = false
+    @State private var file: URL?
+
+    private static let sealed = ["holder", "number", "expiry", "cvv", "password", "otp", "value", "note"]
+
+    var body: some View {
+        Group { if let entry = vault.entry(id) { page(entry) } else { Color.clear } }
+            .onPage()
+            .onChange(of: vault.entry(id) == nil) { _, isGone in if isGone { navigator.back() } }
+    }
+
+    private func page(_ entry: Entry) -> some View {
+        CardPage {
+            if !entry.conflicts.isEmpty {
+                Card { ForEach(entry.conflicts, id: \.self) { field in link(entry, "Conflict", fieldName(field), dot: true) } }
+            }
+            Card {
+                if !entry.key.isEmpty { open("Key", entry.key) }
+                if !entry.username.isEmpty { open("Username", entry.username) }
+                ForEach(sealed(entry), id: \.self) { SealedLine(entry: entry, field: $0) }
+            }
+            if !entry.urls.isEmpty || !entry.files.isEmpty || !entry.tags.isEmpty {
+                Card {
+                    ForEach(entry.urls, id: \.self) { url in
+                        Line(label: "Website") { if let page = URL(string: url.contains("://") ? url : "https://\(url)") { Link(url, destination: page).tint(.secondary) } else { Text(url) } }
+                    }
+                    if !entry.tags.isEmpty { Line("Tags", entry.tags.joined(separator: ", ")) }
+                    ForEach(entry.files) { fileRow(entry, $0) }
+                }
+            }
+            Card {
+                AgentsLine(entry: entry, action: action) { sheet = .devices }
+                link(entry, "History", entry.versions.formatted())
+            }
+        }
+        .acting(action)
+        .navigationTitle(entry.title)
+        .toolbar { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .edit(let values): EntryForm(entry: entry, values: values)
+            case .devices: UnattendedSheet(entry: entry)
+            }
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item]) { picked in
+            action.run {
+                let url = try picked.get()
+                try await vault.change { try await $0.addFile(entry.id, picked: url) }
+            }
+        }
+        .quickLookPreview($file)
+        .onChange(of: file) { old, _ in if let old { try? FileManager.default.removeItem(at: old) } }
+        .confirmationDialog("Erase \(entry.title) and its history?", isPresented: $isErasing, titleVisibility: .visible) {
+            Button("Erase", role: .destructive) { action.run { try await vault.change { try await $0.erase(entry.id) } } }
+        }
+    }
+
+    /// The known fields in their order, then any other.
+    private func sealed(_ entry: Entry) -> [String] {
+        let names = entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+        return Self.sealed.filter(names.contains) + names.filter { !Self.sealed.contains($0) }.sorted()
+    }
+
+    private func open(_ label: String, _ value: String) -> some View {
+        Line(label: label) {
+            Text(value).textSelection(.enabled)
+            CopyButton(label: label) { value }
+        }
+    }
+
+    private func link(_ entry: Entry, _ label: String, _ value: String, dot: Bool = false) -> some View {
+        NavigationLink(value: Navigator.Page.history(entry.id)) {
+            Line(label: label) {
+                if dot { Circle().fill(Color.seal).frame(width: 9, height: 9) }
+                Text(value)
+                Icon(name: "chev", side: 17)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fileRow(_ entry: Entry, _ item: Entry.File) -> some View {
+        Button {
+            action.run { file = try await vault.core.openFile(entry.id, item.id, keys: vault.keys.open("Open \(item.name)")) }
+        } label: { Line(item.name, item.size.formatted(.byteCount(style: .file)), icon: "clip") }
+        .buttonStyle(.plain)
+        .contextMenu { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } }
+    }
+
+    @ViewBuilder private func menu(_ entry: Entry) -> some View {
+        if entry.isTrashed {
+            Button("Restore") { action.run { try await vault.change { try await $0.untrash(entry.id) } } }
+            if vault.keys.isHere { Button("Erase", role: .destructive) { isErasing = true } }
+        } else {
+            Button("Edit") {
+                action.run {
+                    let names = sealed(entry)
+                    // Without keys, as on a device that cannot approve, sealed fields can only be written.
+                    sheet = .edit(names.isEmpty || !vault.keys.isHere ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
+                }
+            }
+            Button("Add File") { isImporting = true }
+            Button("Move to Trash", role: .destructive) { action.run { try await vault.change { try await $0.trash(entry.id) } } }
+        }
+    }
+}
+
+extension Core {
+    /// Adds a file from the file picker.
+    func addFile(_ id: String, picked url: URL) async throws {
+        let isScoped = url.startAccessingSecurityScopedResource()
+        defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+        try await addFile(id, at: url, name: url.lastPathComponent)
+    }
+}
+
+/// Shows a check for a moment after it copied.
+struct CopyButton: View {
+    let label: String
+    let value: () async throws -> String
+    @State private var action = Action()
+    @State private var copies = 0
+    @State private var isDone = false
+
+    var body: some View {
+        RowButton("Copy \(label)", isDone ? "check" : "copy") {
+            action.run {
+                copy(try await value())
+                (isDone, copies) = (true, copies + 1)
+            }
+        }
+        .acting(action)
+        .sensoryFeedback(.success, trigger: copies)
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { isDone = false }
+        }
+    }
+}
+
+/// A sealed field, which Face ID shows for 30 seconds or copies.
+struct SealedLine: View {
+    let entry: Entry
+    let field: String
+    @Environment(Vault.self) private var vault
+    @State private var action = Action()
+    @State private var value: String?
+
+    private var label: String { fieldName(field) }
+    private var isLong: Bool { value.map { $0.count > 24 || $0.contains("\n") } == true && field != "otp" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Line(label: label) {
+                if field == "otp", let value { CodeText(address: value) } else if !isLong {
+                    if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(entry.fields.first { $0.name == field }?.open ?? "•••••••••").accessibilityLabel("Hidden") }
+                }
+                RowButton(value == nil ? "Show \(label)" : "Hide \(label)", "eye") {
+                    guard value == nil else { return value = nil }
+                    action.run { value = try await read("Show \(label)") }
+                }
+                CopyButton(label: label) {
+                    let text = if let value { value } else { try await read("Copy \(label)") }
+                    return field == "otp" ? try await vault.core.code(text).code : text
+                }
+            }
+            if isLong, let value {
+                Text(value).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 14)
+            }
+        }
+        .acting(action)
+        .hiding($value)
+        .onChange(of: entry.changedAt) { value = nil }
+    }
+
+    private func read(_ reason: String) async throws -> String { try await vault.read(entry.id, [field], reason: reason)[field] ?? "" }
+}
+
+extension View {
+    /// Takes a shown value back after 30 seconds, or when the app or the page leaves the screen.
+    func hiding(_ value: Binding<String?>) -> some View {
+        task(id: value.wrappedValue) {
+            guard value.wrappedValue != nil else { return }
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled { value.wrappedValue = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in if !Keys.isAsking { value.wrappedValue = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in value.wrappedValue = nil }
+        .onDisappear { value.wrappedValue = nil }
+    }
+}
+
+/// A one-time code and its seconds.
+private struct CodeText: View {
+    let address: String
+    @Environment(Vault.self) private var vault
+    @State private var code: Code?
+    @State private var problem = ""
+
+    var body: some View {
+        Group {
+            if let code {
+                Text("\(code.code.prefix(3)) \(code.code.dropFirst(3))").font(.body.monospaced()).foregroundStyle(.primary)
+                Text(code.secondsLeft, format: .number).font(.footnote.monospacedDigit()).frame(minWidth: 20, alignment: .trailing)
+            } else { Text(problem) }
+        }
+        .task {
+            while !Task.isCancelled {
+                do { code = try await vault.core.code(address) } catch { problem = error.localizedDescription }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
+
+// MARK: Agents
+
+extension Agents {
+    /// Device names for the ids that it holds.
+    func text(_ devices: [Device]) -> String {
+        switch self {
+        case .ask: "Ask"
+        case .cache(let hours): "Ask, then cache \(hours) h"
+        case .unattended(let ids): "Unattended: \(ids.map { id in devices.first { $0.id == id }?.name ?? "Removed" }.joined(separator: ", "))"
+        }
+    }
+}
+
+private struct AgentsLine: View {
+    let entry: Entry
+    let action: Action
+    let chooseDevices: () -> Void
+    @Environment(Vault.self) private var vault
+
+    var body: some View {
+        if vault.keys.isHere {
+            Menu {
+                ForEach([Agents.ask, .cache(1), .cache(8), .cache(24)], id: \.self) { choice in
+                    Button { action.run { try await vault.change("Change Agents") { try await $0.setAgents(entry.id, choice, keys: $1) } } } label: {
+                        if entry.agents == choice { Label(choice.text([]), systemImage: "checkmark") } else { Text(choice.text([])) }
+                    }
+                }
+                Button("Unattended…", action: chooseDevices)
+            } label: { line(icon: true) }
+            .buttonStyle(.plain)
+        } else { line(icon: false) }
+    }
+
+    private func line(icon: Bool) -> some View {
+        Line(label: "Agents") {
+            Text(entry.agents.text(vault.devices))
+            if icon { Icon(name: "sort", side: 17) }
+        }
+    }
+}
+
+/// Which devices may read an entry without asking.
+struct UnattendedSheet: View {
+    let entry: Entry
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+    @State private var chosen: Set<String> = []
+    @State private var action = Action()
+
+    var body: some View {
+        NavigationStack {
+            CardPage {
+                Card {
+                    ForEach(vault.devices.filter { !$0.isThis }) { device in
+                        Toggle(isOn: .init { chosen.contains(device.id) } set: { if $0 { chosen.insert(device.id) } else { chosen.remove(device.id) } }) { DeviceLabel(name: device.name, kind: device.kind) }
+                            .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+                    }
+                }
+            }
+            .acting(action)
+            .navigationTitle("Unattended").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { IconButton("Close", "x") { close() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    IconButton("Save", "check") {
+                        action.run {
+                            let agents: Agents = chosen.isEmpty ? .ask : .unattended(chosen.sorted())
+                            try await vault.change("Change Agents") { try await $0.setAgents(entry.id, agents, keys: $1) }
+                            close()
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { if case .unattended(let ids) = entry.agents { chosen = Set(ids) } }
+    }
+}
+
+// MARK: History
+
+struct HistoryPage: View {
+    let id: String
+    @Environment(Vault.self) private var vault
+    @State private var versions: [Version] = []
+    @State private var opened: Version?
+    @State private var action = Action()
+
+    var body: some View {
+        CardPage {
+            let conflicts = versions.filter(\.isConflict)
+            if !conflicts.isEmpty { Card(title: "Conflict") { rows(conflicts) } }
+            if versions.count > conflicts.count { Card(title: conflicts.isEmpty ? nil : "Earlier") { rows(versions.filter { !$0.isConflict }) } }
+        }
+        .onPage()
+        .acting(action)
+        .navigationTitle("History")
+        .task(id: vault.entry(id)) { action.run { versions = try await vault.core.history(id) } }
+        .sheet(item: $opened) { VersionSheet(entry: id, version: $0) }
+    }
+
+    private func rows(_ versions: [Version]) -> some View {
+        ForEach(versions) { version in
+            Button { opened = version } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(fieldName(version.field))
+                        Text("\(version.device) · \(version.at.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if version.isConflict { Circle().fill(Color.seal).frame(width: 9, height: 9) } else if version.isCurrent { Icon(name: "check", side: 19).foregroundStyle(.green).accessibilityElement().accessibilityLabel("Current") }
+                    Icon(name: "chev", side: 17).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct VersionSheet: View {
+    let entry: String
+    let version: Version
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+    @State private var action = Action()
+    @State private var value: String?
+
+    var body: some View {
+        NavigationStack {
+            CardPage {
+                Card {
+                    if let text = version.open ?? value {
+                        Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    } else {
+                        Line(label: fieldName(version.field)) {
+                            Text("•••••••••").accessibilityLabel("Hidden")
+                            RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } }
+                        }
+                    }
+                }
+                Card {
+                    Line("Device", version.device)
+                    Line("Changed", version.at.formatted(date: .abbreviated, time: .shortened))
+                }
+                if vault.keys.isHere, version.isConflict || !version.isCurrent {
+                    WideButton(version.isConflict ? "Keep This" : "Roll Back") {
+                        action.run {
+                            try await vault.change { try await $0.rollBack(entry, field: version.field, to: version.id) }
+                            close()
+                        }
+                    }
+                }
+            }
+            .acting(action)
+            .hiding($value)
+            .navigationTitle(fieldName(version.field)).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { IconButton("Close", "x") { close() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
