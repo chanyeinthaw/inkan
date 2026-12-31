@@ -70,6 +70,8 @@ pub struct App {
     pub asking: str = ""
     /// What the request that shows would write, once that was opened, and when it hides again.
     pub writes: Option<Shown> = .None
+    /// The link that launched the app, until the vault is read.
+    pub first_link: str = ""
     pub link: str = ""
     pub link_error: str = ""
 
@@ -197,6 +199,7 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
             s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
             if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
             if s.standing == .Ready && was_new { ask_for(mut s, .Requests); s.setup = Setup {}; s.phrase = Phrase {} }
+            if !s.first_link.is_empty() { followed(mut s, std.mem.replace<str>(mut s.first_link, "")) }
             if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
         },
         .Asked { all } => took_asks(mut s, all.clone()),
@@ -288,6 +291,7 @@ pub fn open_window(mut s: App) {
 
 /// An `inkan://` link was opened. It holds what an `https://` one does.
 priv fn followed(mut s: App, url: str) {
+    if s.standing == .Opening { return s.first_link = url.clone() }
     if s.standing != .Ready { return open_window(mut s) }
     let link = url.replace("inkan://", "https://")
     if link.contains("/j/") {

@@ -94,12 +94,14 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
     settings_load(mut s, home)
     ask_for(mut s, .Load)
 
+    Native.listen()
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     register_fonts(mut r, assets)
     let typist = Typist {}
     let opened: Vec<Win> = []
     let waits: u64 = 0
+    let is_started = false
     let has_dock = true
     let shown_link = ""
     loop {
@@ -126,7 +128,10 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
         for win in [Win.Setup, Win.Main, Win.Pop] {
             if !r.is_open(win) { opened.retain { w => w != win }; continue }
             if opened.contains(win) { continue }
-            if opened.is_empty() { Native.start(std.bytes.of_str("$assets/icons.ttf")) }
+            if !is_started {
+                is_started = true
+                Native.start(std.bytes.of_str("$assets/icons.ttf"))
+            }
             opened.push(win)
             Native.dress()
             if win == .Setup {

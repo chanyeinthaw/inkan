@@ -10,6 +10,8 @@ pub shareable extern service Native {
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
     priv fn event(mut out: [u8]) -> u64 = "inkan_mac_event";
     pub fn is_dark() -> u32 = "inkan_mac_is_dark";
+    /// Starts to take links, before the first window opens.
+    pub fn listen() = "inkan_mac_listen";
     /// Puts the seal, which is in this font, into the menu bar.
     pub fn start(font: [u8]) = "inkan_mac_start";
     /// How many requests wait, beside the seal.

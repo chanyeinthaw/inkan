@@ -4,6 +4,7 @@
 
 uint64_t inkan_mac_event(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }
 uint32_t inkan_mac_is_dark(void) { return getenv("INKAN_DARK") != NULL; }
+void inkan_mac_listen(void) {}
 void inkan_mac_start(const uint8_t *font, uint64_t len) { (void)font; (void)len; }
 void inkan_mac_count(uint32_t count) { (void)count; }
 void inkan_mac_place(float width, float height, float *out) { (void)width; (void)height; out[0] = out[1] = 0; }

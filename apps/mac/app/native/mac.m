@@ -83,11 +83,16 @@ static NSImage *seal_image(NSString *font_path) {
     return image;
 }
 
-// Puts the icon into the menu bar and starts to listen. Call it once, after the first window opened.
+// Takes `inkan://` links. Call it before the first window opens, or the link that launched the app is lost.
+void inkan_mac_listen(void) {
+    g_bar = [InkanBar new];
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_bar andSelector:@selector(link:reply:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
+}
+
+// Puts the icon into the menu bar. Call it once, after the first window opened, because AppKit starts with that.
 void inkan_mac_start(const uint8_t *font, uint64_t len) {
-    if (g_bar) return;
     @autoreleasepool {
-        InkanBar *bar = [InkanBar new];
+        InkanBar *bar = g_bar;
         bar.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         NSStatusBarButton *button = bar.item.button;
         button.image = seal_image([[NSString alloc] initWithBytes:font length:len encoding:NSUTF8StringEncoding]);
@@ -96,10 +101,7 @@ void inkan_mac_start(const uint8_t *font, uint64_t len) {
         button.target = bar;
         button.action = @selector(press:);
         [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-        g_bar = bar;
-        NSAppleEventManager *events = NSAppleEventManager.sharedAppleEventManager;
-        [events setEventHandler:bar andSelector:@selector(link:reply:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
-        [events setEventHandler:bar andSelector:@selector(reopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+        [NSAppleEventManager.sharedAppleEventManager setEventHandler:bar andSelector:@selector(reopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
         [NSApp addObserver:bar forKeyPath:@"effectiveAppearance" options:0 context:NULL];
         // A press in another app closes the popover.
         [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown
@@ -124,8 +126,7 @@ void inkan_mac_place(float width, float height, float *out) {
 // What the UI package leaves plain: a slim title strip, and round corners for the popover.
 void inkan_mac_dress(void) {
     for (NSWindow *window in NSApp.windows) {
-        if ([window isKindOfClass:NSPanel.class]) {
-            if (!(window.styleMask & NSWindowStyleMaskNonactivatingPanel)) continue;
+        if ([window isKindOfClass:NSClassFromString(@"UiPanel")]) {
             window.contentView.layer.cornerRadius = 15;
             window.contentView.layer.masksToBounds = YES;
             [window invalidateShadow];
