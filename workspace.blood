@@ -1,3 +1,8 @@
 Workspace {
     members: ["packages/*", "apps/*"]
+    grants: [
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

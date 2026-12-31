@@ -1,0 +1,5 @@
+/// The contract for HTTP requests. It has no code of its own: `host` provides it with Rust.
+Package {
+    name: "fetch"
+    src: "src"
+}

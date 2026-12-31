@@ -1,0 +1,137 @@
+/// A device's side of syncing. Notes beside the log remember where it stands.
+namespace sync
+
+/// Why something did not work. `status` is the answer's, 0 when nobody answered, or 1 when it failed here.
+pub struct Trouble { pub message: str, pub status: u32 = 1 }
+
+/// Whether it may work later, or at another primary. A tunnel or proxy whose server is gone answers in its place.
+pub fn Trouble.is_offline(t: Trouble) -> bool { t.status == 0 || t.status == 421 || t.status >= 502 }
+
+pub fn Trouble.is_removed(t: Trouble) -> bool { t.status == 403 && t.message == REMOVED }
+
+priv fn trouble(p: vault.Problem) -> Trouble { Trouble { message: p.message.clone() } }
+
+priv fn note(key: str) -> str needs { vault.Log } fails { Trouble } {
+    let found = vault.Log.note(key) catch { e => fail trouble(e) }
+    found ?? ""
+}
+
+priv fn set_note(key: str, value: str) needs { vault.Log } fails { Trouble } { vault.Log.set_note(key, value) catch { e => fail trouble(e) } }
+
+/// Posts to `url` and reads the reply.
+pub fn call_at<I: std.Json, O: std.Json>(url: str, path: str, token: str, input: I) -> O needs { Wire } fails { Trouble } {
+    let a = Wire.post(url, "/api/$path", token, std.json.encode(input)) catch { Offline { message } => fail Trouble { message, status: 0 } }
+    if a.status != 200 {
+        let said = std.json.decode<Refused>(a.body) catch { _ => Refused { error: "The server answered ${a.status}" } }
+        fail Trouble { message: said.error, status: a.status }
+    }
+    std.json.decode<O>(a.body) catch { _ => fail Trouble { message: "The server does not speak Inkan's language" } }
+}
+
+/// Signs in at `url` as `device`, or as the owner during recovery.
+pub fn sign_in(url: str, device: str, secret: [u8]) -> str needs { crypto.Crypto, Wire } fails { Trouble } {
+    let nonce = call_at<Empty, Nonce>(url, "nonce", "", Empty {})?.nonce
+    let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce }) catch { e => fail trouble(e) }
+    call_at<Carried, Session>(url, "session", "", Carried { signed })?.token
+}
+
+/// A call to the primary as this device. It signs in when it has to, and looks for a new primary when the one it
+/// knows is gone.
+pub fn call<I: std.Json, O: std.Json>(mut s: vault.State, me: vault.Me, path: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    try_call<I, O>(s, me, path, input) catch { t => {
+        if !t.is_offline() || !find_primary(mut s)? { fail t }
+        try_call<I, O>(s, me, path, input)?
+    } }
+}
+
+priv fn try_call<I: std.Json, O: std.Json>(s: vault.State, me: vault.Me, path: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let url = s.primary.url.clone()
+    if url.is_empty() { fail Trouble { message: "This device is not in a vault" } }
+    // The token belongs to one primary.
+    let mark = "${s.primary.term} "
+    let kept = note("token")?
+    if kept.starts_with(mark) {
+        let done: Option<O> = try { Option.Some(call_at<I, O>(url, path, kept[mark.len()..].clone(), input)?) } catch { t => {
+            if t.status != 401 { fail t }
+            Option<O>.None
+        } }
+        if done is .Some(out) { return out }
+    }
+    let secret = vault.unbase64(me.sign) catch { e => fail trouble(e) }
+    let token = sign_in(url, me.device, secret)?
+    set_note("token", "$mark$token")?
+    call_at<I, O>(url, path, token, input)?
+}
+
+/// Asks the machines that may take over whether one did. Only the owner's signature counts.
+priv fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let term = s.primary.term
+    for b in s.primary.standbys.clone() {
+        let found = call_at<Empty, Status>(b.url, "status", "", Empty {}) catch { Trouble { .. } => continue }
+        let .Some(signed) = found.primary else { continue }
+        let item = s.check(signed, true) catch { _ => continue }
+        if !(item.body is .Primary { term: t, .. } && t > s.primary.term) { continue }
+        vault.Log.put([vault.Row { seq: 0, id: item.id.clone(), signed }]) catch { e => fail trouble(e) }
+        s.apply(item)
+    }
+    s.primary.term > term
+}
+
+/// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.
+pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let has_changed = false
+    loop {
+        let push = next_push()?
+        let pull = call<Push, Pull>(mut s, me, "sync", push)?
+        let (did, more) = take_pull(mut s, push, pull) catch { e => fail trouble(e) }
+        has_changed = has_changed || did
+        if !more { return has_changed }
+    }
+}
+
+/// The next exchange: the first items without a number, and where this device stands.
+pub fn next_push() -> Push needs { vault.Log } fails { Trouble } {
+    let rows = vault.Log.unsent(PAGE) catch { e => fail trouble(e) }
+    Push { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, items: [r.signed.clone() for r in rows] }
+}
+
+/// Stores what an exchange brought. Answers whether the vault changed, and whether there is more to exchange.
+pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    if sent.log != pull.log {
+        // Another primary: it gets everything, and its log is read from the start.
+        vault.Log.renumber()?
+        vault.Log.set_note("after", "0")?
+        vault.Log.set_note("log", pull.log)?
+        return (false, true)
+    }
+    let rows: Vec<vault.Row> = []
+    for t in pull.taken {
+        for signed in sent.items {
+            let id = vault.read<vault.Item>(signed.text)?.id
+            if id == t.id { rows.push(vault.Row { seq: t.seq, id, signed: signed.clone() }) }
+        }
+    }
+    let after = sent.after
+    let news: Vec<vault.Item> = []
+    let erased: Vec<str> = []
+    for n in pull.items {
+        after = std.num.max(after, n.seq)
+        let id = (vault.read<vault.Item>(n.signed.text)?).id
+        if s.known.contains(id) { rows.push(vault.Row { seq: n.seq, id, signed: n.signed.clone() }) } else {
+            // The primary cannot make a device take what its author did not sign.
+            let item = s.check(n.signed, true) catch { _ => continue }
+            s.apply(item)
+            rows.push(vault.Row { seq: n.seq, id, signed: n.signed.clone() })
+            if item.body is .Erase { entry } { erased.push(entry.clone()) }
+            news.push(item)
+        }
+    }
+    vault.Log.put(rows)?
+    for entry in erased { vault.Log.remove(items_of(entry)?)? }
+    if !pull.refused.is_empty() {
+        vault.Log.remove(pull.refused)?
+        s = vault.load()?
+    }
+    vault.Log.set_note("after", "$after")?
+    (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
+}

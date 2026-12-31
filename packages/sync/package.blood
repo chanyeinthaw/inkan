@@ -1,0 +1,6 @@
+/// Keeping the devices of a vault alike: a device's side, and the primary's.
+Package {
+    name: "sync"
+    src: "src"
+    deps: [Dep { name: "approval" }, Dep { name: "crypto" }, Dep { name: "vault" }]
+}

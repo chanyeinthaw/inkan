@@ -1,0 +1,33 @@
+/// `fetch.Http`, done by `native/src/http.rs`.
+namespace host
+
+@derive(std.Json)
+priv struct RequestHead { priv method: str, priv url: str, priv headers: Vec<Vec<str>>, priv timeout_ms: u64, priv follow: bool, priv max_bytes: u64 }
+
+@derive(std.Json)
+priv struct ResponseHead { priv status: i64, priv url: str, priv headers: Vec<Vec<str>> }
+
+pub layer Http: fetch.Http needs { Ffi, std.sys.Poll } {
+    fn send(request: fetch.Request) -> fetch.Response fails { fetch.Failure } {
+        exchange(request) catch { e => fail fetch.Failure { code: e.code, message: e.message } }
+    }
+}
+
+priv fn request_head(q: fetch.Request) -> str {
+    let headers: Vec<Vec<str>> = []
+    for h in q.headers { headers.push([h.0.clone(), h.1.clone()]) }
+    std.json.encode(RequestHead { method: q.method.clone(), url: q.url.clone(), headers, timeout_ms: q.timeout_ms, follow: q.follow, max_bytes: q.max_bytes })
+}
+
+/// Rust answers `[head length: u32][head as JSON][body]`.
+priv fn exchange(q: fetch.Request) -> fetch.Response needs { Ffi, std.sys.Poll } fails { Failure } {
+    let raw = wait_job(take_reply(Ffi.http_start(std.bytes.of_str(request_head(q)), q.body))?)?
+    let r = std.bytes.Reader.new(raw)
+    let body_at = 4 + (r.u32_le() ?? 0).to_u64()
+    let meta = std.json.decode<ResponseHead>(std.text.from_utf8_lossy(raw.view_of()[4..body_at])) catch {
+        _ => fail Failure { code: 1, message: "Bad reply from the network library" }
+    }
+    let headers: Vec<(str, str)> = []
+    for h in meta.headers { headers.push((h[0].clone(), h[1].clone())) }
+    fetch.Response { status: meta.status, url: meta.url.clone(), headers, body: raw.slice(body_at, raw.len()) }
+}

@@ -1,0 +1,18 @@
+/// What only native programs have: SQLite, HTTP both ways, child processes and local sockets. Browser wasm
+/// never links it. Cryptography is in `native`.
+Package {
+    name: "host"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "fetch" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["inkan_*"]
+        linux: Link { libs: ["inkan_native", "m", "gcc_s"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["inkan_native"], lib_dirs: ["lib"] }
+    }
+}

@@ -2,6 +2,12 @@
 //! that Blood sizes with `inkan_buf_len`, then copies out and frees with `inkan_buf_take`.
 
 mod crypto;
+#[cfg(feature = "host")]
+mod http;
+#[cfg(feature = "host")]
+mod job;
+#[cfg(feature = "host")]
+mod sqlite;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -16,6 +22,8 @@ pub struct Failure {
 
 pub const ERR_INTERNAL: u8 = 1;
 pub const ERR_CRYPTO: u8 = 2;
+pub const ERR_NETWORK: u8 = 3;
+pub const ERR_TIMEOUT: u8 = 4;
 
 impl Failure {
     pub fn new(code: u8, message: impl Into<String>) -> Self {

@@ -43,12 +43,14 @@ pub struct State {
     /// Field keys for one device, by `<item>|<device>`.
     pub grants: Map<str, str>
     pub erased: Set<str>
+    /// Ids of all items that were applied.
+    pub known: Set<str>
     /// The highest time of any version.
     pub latest: i64 = 0
 }
 
 pub fn State.new() -> State {
-    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new() }
+    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), known: Set.new() }
 }
 
 /// Why an item is not taken. The one who sent it does not try again.
@@ -82,7 +84,7 @@ pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { c
         if author.is_removed && !is_vouched { fail Refusal.Removed }
         check_signature(author.sign, signed)?
     }
-    s.check_rules(item)?
+    check_rules(s, item)?
     item
 }
 
@@ -92,7 +94,7 @@ priv fn check_signature(public: [u8], signed: Signed) needs { crypto.Crypto } fa
 }
 
 /// What each author may write. This also keeps out what `apply` could not use.
-priv fn State.check_rules(s: State, item: Item) fails { Refusal } {
+priv fn check_rules(s: State, item: Item) fails { Refusal } {
     let is_owner = item.by == OWNER
     let is_approver = !is_owner && (s.devices.get_view(item.by) is .Some(d) && d.is_approver)
     match item.body {
@@ -116,6 +118,7 @@ priv fn State.check_rules(s: State, item: Item) fails { Refusal } {
 
 /// Adds an item that was checked when it was stored.
 pub fn State.apply(mut s: State, item: Item) {
+    if !s.known.insert(item.id.clone()) { return }
     match item.body {
         .Genesis { owner, box } => {
             s.id = item.id.clone()

@@ -1,0 +1,376 @@
+/// The connections behind `Server`: reading requests and writing answers.
+namespace host
+
+/// The longest body in JSON, and in anything else.
+pub const MAX_JSON: u64 = 8 * 1024 * 1024
+pub const MAX_RAW: u64 = 30 * 1024 * 1024
+priv const HEAD_LIMITS: http.ConnLimits = http.ConnLimits { max_head: 65536, max_headers: 128 }
+priv const LISTENER: u64 = 0
+priv const BELL: u64 = 1
+/// Milliseconds: how long a request may stall, and how long an unused connection stays.
+priv const STALLED: u64 = 30000
+priv const UNUSED: u64 = 75000
+
+@derive(Copy, Eq)
+priv enum Phase {
+    /// Reading a request.
+    Reading,
+    /// The request is with a caller.
+    Asked,
+    Writing,
+}
+
+priv struct Peer {
+    priv id: u64
+    /// How many requests it has sent.
+    priv count: u64 = 0
+    priv fd: i32
+    priv phase: Phase = .Reading
+    priv input: std.bytes.Bytes
+    priv scanned: u64 = 0
+    /// The request's head, once `input` holds all of it, and where its body starts.
+    priv head: Option<http.RequestHead> = .None
+    priv body_at: u64 = 0
+    priv headers: Vec<(str, str)> = []
+    priv max_body: u64 = 0
+    /// How far a chunked body is decoded, and what came out.
+    priv chunk_at: u64 = 0
+    priv chunks: Vec<u8> = []
+    priv output: std.bytes.Bytes
+    /// How much of `output` is sent.
+    priv sent: u64 = 0
+    /// The rest of a file to send, or -1.
+    priv file: i32 = -1
+    priv file_left: u64 = 0
+    /// Set when the connection ends after `output` is written.
+    priv is_last: bool = false
+    priv is_gone: bool = false
+    priv is_watched: bool = false
+    priv wants_write: bool = false
+    /// Milliseconds on the clock when the peer was last heard.
+    priv heard: u64
+}
+
+/// Names one request, so that a late answer cannot reach the next one on its connection.
+priv fn request_id(p: Peer) -> u64 { (p.id << 32) | p.count }
+
+/// Runs connections until the task is cancelled.
+priv fn run_server(listener: i32, arrivals: std.sync.Channel<Request>, orders: std.sync.Mutex<Orders>, holding: std.sync.Mutex<Holding>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.tasks.Tasks } fails { Failure } {
+    let peers: Vec<Peer> = []
+    let failure: Option<str> = .None
+    try {
+        let poller = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poller)?
+        std.sys.Poll.register(mut poller, listener, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+        let bell = open_pipe()?
+        set_nonblocking(bell.read)?
+        set_nonblocking(bell.write)?
+        std.sys.Poll.register(mut poller, bell.read, std.sys.Token { raw: BELL }, std.sys.Interest.of(.Readable))?
+        orders.with { o => o.bell = bell.write }
+        defer {
+            orders.with { o => o.bell = -1 }
+            close_raw(bell.read)
+            close_raw(bell.write)
+        }
+        let next_id: u64 = 2
+        let events: Vec<std.sys.PollEvent> = []
+        let checked = now_ms()
+        while !std.tasks.scope_cancelled() {
+            let _ = std.sys.Poll.wait(mut poller, mut events, .Some(1000 * MS))?
+            let now = now_ms()
+            for e in events {
+                if e.token.raw == LISTENER { accept_peers(listener, mut peers, mut next_id, now); continue }
+                if e.token.raw == BELL { let _ = read_raw(bell.read) ?? []; continue }
+                if at_peer(peers, e.token.raw) is .Some(i) {
+                    if e.writable { write_peer(mut peers[i], now) }
+                    if e.readable || e.hangup || e.error { read_peer(mut peers[i], arrivals, now) }
+                }
+            }
+            for order in take_orders(orders) { send_answer(mut peers, order, arrivals, now) }
+            if now - checked >= 1000 {
+                checked = now
+                for p in mut peers { check_peer(mut p, now) }
+                end_holds(holding, arrivals, now)
+            }
+            for p in mut peers { watch_peer(mut poller, mut p) }
+            for p in mut peers { if p.is_gone { drop_peer(mut poller, mut p) } }
+            peers.retain { p => !p.is_gone }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => failure = .Some("$kind"),
+        e => failure = .Some(e.message()),
+    }
+    for p in mut peers { close_peer(mut p) }
+    close_raw(listener)
+    if failure is .Some(why) { fail Failure { code: SYSTEM, message: why } }
+}
+
+priv fn at_peer(peers: Vec<Peer>, id: u64) -> Option<u64> {
+    for i in 0..peers.len() { if peers[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn take_orders(orders: std.sync.Mutex<Orders>) -> Vec<Order> {
+    orders.with { o => std.mem.replace<Vec<Order>>(mut o.waiting, []) }
+}
+
+priv fn accept_peers(listener: i32, mut peers: Vec<Peer>, mut next_id: u64, now: u64) needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+    let from = std.os.from_raw(listener)
+    loop {
+        let fd = match (try std.sys.Net.accept_nonblocking(from)) {
+            .Ok(fd) => std.os.into_raw(move fd),
+            .Err(e) => {
+                // Out of descriptors, for one. The connection stays in line, so this would repeat at once.
+                if e.kind != .WouldBlock { std.tasks.sleep(std.time.millis(50)) ?? () }
+                break
+            },
+        }
+        peers.push(Peer { id: next_id, fd, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), heard: now })
+        next_id += 1
+    }
+    let _ = std.os.into_raw(move from)
+}
+
+/// Asks for the events a connection waits for. While a caller has its request, that is none.
+priv fn watch_peer(mut poller: std.sys.Poller, mut p: Peer) needs { std.sys.Poll } {
+    if p.is_gone { return }
+    let wants_read = p.phase == .Reading
+    let wants_write = !p.output.is_empty() || p.file >= 0
+    if !wants_read && !wants_write {
+        if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) ?? () }
+        p.is_watched = false
+        return
+    }
+    if p.is_watched && p.wants_write == wants_write { return }
+    let interest = if !wants_write { std.sys.Interest.of(.Readable) } else if wants_read { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Writable) }
+    let token = std.sys.Token { raw: p.id }
+    try {
+        if p.is_watched { std.sys.Poll.modify(mut poller, p.fd, token, interest)? } else { std.sys.Poll.register(mut poller, p.fd, token, interest)? }
+    } catch { std.sys.IoError { .. } => { p.is_gone = true; return } }
+    p.is_watched = true
+    p.wants_write = wants_write
+}
+
+priv fn drop_peer(mut poller: std.sys.Poller, mut p: Peer) needs { std.os.Libc, std.sys.Poll } {
+    if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) ?? () }
+    close_peer(mut p)
+}
+
+priv fn close_peer(mut p: Peer) needs { std.os.Libc } {
+    end_file(mut p)
+    close_raw(p.fd)
+}
+
+priv fn end_file(mut p: Peer) needs { std.os.Libc } {
+    close_raw(p.file)
+    p.file = -1
+}
+
+/// Ends connections that stall.
+priv fn check_peer(mut p: Peer, now: u64) {
+    if p.phase == .Asked { return }
+    let quiet = if now > p.heard { now - p.heard } else { 0 }
+    let is_unused = p.phase == .Reading && p.input.is_empty()
+    if quiet > (if is_unused { UNUSED } else { STALLED }) { p.is_gone = true }
+}
+
+priv fn read_peer(mut p: Peer, arrivals: std.sync.Channel<Request>, now: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if p.is_gone || p.phase != .Reading { return }
+    let data = read_raw(p.fd) catch { e => { if !is_waiting(e) { p.is_gone = true }; return } }
+    if data.is_empty() { p.is_gone = true; return }
+    p.heard = now
+    p.input.push_bytes(data)
+    read_request(mut p, arrivals)
+}
+
+/// Answers without asking anyone, and closes: after a bad request its end is unknown.
+priv fn refuse(mut p: Peer, status: i64, text: str) needs { std.sys.Clock, std.sys.Fs } {
+    p.is_last = true
+    begin_answer(mut p, Answer { status, headers: [("content-type", "text/plain")], body: std.bytes.of_str(text) })
+}
+
+/// Hands on the request at the start of `input` once all of it arrived.
+priv fn read_request(mut p: Peer, arrivals: std.sync.Channel<Request>) needs { std.sys.Clock, std.sys.Fs } {
+    if p.head.is_none() {
+        match http.next_head(p.input, mut p.scanned, HEAD_LIMITS) {
+            .More => return,
+            .Refused { status, .. } => return refuse(mut p, status.to_i64(), ""),
+            .Whole { head, end } => {
+                p.head = .Some(head)
+                p.body_at = end
+                p.chunk_at = end
+                let raw: [u8] = p.input
+                p.headers = read_headers(raw[head.headers.off.to_u64()..head.headers.off.to_u64() + head.headers.len.to_u64()])
+                p.max_body = if (header_of(p.headers, "content-type") ?? "").starts_with("application/json") { MAX_JSON } else { MAX_RAW }
+                if head.content_length > p.max_body { return refuse(mut p, 413, "Request is too large") }
+                if head.expect_continue && p.input.len() == end { p.output.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+            },
+        }
+    }
+    let .Some(head) = p.head else { return }
+    let end = p.body_at + head.content_length
+    if head.chunked {
+        match read_chunks(mut p) {
+            .More => return,
+            .Bad => return refuse(mut p, 400, ""),
+            .TooLarge => return refuse(mut p, 413, "Request is too large"),
+            .Done { at } => end = at,
+        }
+    } else if p.input.len() < end { return }
+    let raw: [u8] = p.input
+    let body = if head.chunked { p.chunks.clone() } else { raw[p.body_at..end].to_vec() }
+    let target = std.text.from_utf8_lossy(raw[head.target.off.to_u64()..head.target.off.to_u64() + head.target.len.to_u64()])
+    p.count += 1
+    let request = Request { id: request_id(p), method: http.method_name(head.method).clone(), url: path_of(target), headers: p.headers.clone(), body, arrived: now_ms() }
+    p.is_last = !head.keep_alive
+    p.chunks = []
+    p.input.consume(end)
+    p.scanned = 0
+    p.phase = .Asked
+    if !deliver(arrivals, request) { refuse(mut p, 503, "") }
+}
+
+/// The path and query of a target, which a proxy may send as a whole address.
+priv fn path_of(target: str) -> str {
+    if target.starts_with("/") { return target.clone() }
+    let at = target.find("://") catch { std.NotFound { .. } => return "/" }
+    let rest = target[at + 3..].clone()
+    let slash = rest.find("/") catch { std.NotFound { .. } => return "/" }
+    rest[slash..].clone()
+}
+
+priv fn read_headers(raw: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in std.text.from_utf8_lossy(raw).split("\n") {
+        let at = line.find(":") catch { std.NotFound { .. } => continue }
+        out.push((std.text.lower(line[0..at]), line[at + 1..].trim().clone()))
+    }
+    out
+}
+
+@derive(Copy)
+priv enum Chunks { More, Done { at: u64 }, Bad, TooLarge }
+
+/// Decodes what arrived of a chunked body: `size in hex CRLF data CRLF` until an empty chunk, then trailers.
+priv fn read_chunks(mut p: Peer) -> Chunks {
+    let raw: [u8] = p.input
+    loop {
+        let .Some(line) = line_end(raw, p.chunk_at) else { return if raw.len() - p.chunk_at > 4096 { .Bad } else { .More } }
+        let size: u64 = 0
+        let digits: u64 = 0
+        for i in p.chunk_at..line {
+            let c = raw[i]
+            let value = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+            if value == 255 {
+                if digits == 0 || (c != ';' && c != ' ' && c != '\t') { return .Bad }
+                break
+            }
+            digits += 1
+            if digits > 8 { return .TooLarge }
+            size = size * 16 + value.to_u64()
+        }
+        if digits == 0 { return .Bad }
+        let from = line + 2
+        if size == 0 { return end_of_trailers(raw, from) }
+        if p.chunks.len() + size > p.max_body { return .TooLarge }
+        if raw.len() < from + size + 2 { return .More }
+        if raw[from + size] != '\r' || raw[from + size + 1] != '\n' { return .Bad }
+        p.chunks.push_bytes(raw[from..from + size])
+        p.chunk_at = from + size + 2
+    }
+}
+
+priv fn end_of_trailers(raw: [u8], from: u64) -> Chunks {
+    let at = from
+    loop {
+        let .Some(line) = line_end(raw, at) else { return if raw.len() - at > 16384 { .Bad } else { .More } }
+        if line == at { return .Done { at: at + 2 } }
+        at = line + 2
+    }
+}
+
+/// Where the line that starts at `from` ends, before its CRLF.
+priv fn line_end(raw: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + 1 < raw.len() {
+        if raw[i] == '\r' && raw[i + 1] == '\n' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn send_answer(mut peers: Vec<Peer>, order: Order, arrivals: std.sync.Channel<Request>, now: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let .Some(i) = at_peer(peers, order.id >> 32) else { return }
+    if peers[i].phase != .Asked || request_id(peers[i]) != order.id { return }
+    peers[i].heard = now
+    begin_answer(mut peers[i], order.answer)
+    write_peer(mut peers[i], now)
+    // The next request may have arrived behind this one.
+    if peers[i].phase == .Reading && !peers[i].input.is_empty() { read_request(mut peers[i], arrivals) }
+}
+
+/// Header text can hold names people chose, so bytes HTTP forbids are dropped instead of failing the answer.
+priv fn push_header(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_str(name)
+    out.push_str(": ")
+    let raw: [u8] = value
+    for b in raw { if b >= 32 && b != 127 { out.push_byte(b) } }
+    out.push_str("\r\n")
+}
+
+priv fn begin_answer(mut p: Peer, a: Answer) needs { std.sys.Clock, std.sys.Fs } {
+    let status = a.status
+    let size = a.body.len()
+    if a.file is .Some(path) {
+        let found = open_file(path)
+        p.file = found.0
+        size = found.1
+        if p.file < 0 { status = 404 }
+    }
+    let is_head = match p.head { .Some(h) => h.method == .Head, .None => false }
+    p.head = .None
+    p.phase = .Writing
+    p.output.push_str("HTTP/1.1 $status ${http.reason(status.to_u16())}\r\n")
+    p.output.push_bytes(http.date_header(std.sys.Clock.wall()))
+    for h in a.headers { if h.0 != "content-length" { push_header(mut p.output, h.0, h.1) } }
+    if status >= 200 && status != 204 && status != 304 { push_header(mut p.output, "content-length", "$size") }
+    push_header(mut p.output, "connection", if p.is_last { "close" } else { "keep-alive" })
+    p.output.push_str("\r\n")
+    p.file_left = if is_head { 0 } else { size }
+    if !is_head && p.file < 0 { p.output.push_bytes(a.body) }
+}
+
+/// Opens a file to send, and answers its size too. The descriptor is -1 when there is none.
+priv fn open_file(path: str) -> (i32, u64) needs { std.sys.Fs } {
+    let opened: Option<(i32, u64)> = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let size = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move fd); return (-1, 0) } }
+        (std.os.into_raw(move fd), size.len)
+    }
+    opened ?? (-1, 0)
+}
+
+/// Writes as much as the connection takes, continuing with the file.
+priv fn write_peer(mut p: Peer, now: u64) needs { std.os.Libc, std.sys.Net } {
+    while !p.is_gone {
+        if p.output.is_empty() && p.file >= 0 && p.file_left > 0 {
+            let piece = read_raw(p.file) ?? []
+            let size = std.num.min(piece.len(), p.file_left)
+            // A file that got shorter cannot fill the promised length.
+            if size == 0 { p.is_gone = true; return }
+            p.output.push_bytes(piece.view_of()[0..size])
+            p.file_left -= size
+        }
+        if p.output.is_empty() { break }
+        p.sent += send_raw(p.fd, p.output, p.sent) catch { e => { if e.kind != .WouldBlock { p.is_gone = true }; return } }
+        p.heard = now
+        if p.sent == p.output.len() {
+            p.output.clear()
+            p.sent = 0
+        }
+    }
+    if p.phase == .Asked || p.phase == .Reading { return }
+    end_file(mut p)
+    if p.is_last { p.is_gone = true; return }
+    if p.phase == .Writing { p.phase = .Reading }
+}

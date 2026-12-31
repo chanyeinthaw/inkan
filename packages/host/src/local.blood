@@ -1,0 +1,210 @@
+/// Calls between programs of the same user on one computer, over a Unix socket. The caller writes one JSON
+/// request and closes its side. The other writes one JSON reply and closes the connection.
+namespace host
+
+priv const MAX_LOCAL: u64 = 8 * 1024 * 1024
+/// Milliseconds a connection may take to say its request or take its reply.
+priv const PROMPT: u64 = 5000
+
+pub struct LocalRequest { pub id: u64, pub text: str }
+
+pub shareable service Local {
+    /// Listens at `path`. Its folder has to be private, and is made when there is none. A socket that an ended
+    /// program left behind is replaced.
+    fn start(path: str) fails { Failure }
+    /// Waits for the next request. Any number of tasks may wait. Nothing once stopped or cancelled.
+    fn next() -> Option<LocalRequest>
+    /// Every request needs one answer. Any task may give it. Fails when the caller is gone.
+    fn answer(id: u64, text: str) fails { Failure }
+    fn stop()
+}
+
+@derive(Copy)
+priv struct Caller { priv id: u64, priv fd: i32 }
+
+priv struct Callers { priv path: str = "", priv listener: i32 = -1, priv waiting: Vec<Caller> = [], priv count: u64 = 0, priv is_stopped: bool = false }
+
+pub layer Local.Live: Local needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    let callers: std.sync.Mutex<Callers> = std.sync.Mutex.new(Callers {})
+    defer end_local(callers)
+
+    fn start(path: str) fails { Failure } {
+        let fd = listen_local(path)?
+        callers.with { c =>
+            c.path = path.clone()
+            c.listener = fd
+        }
+    }
+    fn next() -> Option<LocalRequest> {
+        loop {
+            let (listener, is_stopped) = callers.with { c => (c.listener, c.is_stopped) }
+            if is_stopped || listener < 0 || std.tasks.scope_cancelled() { return .None }
+            if !(wait_ready(listener, -1, .Some(500 * MS)) ?? false) { continue }
+            let .Some(fd) = accept_caller(listener) else { continue }
+            let text = read_all(fd, now_ms() + PROMPT) catch { Failure { .. } => { close_raw(fd); continue } }
+            // Another program only looked whether someone listens, or gave up.
+            if text.is_empty() { close_raw(fd); continue }
+            let id = callers.with { c =>
+                c.count += 1
+                c.waiting.push(Caller { id: c.count, fd })
+                c.count
+            }
+            return .Some(LocalRequest { id, text })
+        }
+    }
+    fn answer(id: u64, text: str) fails { Failure } {
+        let fd = callers.with { c => take_caller(mut c, id) }
+        if fd < 0 { fail Failure { code: SYSTEM, message: "This request was answered already" } }
+        defer close_raw(fd)
+        write_all(fd, text, now_ms() + PROMPT)?
+    }
+    fn stop() { callers.with { c => c.is_stopped = true } }
+}
+
+/// Forgets a caller and returns its descriptor, or -1.
+priv fn take_caller(mut c: Callers, id: u64) -> i32 {
+    let fd: i32 = -1
+    for w in c.waiting { if w.id == id { fd = w.fd } }
+    c.waiting.retain { w => w.id != id }
+    fd
+}
+
+priv fn end_local(callers: std.sync.Mutex<Callers>) needs { std.os.Libc, std.sys.Fs } {
+    callers.with { c =>
+        for w in c.waiting { close_raw(w.fd) }
+        c.waiting = []
+        if c.listener < 0 { return }
+        close_raw(c.listener)
+        c.listener = -1
+        // `start` replaces a socket that could not be removed.
+        std.sys.Fs.remove(c.path) ?? ()
+    }
+}
+
+priv fn local_failure(message: str) -> Failure { Failure { code: SYSTEM, message: message.clone() } }
+
+/// Only this user may enter the folder of a socket.
+priv fn ensure_private(folder: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        if !std.sys.Fs.exists(folder)? {
+            std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+            std.sys.Fs.create_dir_mode(folder, 0o700)?
+        }
+        let found = std.sys.Fs.stat(folder)?
+        if found.kind == .Dir && (found.mode & 0o777) == 0o700 { return }
+    } catch { std.sys.IoError { kind, .. } => fail local_failure("Cannot use $folder: $kind") }
+    fail local_failure("$folder has to be a folder that only you can open (mode 0700)")
+}
+
+priv fn listen_local(path: str) -> i32 needs { std.os.Libc, std.sys.Fs, std.sys.Net } fails { Failure } {
+    ensure_private(std.path.parent(path) ?? ".")?
+    match try std.os.unix_connect(path) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            fail local_failure("Another program listens at $path already")
+        },
+        .Err(e) => if e.code == std.os.ECONNREFUSED {
+            try {
+                // Only a socket is left over. A file here is someone's own.
+                if std.sys.Fs.stat(path)?.kind != .Other { fail local_failure("$path is not a socket") }
+                std.sys.Fs.remove(path)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail local_failure("Cannot replace $path: $kind"),
+                e => fail e,
+            }
+        },
+    }
+    try {
+        let fd = std.os.into_raw(move std.os.unix_listen_with_mode(path, 64, 0o600)?)
+        errdefer close_raw(fd)
+        set_nonblocking(fd)?
+        fd
+    } catch { std.os.Errno { code } => fail local_failure("Cannot listen at $path: ${std.os.Errno { code }.message()}") }
+}
+
+/// Whether the program at the other end runs as this user.
+priv fn is_own(fd: i32) -> bool needs { std.os.Libc } {
+    let socket = std.os.from_raw(fd)
+    let peer = try std.os.unix_peer(socket)
+    let _ = std.os.into_raw(move socket)
+    match peer { .Ok(p) => std.os.current_euid() == .Some(p.uid()), .Err(_) => false }
+}
+
+/// The next connection, or nothing when another task took it or it is another user's.
+priv fn accept_caller(listener: i32) -> Option<i32> needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+    let from = std.os.from_raw(listener)
+    let accepted: Option<i32> = match (try std.sys.Net.accept_nonblocking(from)) {
+        .Ok(fd) => .Some(std.os.into_raw(move fd)),
+        .Err(e) => {
+            // Out of descriptors, for one. The connection stays in line, so this would repeat at once.
+            if e.kind != .WouldBlock { std.tasks.sleep(std.time.millis(50)) ?? () }
+            .None
+        },
+    }
+    let _ = std.os.into_raw(move from)
+    let .Some(fd) = accepted else { return .None }
+    if is_own(fd) { return .Some(fd) }
+    close_raw(fd)
+    .None
+}
+
+/// Waits for a socket until `deadline`, in milliseconds on the clock, or without a limit when that is 0.
+priv fn wait_until(reading: i32, writing: i32, deadline: u64) needs { std.sys.Clock, std.sys.Poll } fails { Failure } {
+    loop {
+        if std.tasks.scope_cancelled() { fail local_failure("Cancelled") }
+        let now = now_ms()
+        if deadline > 0 && now >= deadline { fail Failure { code: TIMED_OUT, message: "timed out" } }
+        let ns: Option<u64> = if deadline == 0 { .None } else { .Some((deadline - now) * MS) }
+        if wait_ready(reading, writing, ns) catch { std.sys.IoError { kind, .. } => fail local_failure("$kind") } { return }
+    }
+}
+
+/// Reads until the other side closes.
+priv fn read_all(fd: i32, deadline: u64) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Poll } fails { Failure } {
+    let all: Vec<u8> = []
+    loop {
+        wait_until(fd, -1, deadline)?
+        let piece = read_raw(fd) catch { e => { if is_waiting(e) { continue }; fail local_failure(e.message()) } }
+        if piece.is_empty() { return std.text.from_utf8(all) catch { _ => fail local_failure("Expected UTF-8 text") } }
+        all.push_bytes(piece)
+        if all.len() > MAX_LOCAL { fail local_failure("The message is too large") }
+    }
+}
+
+priv fn write_all(fd: i32, text: str, deadline: u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Failure } {
+    let data = std.bytes.Bytes.with_capacity(text.len())
+    data.push_str(text)
+    let sent: u64 = 0
+    while sent < data.len() {
+        wait_until(-1, fd, deadline)?
+        sent += send_raw(fd, data, sent) catch { std.sys.IoError { kind, .. } => { if kind == .WouldBlock { continue }; fail local_failure("The other program is gone: $kind") } }
+    }
+}
+
+/// Sends one JSON request to the program that listens at `path` and returns its reply. A `timeout_ms` of 0 waits
+/// forever. The failure's code is `NOT_RUNNING` when nothing listens.
+pub fn call_local(path: str, text: str, timeout_ms: u64) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Failure } {
+    let fd = std.os.into_raw(move std.os.unix_connect(path) catch {
+        e => {
+            if e.code == std.os.ENOENT || e.code == std.os.ECONNREFUSED { fail Failure { code: NOT_RUNNING, message: "Nothing listens at $path" } }
+            fail local_failure("Cannot connect to $path: ${e.message()}")
+        }
+    })
+    defer close_raw(fd)
+    if !is_own(fd) { fail local_failure("$path belongs to another user") }
+    set_nonblocking(fd) catch { e => fail local_failure(e.message()) }
+    let deadline = if timeout_ms == 0 { 0 } else { now_ms() + timeout_ms }
+    write_all(fd, text, deadline)?
+    end_input(fd)?
+    let reply = read_all(fd, deadline)?
+    if reply.is_empty() { fail local_failure("The other program ended before it answered") }
+    reply
+}
+
+/// Tells the other side that the request is whole.
+priv fn end_input(fd: i32) needs { std.sys.Net } fails { Failure } {
+    let socket = std.os.from_raw(fd)
+    let ended = try std.sys.Net.shutdown_write(socket)
+    let _ = std.os.into_raw(move socket)
+    if ended is .Err(e) { fail local_failure("The other program is gone: ${e.kind}") }
+}

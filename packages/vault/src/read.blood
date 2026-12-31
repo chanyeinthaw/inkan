@@ -1,0 +1,55 @@
+/// Opening encrypted fields.
+namespace vault
+
+/// What a version's encryption is bound to. A restored version keeps that of the item it came from.
+pub fn State.context(s: State, entry: str, field: str, v: Version) -> Vec<u8> {
+    std.bytes.of_str("${s.id}|${v.origin}|$entry|$field")
+}
+
+/// The secrets of the phrase that counted in `epoch`, from those that count now.
+pub fn State.keys_of(s: State, keys: Keys, epoch: u64) -> Keys needs { crypto.Crypto } fails { Problem } {
+    if epoch > s.epoch() { fail problem("The data is damaged") }
+    let out = Keys { vault: keys.vault.clone(), owner: keys.owner.clone() }
+    let at = s.epoch()
+    while at > epoch {
+        let lock = unbase64(s.owners[at].previous)?
+        let both = crypto.Crypto.unlock(out.vault, lock, std.bytes.of_str("epoch|$at")) catch { _ => fail problem("These keys do not open the vault") }
+        out = Keys { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
+        at -= 1
+    }
+    out
+}
+
+/// The key of one version, for those who hold the phrase's secrets.
+pub fn State.field_key(s: State, keys: Keys, entry: str, field: str, v: Version) -> Vec<u8> needs { crypto.Crypto } fails { Problem } {
+    for lock in v.value.locks {
+        if !lock.to.starts_with("vault:") { continue }
+        let epoch = std.text.parse_u64(lock.to["vault:".len()..]) catch { _ => fail problem("The data is damaged") }
+        let secret = s.keys_of(keys, epoch)?.vault
+        return crypto.Crypto.unlock(secret, unbase64(lock.box)?, s.context(entry, field, v)) catch { _ => fail problem("These keys do not open it") }
+    }
+    fail problem("The data is damaged")
+}
+
+/// The lock that lets `device` read a version by itself.
+pub fn State.device_lock(s: State, v: Version, device: str) -> Option<str> {
+    for lock in v.value.locks { if lock.to == device { return .Some(lock.box.clone()) } }
+    s.grants.get_cloned("${v.origin}|$device")
+}
+
+/// The key of one version for this device, when the entry is unattended for it.
+pub fn State.unattended_key(s: State, me: Me, entry: str, field: str, v: Version) -> Option<Vec<u8>> needs { crypto.Crypto } fails { Problem } {
+    let .Some(e) = s.entries.get_view(entry) else { return .None }
+    if !unattended(e.open("agents")).contains(me.device) { return .None }
+    let .Some(lock) = s.device_lock(v, me.device) else { return .None }
+    let secret = unbase64(me.box)?
+    let box = unbase64(lock)?
+    .Some(crypto.Crypto.unlock(secret, box, s.context(entry, field, v)) catch { e => fail broken(e) })
+}
+
+/// The text of a version, with its key.
+pub fn State.open(s: State, entry: str, field: str, v: Version, key: [u8]) -> str needs { crypto.Crypto } fails { Problem } {
+    let sealed = unbase64(v.value.sealed)?
+    let plain = crypto.Crypto.open(key, sealed, s.context(entry, field, v)) catch { e => fail broken(e) }
+    std.text.from_utf8(plain) catch { _ => fail problem("The data is damaged") }
+}

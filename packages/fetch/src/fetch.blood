@@ -1,0 +1,46 @@
+/// HTTP requests, however the program makes them.
+namespace fetch
+
+/// `Failure.code` when a request ran out of time.
+pub const TIMED_OUT: u8 = 4
+
+/// A request that got no answer. `code` is `TIMED_OUT` or another number.
+@derive(Eq, Show)
+pub struct Failure { pub code: u8, pub message: str }
+
+pub struct Request {
+    pub method: str = "GET"
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    /// Covers the whole exchange. 0 waits forever.
+    pub timeout_ms: u64 = 0
+    pub follow: bool = true
+    /// A longer answer fails.
+    pub max_bytes: u64 = 67108864
+}
+
+pub struct Response {
+    pub status: i64
+    /// Where redirects ended.
+    pub url: str
+    /// Names are lowercase.
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+}
+
+pub shareable service Http {
+    /// Any status is a success. Only a request that got no answer fails.
+    fn send(request: Request) -> Response fails { Failure }
+}
+
+/// The first value of a header, by its lowercase name.
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for h in r.headers {
+        let (key, value) = h
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+pub fn Response.text(r: Response) -> str { std.text.from_utf8_lossy(r.body) }

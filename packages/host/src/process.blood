@@ -1,0 +1,58 @@
+/// Running other programs.
+namespace host
+
+pub struct Captured { pub code: i64, pub output: str, pub errors: str }
+
+/// Runs a program on this program's own input and output, with `env` added to its environment, and returns its
+/// exit code, or 128 and the signal that ended it, as shells do.
+pub fn run_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> i64 needs { std.sys.Process, std.sys.ProcSys } fails { Failure } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command_of(program, args, env), options) catch { e => fail not_started(program, e) }
+    // Ctrl-C reaches both programs. The other one decides what it means, and this one waits for it.
+    let interrupt = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), std.sys.SIG_IGN)
+    let quit = std.sys.ProcSys.signal(SIGQUIT, std.sys.SIG_IGN)
+    defer {
+        let _ = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), interrupt)
+        let _ = std.sys.ProcSys.signal(SIGQUIT, quit)
+    }
+    exit_code(std.sys.IoChild.wait(move child) catch { e => fail not_started(program, e) })
+}
+
+/// Runs a program without input and returns its exit code and what it wrote, up to 64 MB.
+pub fn capture_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> Captured needs { std.sys.Process, std.sys.ProcSys } fails { Failure } {
+    let done = std.sys.Process.run_status(command_of(program, args, env)) catch { e => fail not_started(program, e) }
+    Captured { code: exit_code(done.status), output: done.stdout.clone(), errors: done.stderr.clone() }
+}
+
+priv const SIGQUIT: i32 = 3
+
+priv fn not_started(program: str, e: std.sys.IoError) -> Failure {
+    let why = match e.kind {
+        .NotFound => "it is not installed",
+        .Denied => "permission denied",
+        kind => "$kind",
+    }
+    Failure { code: SYSTEM, message: "Cannot run $program: $why" }
+}
+
+priv fn exit_code(end: std.sys.Exit) -> i64 {
+    match end {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 128 + number.to_i64(),
+        .Unknown => 1,
+    }
+}
+
+priv fn command_of(program: str, args: Vec<str>, env: Vec<(str, str)>) -> std.sys.Command needs { std.sys.ProcSys } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    let entries: Vec<str> = []
+    for entry in std.sys.inherited_env() {
+        let is_replaced = false
+        for e in env { if entry.starts_with("${e.0}=") { is_replaced = true } }
+        if !is_replaced { entries.push(entry.clone()) }
+    }
+    for e in env { entries.push("${e.0}=${e.1}") }
+    command.env = .Some(entries)
+    command
+}

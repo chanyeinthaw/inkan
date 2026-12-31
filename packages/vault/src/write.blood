@@ -1,0 +1,201 @@
+/// Writing to the vault. Everything here signs an item, stores it to be sent, and applies it.
+namespace vault
+
+/// This device and its secrets.
+@derive(std.Json)
+pub struct Me { pub device: str, pub sign: str, pub box: str }
+
+/// What only approvers hold: the secrets of the phrase.
+pub struct Keys { pub vault: Vec<u8>, pub owner: Vec<u8> }
+
+pub fn new_me() -> Me needs { crypto.Crypto } fails { Problem } {
+    try {
+        Me { device: new_id()?, sign: base64(crypto.Crypto.random(crypto.OWNER_SECRET.to_u32())?), box: base64(crypto.Crypto.random(crypto.VAULT_SECRET.to_u32())?) }
+    } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+}
+
+/// The key of a phrase, after checking its words.
+pub fn phrase_keys(phrase: str) -> Keys needs { crypto.Crypto } fails { Problem } {
+    let s = crypto.Crypto.secrets(phrase) catch { e => fail broken(e) }
+    Keys { vault: s.vault.clone(), owner: s.owner.clone() }
+}
+
+/// As apps keep them in the Secure Enclave.
+pub fn Keys.to_text(k: Keys) -> str {
+    let both = k.vault.clone()
+    for b in k.owner { both.push(b) }
+    base64(both)
+}
+
+pub fn Keys.from_text(text: str) -> Keys fails { Problem } {
+    let both = unbase64(text)?
+    if both.len() != crypto.VAULT_SECRET + crypto.OWNER_SECRET { fail problem("The vault's keys are damaged") }
+    Keys { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
+}
+
+/// Signs, stores and applies one item. `secret` is the device's, or the owner's when `by` is `OWNER`.
+priv fn State.write(mut s: State, id: str, by: str, secret: [u8], body: Body) needs { crypto.Crypto, Log } fails { Problem } {
+    let vault = if s.id.is_empty() { id.clone() } else { s.id.clone() }
+    let epoch = if by == OWNER && !s.owners.is_empty() { s.epoch() } else { 0 }
+    let item = Item { id: id.clone(), vault, by: by.clone(), epoch, body: body.clone() }
+    let signed = sign(secret, "item", item)?
+    if !(body is .Genesis { .. }) { check_rules(s, item) catch { why => fail refused(why) } }
+    Log.put([Row { seq: 0, id: id.clone(), signed }])?
+    s.apply(item)
+}
+
+priv fn refused(why: Refusal) -> Problem {
+    problem(match why {
+        .NotAllowed => "Only your Mac or iPhone can do that",
+        .Erased => "It was erased",
+        _ => "The vault refused it",
+    })
+}
+
+priv fn State.write_mine(mut s: State, me: Me, body: Body) needs { crypto.Crypto, Log } fails { Problem } {
+    s.write(new_id()?, me.device, unbase64(me.sign)?, body)?
+}
+
+priv fn State.write_owner(mut s: State, keys: Keys, body: Body) needs { crypto.Crypto, Log } fails { Problem } {
+    s.write(new_id()?, OWNER, keys.owner, body)?
+}
+
+/// Starts a vault with the public keys of a phrase.
+pub fn create(keys: Keys) -> State needs { crypto.Crypto, Log } fails { Problem } {
+    let s = State.new()
+    try {
+        let body = Body.Genesis { owner: base64(crypto.Crypto.sign_public(keys.owner)?), box: base64(crypto.Crypto.box_public(keys.vault)?) }
+        s.write(new_id()?, OWNER, keys.owner, body)?
+    } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+    s
+}
+
+/// A device as it introduces itself, before the owner accepts it.
+@derive(std.Json)
+pub struct Introduction { pub device: str, pub name: str, pub kind: str, pub sign: str, pub box: str }
+
+pub fn introduce(me: Me, name: str, kind: str) -> Introduction needs { crypto.Crypto } fails { Problem } {
+    let (sign, box) = (unbase64(me.sign)?, unbase64(me.box)?)
+    try {
+        Introduction {
+            device: me.device.clone(), name: name.clone(), kind: kind.clone(),
+            sign: base64(crypto.Crypto.sign_public(sign)?), box: base64(crypto.Crypto.box_public(box)?)
+        }
+    } catch { crypto.Failure { message } => fail Problem { message } }
+}
+
+pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver: bool) needs { crypto.Crypto, Log } fails { Problem } {
+    if s.devices.contains(who.device) { fail problem("This device is in the vault already") }
+    s.write_owner(keys, .Device { device: who.device.clone(), name: who.name.clone(), kind: who.kind.clone(), sign: who.sign.clone(), box: who.box.clone(), approver: is_approver })?
+}
+
+pub fn State.remove_device(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log } fails { Problem } {
+    if device == s.primary.device { fail problem("Make another device the primary first") }
+    if s.primary.standbys.any({ b => b.device == device }) { s.set_standby(keys, device, "")? }
+    s.write_owner(keys, .Remove { device: device.clone() })?
+}
+
+/// Makes `device`, which answers at `url`, the primary. The primary before it stays a standby.
+pub fn State.promote(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log } fails { Problem } {
+    if !(s.devices.get_view(device) is .Some(d) && !d.is_removed) { fail problem("This device is not in the vault") }
+    let standbys = [b.clone() for b in s.primary.standbys if b.device != device]
+    if !s.primary.device.is_empty() && s.primary.device != device {
+        standbys.push(Standby { device: s.primary.device.clone(), url: s.primary.url.clone() })
+    }
+    s.write_owner(keys, .Primary { term: s.primary.term + 1, device: device.clone(), url: url.clone(), standbys })?
+}
+
+/// Registers where a device answers when it has to take over, or forgets it when `url` is empty.
+pub fn State.set_standby(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log } fails { Problem } {
+    let standbys = [b.clone() for b in s.primary.standbys if b.device != device]
+    if !url.is_empty() { standbys.push(Standby { device: device.clone(), url: url.clone() }) }
+    s.write_owner(keys, .Primary { term: s.primary.term + 1, device: s.primary.device.clone(), url: s.primary.url.clone(), standbys })?
+}
+
+/// Replaces the phrase. The new keys also open what the old ones locked, through `previous`.
+pub fn State.change_phrase(mut s: State, keys: Keys, new: Keys) needs { crypto.Crypto, Log } fails { Problem } {
+    let next = s.epoch() + 1
+    try {
+        let box = crypto.Crypto.box_public(new.vault)?
+        let both = keys.vault.clone()
+        for b in keys.owner { both.push(b) }
+        let previous = base64(crypto.Crypto.lock(box, both, std.bytes.of_str("epoch|$next"))?)
+        s.write_owner(keys, .Epoch { next, owner: base64(crypto.Crypto.sign_public(new.owner)?), box: base64(box), previous })?
+    } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+}
+
+/// The time for a new version: never before one that this device has seen, whatever its clock says.
+priv fn State.next_time(s: State) -> i64 needs { std.sys.Clock } { std.num.max(now(), s.latest + 1) }
+
+/// Milliseconds since 1970.
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn State.heads(s: State, entry: str, field: str) -> Vec<str> {
+    let .Some(e) = s.entries.get_view(entry) else { return [] }
+    match e.fields.get_view(field) { .Some(f) => f.heads.clone(), .None => [] }
+}
+
+/// A new version of an open field, unless it says that already.
+pub fn State.set_open(mut s: State, me: Me, entry: str, field: str, text: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let base = s.heads(entry, field)
+    if base.len() == 1 && s.version(entry, field, base[0]) is .Some(v) && v.value.open == .Some(text.clone()) { return }
+    s.write_mine(me, .Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base, value: Value { open: .Some(text.clone()) } })?
+}
+
+/// A new version of an encrypted field, with `open` beside it for everyone to read. Needs nobody's approval: it is
+/// locked with public keys, for the vault and for devices that may read the entry by themselves.
+pub fn State.set_sealed(mut s: State, me: Me, entry: str, field: str, text: str, open: Option<str>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let id = new_id()?
+    let context = std.bytes.of_str("${s.id}|$id|$entry|$field")
+    let value = Value { open: open.clone() }
+    try {
+        let key = crypto.Crypto.random(32)?
+        value.sealed = base64(crypto.Crypto.seal(key, std.bytes.of_str(text), context)?)
+        value.locks.push(Lock { to: "vault:${s.epoch()}", box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
+        let agents = match s.entries.get_view(entry) { .Some(e) => e.open("agents"), .None => "" }
+        for device in unattended(agents) {
+            if s.devices.get_view(device) is .Some(d) && !d.is_removed {
+                value.locks.push(Lock { to: device.clone(), box: base64(crypto.Crypto.lock(d.box, key, context)?) })
+            }
+        }
+    } catch { crypto.Failure { message } => fail Problem { message } }
+    let body = Body.Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base: s.heads(entry, field), value }
+    s.write(id, me.device, unbase64(me.sign)?, body)?
+}
+
+/// Puts an entry in the trash, or takes it out.
+pub fn State.set_trashed(mut s: State, me: Me, entry: str, is_trashed: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let .Some(e) = s.entries.get_view(entry) else { fail problem("It does not exist") }
+    if e.is_trashed() == is_trashed { return }
+    let base: Vec<str> = []
+    e.fields.for_each { _, f => for id in f.heads { base.push(id.clone()) } }
+    let value = Value { open: .Some(if is_trashed { "1" } else { "" }) }
+    s.write_mine(me, .Set { entry: entry.clone(), field: "trashed", at: s.next_time(), base, value })?
+}
+
+/// Makes an older version current again. Needs no key, because the encrypted text is not opened.
+pub fn State.restore(mut s: State, me: Me, entry: str, field: str, version: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    s.write_mine(me, .Restore { entry: entry.clone(), field: field.clone(), at: s.next_time(), base: s.heads(entry, field), version: version.clone() })?
+}
+
+/// Removes an entry and its history for good, on every device.
+pub fn State.erase(mut s: State, me: Me, entry: str) needs { crypto.Crypto, Log } fails { Problem } {
+    s.write_mine(me, .Erase { entry: entry.clone() })?
+}
+
+/// Says how agents may read an entry. Devices that may read it by themselves get the keys of what it holds now.
+pub fn State.set_agents(mut s: State, me: Me, keys: Keys, entry: str, agents: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let .Some(e) = s.entries.get_cloned(entry) else { fail problem("It does not exist") }
+    for device in unattended(agents) {
+        let .Some(d) = s.devices.get_cloned(device) else { fail problem("This device is not in the vault") }
+        for name in e.fields.keys() {
+            let .Some(f) = e.fields.get_view(name) else { continue }
+            let .Some(v) = f.current() else { continue }
+            if v.value.sealed.is_empty() || s.device_lock(v, device).is_some() { continue }
+            let key = s.field_key(keys, entry, name, v)?
+            let lock = crypto.Crypto.lock(d.box, key, s.context(entry, name, v)) catch { x => fail broken(x) }
+            s.write_mine(me, .Grant { change: v.origin.clone(), device: device.clone(), lock: base64(lock) })?
+        }
+    }
+    s.set_open(me, entry, "agents", agents)?
+}

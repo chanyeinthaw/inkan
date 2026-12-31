@@ -1,0 +1,95 @@
+/// What devices and the primary send each other: JSON by POST to `/api/<name>`.
+namespace sync
+
+/// Raise it when a call or reply changes for programs already out there. `status` has to keep working across it.
+pub const PROTOCOL: u64 = 1
+
+pub struct Answer { pub status: u32, pub body: str }
+
+/// The other side did not answer.
+@derive(Eq, Show)
+pub struct Offline { pub message: str }
+
+/// The way to a primary. `token` is empty before signing in.
+pub shareable service Wire {
+    fn post(url: str, path: str, token: str, body: str) -> Answer fails { Offline }
+}
+
+/// Every refusal has this body, with a message for people.
+@derive(std.Json)
+pub struct Refused { pub error: str }
+
+@derive(std.Json)
+pub struct Empty {}
+
+@derive(std.Json)
+pub struct Status {
+    pub protocol: u64
+    pub version: str
+    /// Empty until the setup.
+    pub vault: str
+    pub device: str
+    pub is_primary: bool
+    /// The item that says which device is the primary, for those that lost it.
+    pub primary: Option<vault.Signed>
+}
+
+/// The setup code gets the introduction of the machine that will be the primary, and with `items` starts the vault.
+@derive(std.Json)
+pub struct Setup { pub code: str, pub items: Vec<vault.Signed> = [] }
+
+@derive(std.Json)
+pub struct Nonce { pub nonce: str }
+
+/// Signed with domain `session`.
+@derive(std.Json)
+pub struct Login { pub device: str, pub nonce: str }
+
+@derive(std.Json)
+pub struct Session { pub token: str }
+
+@derive(std.Json)
+pub struct Numbered { pub seq: u64, pub signed: vault.Signed }
+
+/// `log` is the id of the log that `after` counts in.
+@derive(std.Json)
+pub struct Push { pub log: str, pub after: u64, pub items: Vec<vault.Signed> }
+
+/// `taken` numbers the items that were sent, `refused` names those that the vault cannot take.
+@derive(std.Json)
+pub struct Pull { pub log: str, pub items: Vec<Numbered>, pub taken: Vec<Taken>, pub refused: Vec<str>, pub more: bool }
+
+@derive(std.Json)
+pub struct Taken { pub id: str, pub seq: u64 }
+
+/// Waits until there is an item after `after`, or until requests or joins are not as in `news` anymore.
+@derive(std.Json)
+pub struct Wait { pub log: str, pub after: u64, pub news: u64 }
+
+@derive(std.Json)
+pub struct News { pub has_items: bool, pub news: u64 }
+
+@derive(std.Json)
+pub struct Id { pub id: str }
+
+@derive(std.Json)
+pub struct Carried { pub signed: vault.Signed }
+
+/// A request and what became of it.
+@derive(std.Json)
+pub struct Asked { pub at: i64, pub request: vault.Signed, pub answer: Option<vault.Signed> = .None, pub revoke: Option<vault.Signed> = .None }
+
+@derive(std.Json)
+pub struct AskedList { pub requests: Vec<Asked> }
+
+/// Sealed with the secret in the link, which the primary never sees.
+@derive(std.Json)
+pub struct Sealed { pub id: str, pub sealed: str }
+
+/// `sealed` is empty until an approver answered.
+@derive(std.Json)
+pub struct Joined { pub sealed: str }
+
+pub const PAGE: u64 = 500
+/// What a removed device is told. It then knows that it is out.
+pub const REMOVED: str = "This device was removed"

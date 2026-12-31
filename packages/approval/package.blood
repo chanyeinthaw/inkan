@@ -1,0 +1,6 @@
+/// Asking to read something, and answering: the messages, and what they lock and open.
+Package {
+    name: "approval"
+    src: "src"
+    deps: [Dep { name: "crypto" }, Dep { name: "vault" }]
+}

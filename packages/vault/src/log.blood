@@ -1,0 +1,31 @@
+/// Where a device keeps its copy of the log.
+namespace vault
+
+/// `seq` is the primary's number for it, or 0 until the primary has it.
+pub struct Row { pub seq: u64, pub id: str, pub signed: Signed }
+
+pub shareable service Log {
+    /// Those with a number in its order, then the others in the order they were written.
+    fn rows() -> Vec<Row> fails { Problem }
+    /// The number of an item, or none when it is not there or has none.
+    fn number(id: str) -> Option<u64> fails { Problem }
+    /// Up to `limit` of those numbered above `seq`, in order.
+    fn after(seq: u64, limit: u64) -> Vec<Row> fails { Problem }
+    /// Up to `limit` of those without a number, in the order they were written.
+    fn unsent(limit: u64) -> Vec<Row> fails { Problem }
+    /// Adds rows, or numbers those that are there, all or none.
+    fn put(rows: Vec<Row>) fails { Problem }
+    fn remove(ids: Vec<str>) fails { Problem }
+    /// Forgets all numbers, because another primary counts anew.
+    fn renumber() fails { Problem }
+    /// Small things to remember beside the log.
+    fn note(key: str) -> Option<str> fails { Problem }
+    fn set_note(key: str, value: str) fails { Problem }
+}
+
+/// What the stored log adds up to. Its items were checked when they were stored.
+pub fn load() -> State needs { Log } fails { Problem } {
+    let s = State.new()
+    for row in Log.rows()? { s.apply(read<Item>(row.signed.text)?) }
+    s
+}

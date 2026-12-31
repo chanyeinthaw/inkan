@@ -8,6 +8,11 @@ publish = false
 name = "inkan_native"
 crate-type = ["staticlib", "rlib"]
 
+[features]
+default = ["host"]
+# What only native programs use. Browser wasm builds without it, for cryptography alone.
+host = ["dep:reqwest", "dep:rusqlite", "dep:serde", "dep:serde_json", "dep:tokio"]
+
 [dependencies]
 bip39 = { version = "3", default-features = false, features = ["std", "zeroize"] }
 chacha20poly1305 = "0.11"
@@ -19,6 +24,11 @@ ml-kem = { version = "0.3", features = ["zeroize"] }
 sha2 = "0.11"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 zeroize = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip"], optional = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "time"], optional = true }
 
 [profile.release]
 opt-level = 3

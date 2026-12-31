@@ -1,0 +1,124 @@
+namespace host
+
+test "sqlite keeps every value type and reports constraint errors" {
+    provide { Ffi } {
+        provide { Sqlite(":memory:", false) } {
+            sql.exec_script("create table t(a integer primary key, b real, c text, d blob, e text) strict")?
+            let row: [sql.Val; 5] = [sql.int(-7), sql.real(1.5), sql.text("héllo"), sql.bytes(b"\x00\xff"), sql.null()]
+            assert sql.exec("insert into t values(?,?,?,?,?)", row)? == 1
+            let sql.BatchOut.Rows { rows } = sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, "select * from t", [], 0)? else { return }
+            assert rows.columns == ["a", "b", "c", "d", "e"]
+            assert rows.items.len() == 1 && rows.items[0].vals.view_of() == row
+            assert (try sql.exec("insert into t(a) values(-7)", [])).err() == .Some(sql.Error.UniqueViolation)
+        }
+    }
+}
+
+@derive(Copy)
+struct Stop {}
+
+fn insert(n: i64, stop: bool) needs { sql.Db } fails { sql.Error, Stop } {
+    sql.tx { tx =>
+        let _ = tx.exec(sql"insert into t values($n)")?
+        if stop { fail Stop {} }
+    }?
+}
+
+test "a failed transaction leaves nothing behind and frees the connection" {
+    provide { Ffi } {
+        provide { Sqlite(":memory:", false) } {
+            sql.exec_script("create table t(a integer) strict")?
+            let failed: Option<()> = try insert(1, true)
+            assert failed.is_none()
+            assert sql.scalar<i64>("select count(*) from t", [])? == 0
+            insert(2, false)?
+            assert sql.scalar<i64>("select count(*) from t", [])? == 1
+        }
+    }
+}
+
+/// `/news` waits for a wake, `/quiet` runs out of time, and anything else answers how long the body was.
+fn answer_all() needs { Server } {
+    while Server.next() is .Some(q) {
+        if q.url == "/news" && q.wakes == 0 { Server.hold(q, "news", LONG_POLL); continue }
+        if q.url == "/quiet" && !q.is_late { Server.hold(q, "quiet", 10); continue }
+        Server.answer(q.id, Answer { headers: [("x-late", "${q.is_late}")], body: std.bytes.of_str("${q.method} ${q.body.len()}") })
+    }
+}
+
+fn post(url: str, kind: str, size: u64) -> i64 needs { fetch.Http } fails { fetch.Failure } {
+    let answer = fetch.Http.send(fetch.Request { method: "POST", url: url.clone(), headers: [("content-type", kind.clone())], body: Vec.filled(size, 'x') })?
+    assert answer.status != 200 || answer.text() == "POST $size"
+    answer.status
+}
+
+fn poll(url: str) -> bool needs { fetch.Http } {
+    let answer = fetch.Http.send(fetch.Request { url: url.clone(), timeout_ms: 20000 }) catch { fetch.Failure { .. } => return false }
+    answer.status == 200 && answer.header("x-late") == .Some("false")
+}
+
+/// While eight requests are held, both workers are free. Then the news comes.
+fn wake_polls(base: str) needs { fetch.Http, Server, std.tasks.Tasks } fails { fetch.Failure, std.tasks.Cancelled } {
+    std.tasks.sleep(std.time.millis(500))?
+    assert fetch.Http.send(fetch.Request { url: "$base/b", timeout_ms: 2000 })?.text() == "GET 0"
+    Server.wake("news")
+}
+
+fn poll_all(base: str) needs { fetch.Http, std.tasks.Tasks } {
+    let polls: Vec<u64> = Vec.filled(8, 0)
+    for is_early in std.tasks.par_map(polls, { _ => poll("$base/news") }) { assert is_early }
+}
+
+fn visit(base: str) needs { fetch.Http, Server, std.sys.Clock, std.tasks.Tasks } fails { fetch.Failure, std.tasks.Cancelled } {
+    assert post("$base/a", "application/json", 8000000)? == 200
+    assert post("$base/a", "application/octet-stream", 30000000)? == 200
+    let late = fetch.Http.send(fetch.Request { url: "$base/quiet", timeout_ms: 5000 })?
+    assert late.header("x-late") == .Some("true")
+    let started = now_ms()
+    all { poll_all(base), wake_polls(base)? }
+    assert now_ms() - started < 5000
+    Server.stop()
+}
+
+test "requests are answered, and a wake ends many long polls that hold no worker" {
+    provide { Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        provide { Server.Live, Http } {
+            let base = "http://127.0.0.1:${Server.start("127.0.0.1:0")?}"
+            race {
+                Server.run()?,
+                { let _ = all { answer_all(), answer_all(), visit(base)? } },
+            }
+        }
+    }
+}
+
+test "a local socket carries one request and its reply, for this user only" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("inkan")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = "${temp.path()}/run/inkan.sock"
+        assert (try call_local(path, "{}", 1000)).err() == .Some(Failure { code: NOT_RUNNING, message: "Nothing listens at $path" })
+        provide { Local.Live } {
+            Local.start(path)?
+            assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o600
+            assert (std.sys.Fs.stat("${temp.path()}/run")?.mode & 0o777) == 0o700
+            assert (try listen_local(path)).is_err()
+            let long = std.json.encode(std.text.repeat("é", 300000))
+            all {
+                { if Local.next() is .Some(q) { Local.answer(q.id, "[${q.text}]")? } },
+                { assert call_local(path, long, 5000)? == "[$long]" },
+            }
+        }
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "a program gets the added environment and its exit code comes back" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        assert run_program("sh", ["-c", "test -n \"$$HOME\" && exit $$CODE"], [("CODE", "7")])? == 7
+        assert run_program("sh", ["-c", "kill -9 $$$$"], [])? == 137
+        assert (try run_program("no-such-program", [], [])).is_err()
+        let done = capture_program("sh", ["-c", "echo $$WORD; echo no >&2; exit 3"], [("WORD", "yes")])?
+        assert done.code == 3 && done.output == "yes\n" && done.errors == "no\n"
+    }
+}

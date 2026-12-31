@@ -1,0 +1,169 @@
+/// A device that may not read something asks for it, and an approver answers with the keys of just that, locked to
+/// a key made for this one request.
+namespace approval
+
+/// One version of an encrypted field. `change` is the item that it came with.
+@derive(Eq, std.Json)
+pub struct Read { pub change: str, pub entry: str, pub field: str }
+
+/// `command`, `folder` and `site` are what the device says of itself.
+@derive(std.Json)
+pub struct Request {
+    pub id: str
+    pub vault: str
+    pub device: str
+    pub at: i64
+    /// `read`, or `vault` for the secret that opens everything, which an extension needs for its PIN.
+    pub want: str
+    pub reads: Vec<Read>
+    pub box: str
+    pub command: str = ""
+    pub folder: str = ""
+    pub site: str = ""
+}
+
+@derive(std.Json)
+pub struct Unlocked { pub change: str, pub box: str }
+
+@derive(std.Json)
+pub struct Answer { pub request: str, pub device: str, pub at: i64, pub approved: bool, pub hours: u64, pub locks: Vec<Unlocked> }
+
+@derive(std.Json)
+pub struct Revoke { pub request: str, pub device: str }
+
+/// How long a request waits for its answer.
+pub const WAIT_MS: i64 = 600_000
+/// The longest that an answer may be cached.
+pub const MAX_HOURS: u64 = 168
+priv const VAULT: str = "vault"
+
+/// A request that this device made, with the secret that opens the answer.
+@derive(std.Json)
+pub struct Pending { pub request: Request, pub signed: vault.Signed, pub secret: str }
+
+priv fn broken(e: crypto.Failure) -> vault.Problem { vault.Problem { message: e.message.clone() } }
+
+/// The versions that count now of an entry's encrypted fields. Without `fields` it takes them all, but not files.
+pub fn reads_of(s: vault.State, entry: str, fields: Vec<str>) -> Vec<Read> fails { vault.Problem } {
+    let .Some(e) = s.entries.get_view(entry) else { fail vault.problem("It does not exist") }
+    let out: Vec<Read> = []
+    for name in e.fields.keys() {
+        if if fields.is_empty() { name.starts_with("file:") } else { !fields.contains(name) } { continue }
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        if f.current() is .Some(v) && !v.value.sealed.is_empty() { out.push(Read { change: v.origin.clone(), entry: entry.clone(), field: name.clone() }) }
+    }
+    out
+}
+
+/// Asks for `reads`, or for the vault's secret when there are none.
+pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, command: str, folder: str, site: str) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let secret = crypto.Crypto.random(crypto.VAULT_SECRET.to_u32()) catch { e => fail broken(e) }
+    let box = crypto.Crypto.box_public(secret) catch { e => fail broken(e) }
+    let request = Request {
+        id: vault.new_id()?, vault: s.id.clone(), device: me.device.clone(), at: vault.now(),
+        want: if reads.is_empty() { VAULT } else { "read" }, reads: reads.clone(), box: vault.base64(box),
+        command: command.clone(), folder: folder.clone(), site: site.clone()
+    }
+    let signed = vault.sign(vault.unbase64(me.sign)?, "request", request)?
+    Pending { request, signed, secret: vault.base64(secret) }
+}
+
+/// Reads a request after checking that a device of the vault signed it.
+pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { crypto.Crypto } fails { vault.Problem } {
+    let claimed = vault.read<Request>(signed.text)?
+    let .Some(d) = s.devices.get_view(claimed.device) else { fail vault.problem("An unknown device asked") }
+    if d.is_removed || claimed.vault != s.id || !vault.is_id(claimed.id) { fail vault.problem("This device may not ask") }
+    vault.verify<Request>(d.sign, "request", signed)?
+}
+
+/// The end of a request's link, which binds it to this text.
+pub fn link_mark(signed: vault.Signed) -> str needs { crypto.Crypto } fails { vault.Problem } {
+    let hash = crypto.Crypto.sha256(std.bytes.of_str(signed.text)) catch { e => fail broken(e) }
+    std.enc.base64_str(hash.slice(0, 8), .UrlNoPad)
+}
+
+priv fn answer_context(r: Request, change: str) -> Vec<u8> { std.bytes.of_str("${r.vault}|$change|${r.id}") }
+
+/// Approves a request. Everything it names is opened and locked again for its one-time key.
+pub fn approve(s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64) -> vault.Signed needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let box = vault.unbase64(r.box)?
+    let locks: Vec<Unlocked> = []
+    if r.want == VAULT {
+        let lock = crypto.Crypto.lock(box, keys.vault, answer_context(r, VAULT)) catch { e => fail broken(e) }
+        locks.push(Unlocked { change: VAULT, box: vault.base64(lock) })
+    }
+    for read in r.reads {
+        let .Some(v) = s.version(read.entry, read.field, read.change) else { fail vault.problem("It is not in this vault anymore") }
+        let key = s.field_key(keys, read.entry, read.field, v)?
+        let lock = crypto.Crypto.lock(box, key, answer_context(r, read.change)) catch { e => fail broken(e) }
+        locks.push(Unlocked { change: read.change.clone(), box: vault.base64(lock) })
+    }
+    let answer = Answer { request: r.id.clone(), device: me.device.clone(), at: vault.now(), approved: true, hours: std.num.min(hours, MAX_HOURS), locks }
+    vault.sign(vault.unbase64(me.sign)?, "answer", answer)?
+}
+
+pub fn deny(me: vault.Me, r: Request) -> vault.Signed needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let answer = Answer { request: r.id.clone(), device: me.device.clone(), at: vault.now(), approved: false, hours: 0, locks: [] }
+    vault.sign(vault.unbase64(me.sign)?, "answer", answer)?
+}
+
+pub fn revoke(me: vault.Me, request: str) -> vault.Signed needs { crypto.Crypto } fails { vault.Problem } {
+    vault.sign(vault.unbase64(me.sign)?, "revoke", Revoke { request: request.clone(), device: me.device.clone() })?
+}
+
+/// The public key of an approver, or a failure for anyone else.
+priv fn approver(s: vault.State, device: str) -> Vec<u8> fails { vault.Problem } {
+    let .Some(d) = s.devices.get_view(device) else { fail vault.problem("An unknown device answered") }
+    if !d.is_approver { fail vault.problem("This device may not approve") }
+    d.sign.clone()
+}
+
+/// Reads an answer to `request` after checking that an approver signed it.
+pub fn read_answer(s: vault.State, request: str, signed: vault.Signed) -> Answer needs { crypto.Crypto } fails { vault.Problem } {
+    let claimed = vault.read<Answer>(signed.text)?
+    if claimed.request != request { fail vault.problem("This answers something else") }
+    vault.verify<Answer>(approver(s, claimed.device)?, "answer", signed)?
+}
+
+pub fn read_revoke(s: vault.State, request: str, signed: vault.Signed) -> Revoke needs { crypto.Crypto } fails { vault.Problem } {
+    let claimed = vault.read<Revoke>(signed.text)?
+    if claimed.request != request { fail vault.problem("This ends something else") }
+    vault.verify<Revoke>(approver(s, claimed.device)?, "revoke", signed)?
+}
+
+/// A field's key, which opens one version of it.
+@derive(std.Json)
+pub struct Key { pub read: Read, pub key: str }
+
+/// The keys in an approval, for the device that asked.
+pub fn Pending.keys(p: Pending, answer: Answer) -> Vec<Key> needs { crypto.Crypto } fails { vault.Problem } {
+    let secret = vault.unbase64(p.secret)?
+    let out: Vec<Key> = []
+    for read in p.request.reads {
+        for lock in answer.locks {
+            if lock.change != read.change { continue }
+            let box = vault.unbase64(lock.box)?
+            let key = crypto.Crypto.unlock(secret, box, answer_context(p.request, read.change)) catch { e => fail broken(e) }
+            out.push(Key { read: read.clone(), key: vault.base64(key) })
+        }
+    }
+    if out.len() != p.request.reads.len() { fail vault.problem("The answer is not complete") }
+    out
+}
+
+/// The vault's secret in an approval of the extension's PIN.
+pub fn Pending.vault_secret(p: Pending, answer: Answer) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    for lock in answer.locks {
+        if lock.change == VAULT {
+            let (secret, box) = (vault.unbase64(p.secret)?, vault.unbase64(lock.box)?)
+            return crypto.Crypto.unlock(secret, box, answer_context(p.request, VAULT)) catch { e => fail broken(e) }
+        }
+    }
+    fail vault.problem("The answer is not complete")
+}
+
+/// Reads the text of a field with a key from an answer.
+pub fn Key.open(k: Key, s: vault.State) -> str needs { crypto.Crypto } fails { vault.Problem } {
+    let .Some(v) = s.version(k.read.entry, k.read.field, k.read.change) else { fail vault.problem("It is not in this vault anymore") }
+    s.open(k.read.entry, k.read.field, v, vault.unbase64(k.key)?)?
+}

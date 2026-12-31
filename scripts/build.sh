@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 version="${INKAN_VERSION:-0.0.0}"
 scripts/setup.sh
+scripts/blood.sh pkg fetch
 scripts/native.sh
 source=apps/cli/src/main.blood
 cp "$source" "$source.saved"

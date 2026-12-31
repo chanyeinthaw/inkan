@@ -6,5 +6,5 @@ dist
 .blood/
 .toolchain/
 native/target/
-packages/native/lib/
+packages/*/lib/
 apps/*/bin/

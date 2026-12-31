@@ -1,0 +1,49 @@
+/// How Rust answers: a buffer handle holding `[status, payload..]`, where status 0 is success.
+namespace host
+
+/// Symbols exported by `native/`. Layers in this package use it, callers only provide it.
+pub shareable extern service Ffi {
+    priv fn buf_len(handle: u64) -> u64 = "inkan_buf_len";
+    priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
+    priv fn http_start(head: [u8], body: [u8]) -> u64 = "inkan_http_start";
+    priv fn job_take(id: u64) -> u64 = "inkan_job_take";
+    priv fn sqlite_open(path: [u8], readonly: u32) -> u64 = "inkan_sqlite_open";
+    priv fn sqlite_close(handle: u64) = "inkan_sqlite_close";
+    priv fn sqlite_run(handle: u64, tx: u64, sql: [u8], args: [u8]) -> u64 = "inkan_sqlite_run";
+    priv fn sqlite_script(handle: u64, tx: u64, sql: [u8]) -> u64 = "inkan_sqlite_script";
+    priv fn sqlite_begin(handle: u64, mode: u32) -> u64 = "inkan_sqlite_begin";
+    priv fn sqlite_end(handle: u64, tx: u64, commit: u32) -> u64 = "inkan_sqlite_end";
+}
+
+/// `Failure.code` when nothing listens on a local socket.
+pub const NOT_RUNNING: u8 = 6
+/// `Failure.code` when time ran out, as in `native/src/lib.rs`.
+pub const TIMED_OUT: u8 = 4
+priv const NETWORK: u8 = 3
+priv const SYSTEM: u8 = 5
+
+/// `code` is one of the `ERR_*` values in `native/` or of the constants above.
+@derive(Eq, Show)
+pub struct Failure { pub code: u8, pub message: str }
+
+/// Copies a reply out of Rust, without its status byte.
+priv fn take_reply(handle: u64) -> Vec<u8> needs { Ffi } fails { Failure } {
+    let len = Ffi.buf_len(handle)
+    let raw: Vec<u8> = Vec.zeroed_u8(len)
+    if len == 0 || Ffi.buf_take(handle, mut raw.slice_mut(0, len)) != len {
+        fail Failure { code: 1, message: "native reply was lost" }
+    }
+    let payload = raw.view_of()[1..]
+    if raw[0] != 0 { fail Failure { code: raw[0], message: std.text.from_utf8_lossy(payload) } }
+    payload.to_vec()
+}
+
+/// Waits for a job from `native/src/job.rs`. Other tasks keep running, and cancelling this
+/// task cancels the job.
+priv fn wait_job(started: [u8]) -> Vec<u8> needs { Ffi, std.sys.Poll } fails { Failure } {
+    let r = std.bytes.Reader.new(started)
+    let id = r.u64_le() ?? 0
+    let fd = (r.u32_le() ?? 0).to_i32()
+    let _ = wait_ready(fd, -1, .None) ?? false
+    take_reply(Ffi.job_take(id))?
+}
