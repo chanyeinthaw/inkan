@@ -1,0 +1,105 @@
+/** The calls of docs/core.md, typed. */
+import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
+import { type Input, run } from './module.ts'
+
+/** `message` is for people. */
+export class CoreError extends Schema.TaggedError<CoreError>()('CoreError', {
+  message: Schema.String,
+}) {}
+
+export const Value = Schema.Struct({ name: Schema.String, value: Schema.String })
+export type Value = typeof Value.Type
+
+export const Entry = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  title: Schema.String,
+  username: Schema.String,
+  urls: Schema.Array(Schema.String),
+  agents: Schema.String,
+  /** Who added it, while the owner has not changed it: it may imitate another login. */
+  added_by: Schema.optional(Schema.String),
+  is_trashed: Schema.Boolean,
+  fields: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      open: Schema.optional(Schema.String),
+      is_sealed: Schema.Boolean,
+    }),
+  ),
+})
+export type Entry = typeof Entry.Type
+
+export const Status = Schema.Struct({
+  stage: Schema.Literals(['new', 'joining', 'ready', 'removed']),
+  name: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+})
+export type Status = typeof Status.Type
+
+const Nothing = Schema.Struct({})
+const Asked = Schema.Struct({ request: Schema.String, link: Schema.String })
+const state = Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired'])
+
+const replies = {
+  status: Status,
+  forget: Nothing,
+  'join.start': Schema.Struct({ link: Schema.String, fingerprint: Schema.String }),
+  'join.poll': Schema.Struct({ is_done: Schema.Boolean }),
+  sync: Schema.Struct({ has_changed: Schema.Boolean }),
+  entries: Schema.Struct({ entries: Schema.Array(Entry) }),
+  'entry.save': Schema.Struct({ id: Schema.String }),
+  'entry.read': Schema.Struct({ values: Schema.Array(Value) }),
+  match: Schema.Struct({ entries: Schema.Array(Schema.String) }),
+  generate: Schema.Struct({ password: Schema.String }),
+  'otp.code': Schema.Struct({ code: Schema.String, seconds_left: Schema.Finite }),
+  ask: Asked,
+  'ask.write': Asked,
+  'ask.vault': Asked,
+  'ask.poll': Schema.Struct({
+    state,
+    values: Schema.optional(Schema.Array(Value)),
+    hours: Schema.Finite,
+    until: Schema.optional(Schema.Finite),
+  }),
+  'ask.vault.poll': Schema.Struct({ state, keys: Schema.optional(Schema.String) }),
+  'pin.lock': Schema.Struct({ locked: Schema.String }),
+  'pin.open': Schema.Struct({ is_right: Schema.Boolean, keys: Schema.optional(Schema.String) }),
+} as const
+
+type Replies = typeof replies
+
+export class Core extends Context.Service<
+  Core,
+  {
+    readonly call: <Name extends keyof Replies>(
+      name: Name,
+      input?: Input,
+    ) => Effect.Effect<Replies[Name]['Type'], CoreError>
+  }
+>()('@inkan/extension/core/core') {
+  static readonly layer = Layer.effect(
+    this,
+    Effect.gen(function* () {
+      const turn = yield* Semaphore.make(1)
+      return Core.of({
+        call: (name, input = {}) =>
+          Effect.tryPromise({
+            try: () => run(name, input),
+            catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
+          }).pipe(
+            turn.withPermit,
+            Effect.flatMap(reply =>
+              reply.isRefused
+                ? Effect.fail(new CoreError({ message: reply.text }))
+                : Schema.decodeEffect(Schema.fromJsonString(replies[name]))(reply.text).pipe(
+                    Effect.mapError(
+                      () => new CoreError({ message: 'The core has another version' }),
+                    ),
+                  ),
+            ),
+          ),
+      })
+    }),
+  )
+}

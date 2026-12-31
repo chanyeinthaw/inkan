@@ -1,0 +1,620 @@
+/**
+ * The background: it holds what may be used without asking again, asks for the rest, and answers pages and the popup.
+ * A page is told only what belongs to the address that the browser gives for it.
+ */
+import { Clock, Effect, Option } from 'effect'
+import { Core, CoreError, type Entry, type Status, type Value } from './core/core.ts'
+import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
+import type { Filling, Matches, PageAsk, PageOrder, PopupAsk, View } from './wire.ts'
+
+const POLL = '1500 millis'
+/** How long the values of an approval for once wait for their use. */
+const ONCE_MS = 60_000
+const MAX_TRIES = 5
+
+const SYSTEMS = new Map<string, string>([
+  ['mac', 'Mac'],
+  ['win', 'Windows'],
+  ['linux', 'Linux'],
+  ['cros', 'ChromeOS'],
+])
+
+/** What the vault calls this browser, such as `Chrome on Mac`. */
+const browserName = Effect.promise(() => chrome.runtime.getPlatformInfo()).pipe(
+  Effect.map(({ os }) => {
+    const agent = navigator.userAgent
+    const browser = agent.includes('Edg/') ? 'Edge' : agent.includes('OPR/') ? 'Opera' : 'Chrome'
+    return `${browser} on ${SYSTEMS.get(os) ?? os}`
+  }),
+)
+
+/** The origin of a website, or nothing for other pages. */
+function website(address: string): string | undefined {
+  const url = URL.canParse(address) ? new URL(address) : undefined
+  return url !== undefined && /^https?:$/.test(url.protocol) ? url.origin : undefined
+}
+
+const hostOf = (origin: string) => new URL(origin).host.replace(/^www\./, '')
+
+/** How long the vault's owner suggests to cache an entry. */
+const hoursOf = (entry: Entry) =>
+  entry.agents.startsWith('cache:') ? Number(entry.agents.slice('cache:'.length)) || 0 : 0
+
+const has = (entry: Entry, name: string) => entry.fields.some(field => field.name === name)
+const valueOf = (values: ReadonlyArray<Value>, name: string) =>
+  values.find(value => value.name === name)?.value
+
+/** Tells one document something. It may be gone. */
+const tell = (tab: number, documentId: string, order: PageOrder) =>
+  Effect.tryPromise(() => chrome.tabs.sendMessage(tab, order, { documentId })).pipe(Effect.ignore)
+
+export interface Sender {
+  readonly tab: number
+  readonly document: string
+  readonly origin: string
+}
+
+type Found =
+  | Readonly<{ is: 'values'; values: ReadonlyArray<Value> }>
+  | Readonly<{ is: 'asking'; asking: Asking }>
+  | Readonly<{ is: 'locked' }>
+
+export const makeHub = Effect.gen(function* () {
+  const core = yield* Core
+  const store = yield* Store
+  const scope = yield* Effect.scope
+  let session = yield* store.session
+  let status: Status = yield* core
+    .call('status')
+    .pipe(Effect.orElseSucceed((): Status => ({ stage: 'new' })))
+  let entries: ReadonlyArray<Entry> = []
+  /** Matches by origin, until the vault changes. */
+  let known = new Map<string, ReadonlyArray<string>>()
+  let isWatching = false
+
+  const keep = (part: Partial<Session>) =>
+    Effect.suspend(() => {
+      session = { ...session, ...part }
+      return store.setSession(session)
+    })
+
+  const refresh = Effect.gen(function* () {
+    status = yield* core.call('status')
+    entries =
+      status.stage === 'ready'
+        ? (yield* core.call('entries')).entries.filter(entry => !entry.is_trashed)
+        : []
+    known = new Map()
+  })
+
+  /** Forgets everything that could open something. */
+  const wipe = Effect.gen(function* () {
+    yield* store.setPin(null)
+    yield* keep(EMPTY)
+  })
+
+  const sync = core.call('sync').pipe(
+    Effect.flatMap(({ has_changed }) => (has_changed ? refresh : Effect.void)),
+    // A device that was removed learns it here.
+    Effect.tapError(() =>
+      refresh.pipe(
+        Effect.flatMap(() => (status.stage === 'removed' ? wipe : Effect.void)),
+        Effect.ignore,
+      ),
+    ),
+  )
+  /** What was written is safe here, and is sent by the next sync otherwise. */
+  const syncLater = Effect.suspend(() =>
+    status.stage === 'ready' ? sync.pipe(Effect.ignore, Effect.forkIn(scope)) : Effect.void,
+  )
+
+  const find = (id: string) => entries.find(entry => entry.id === id)
+
+  const matchesOf = Effect.fn('Hub.matchesOf')(function* (origin: string) {
+    const kept = known.get(origin)
+    if (kept !== undefined) return kept
+    const found = (yield* core.call('match', { page: `${origin}/` })).entries
+    known.set(origin, found)
+    return found
+  })
+
+  // ---- Reading ----
+
+  /** Whether an approval still counts. Without the server, its own end does. */
+  const stillCounts = (request: string) =>
+    core.call('ask.poll', { request }).pipe(
+      Effect.map(answer => answer.state === 'approved'),
+      Effect.orElseSucceed(() => true),
+    )
+
+  const dropGrants = (requests: ReadonlySet<string>) =>
+    keep({ grants: session.grants.filter(grant => !requests.has(grant.request)) })
+
+  const cached = Effect.fn('Hub.cached')(function* (entry: string) {
+    const now = yield* Clock.currentTimeMillis
+    const grant = session.grants.find(kept => kept.entry === entry && kept.until > now)
+    if (grant === undefined) return undefined
+    if (!(yield* stillCounts(grant.request))) {
+      yield* dropGrants(new Set([grant.request]))
+      return undefined
+    }
+    return grant.values
+  })
+
+  /** Forgets approvals that were used, ended or revoked. */
+  const tidy = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const gone = new Set<string>()
+    for (const grant of session.grants) {
+      if (grant.until <= now || !(yield* stillCounts(grant.request))) gone.add(grant.request)
+    }
+    if (gone.size > 0) yield* dropGrants(gone)
+  })
+
+  const begin = Effect.fn('Hub.begin')(function* (asking: Omit<Asking, 'state'>) {
+    const started: Asking = { ...asking, state: 'waiting' }
+    yield* keep({ asking: started })
+    yield* watch
+    return started
+  })
+
+  /** The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. */
+  const obtain = Effect.fn('Hub.obtain')(function* (
+    entry: Entry,
+    site: string,
+    target: Target | null,
+    isApproval: boolean,
+  ) {
+    const names = entry.fields.filter(field => field.is_sealed).map(field => field.name)
+    if (session.keys !== null) {
+      const { values } = yield* core.call('entry.read', { id: entry.id, names, keys: session.keys })
+      return { is: 'values', values } satisfies Found
+    }
+    const values = yield* cached(entry.id)
+    if (values !== undefined) return { is: 'values', values } satisfies Found
+    if (!isApproval && Option.isSome(yield* store.pin)) return { is: 'locked' } satisfies Found
+    const old = session.asking
+    if (old?.state === 'waiting' && old.want === 'read' && old.entry === entry.id) {
+      const asking = { ...old, target: target ?? old.target }
+      yield* keep({ asking })
+      return { is: 'asking', asking } satisfies Found
+    }
+    const { request } = yield* core.call('ask', { id: entry.id, names, site })
+    const asking = yield* begin({
+      want: 'read',
+      entry: entry.id,
+      title: entry.title,
+      hours: hoursOf(entry),
+      request,
+      target,
+      pin: '',
+    })
+    return { is: 'asking', asking } satisfies Found
+  })
+
+  /** Approvals for once end with their first use. */
+  const use = (entry: string) =>
+    Effect.suspend(() => {
+      const once = session.grants.filter(grant => grant.entry === entry && grant.isOnce)
+      return once.length === 0 ? Effect.void : dropGrants(new Set(once.map(grant => grant.request)))
+    })
+
+  const codeOf = (address: string) =>
+    core.call('otp.code', { address }).pipe(Effect.map(({ code }) => code))
+
+  const deliver = Effect.fn('Hub.deliver')(function* (
+    entry: Entry,
+    values: ReadonlyArray<Value>,
+    target: Target,
+  ) {
+    const password = target.password ? valueOf(values, 'password') : undefined
+    const otp = target.code ? valueOf(values, 'otp') : undefined
+    const code = otp === undefined ? undefined : yield* codeOf(otp)
+    yield* tell(target.tab, target.document, {
+      order: 'fill',
+      username: entry.username,
+      ...(password === undefined ? undefined : { password }),
+      ...(code === undefined ? undefined : { code }),
+    })
+    yield* use(entry.id)
+  })
+
+  // ---- Waiting for an answer ----
+
+  /** One look at the request that waits. */
+  const poll = Effect.fn('Hub.poll')(function* (asking: Asking) {
+    /** Another request may have taken its place meanwhile. */
+    const end = (state: Asking['state']) =>
+      Effect.suspend(() =>
+        session.asking?.request === asking.request
+          ? keep({ asking: { ...session.asking, state, pin: '' } })
+          : Effect.void,
+      )
+    if (asking.want === 'vault') {
+      const answer = yield* core.call('ask.vault.poll', { request: asking.request })
+      if (answer.state === 'waiting') return
+      if (answer.keys !== undefined && session.asking?.request === asking.request) {
+        const { locked } = yield* core.call('pin.lock', { pin: asking.pin, keys: answer.keys })
+        yield* store.setPin({ locked, tries: 0 })
+        yield* keep({ keys: answer.keys, grants: [] })
+      }
+      return yield* end(answer.state === 'revoked' ? 'denied' : answer.state)
+    }
+    const answer = yield* core.call('ask.poll', { request: asking.request })
+    if (answer.state === 'waiting') return
+    const target = session.asking?.request === asking.request ? session.asking.target : null
+    if (answer.state === 'approved' && asking.want === 'read') {
+      const now = yield* Clock.currentTimeMillis
+      const grant = {
+        entry: asking.entry,
+        request: asking.request,
+        values: answer.values ?? [],
+        until: answer.until ?? now + ONCE_MS,
+        isOnce: answer.until === undefined,
+      }
+      if (session.asking?.request !== asking.request) return
+      yield* keep({
+        grants: [...session.grants.filter(kept => kept.entry !== asking.entry), grant],
+      })
+      yield* end('approved')
+      const entry = find(asking.entry)
+      if (target !== null && entry !== undefined) yield* deliver(entry, grant.values, target)
+      return
+    }
+    if (answer.state === 'approved') yield* refresh
+    yield* end(answer.state === 'revoked' ? 'denied' : answer.state)
+    if (target !== null && answer.state !== 'approved') {
+      const message = answer.state === 'expired' ? 'Nobody answered' : 'Denied'
+      yield* tell(target.tab, target.document, { order: 'refused', message })
+    }
+  })
+
+  const watching = Effect.gen(function* () {
+    while (session.asking?.state === 'waiting') {
+      // The network may be back at the next look.
+      yield* poll(session.asking).pipe(Effect.ignore)
+      yield* Effect.sleep(POLL)
+      // Chrome ends a background that uses none of its interfaces for 30 seconds.
+      yield* Effect.promise(() => chrome.runtime.getPlatformInfo())
+    }
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        isWatching = false
+      }),
+    ),
+  )
+  const watch: Effect.Effect<void> = Effect.suspend(() => {
+    if (isWatching || session.asking?.state !== 'waiting') return Effect.void
+    isWatching = true
+    return watching.pipe(Effect.forkIn(scope), Effect.asVoid)
+  })
+
+  // ---- Pages ----
+
+  /** An entry, if it is a login for this very page. */
+  const loginFor = Effect.fn('Hub.loginFor')(function* (origin: string, id: string) {
+    const entry = (yield* matchesOf(origin)).includes(id) ? find(id) : undefined
+    return entry ?? (yield* new CoreError({ message: 'This login is for another website' }))
+  })
+
+  const fill = Effect.fn('Hub.fill')(function* (
+    sender: Sender,
+    id: string,
+    wants: Readonly<{ password: boolean; code: boolean }>,
+    isApproval: boolean,
+  ) {
+    const entry = yield* loginFor(sender.origin, id)
+    const target: Target = {
+      tab: sender.tab,
+      document: sender.document,
+      password: wants.password && has(entry, 'password'),
+      code: wants.code && has(entry, 'otp'),
+    }
+    // The name alone is no secret.
+    if (!target.password && !target.code) {
+      yield* deliver(entry, [], target)
+      return { state: 'filled' } satisfies Filling
+    }
+    const found = yield* obtain(entry, hostOf(sender.origin), target, isApproval)
+    if (found.is === 'locked') return { state: 'locked' } satisfies Filling
+    if (found.is === 'asking') {
+      const { title, hours } = found.asking
+      return { state: 'asking', title, hours } satisfies Filling
+    }
+    yield* deliver(entry, found.values, target)
+    return { state: 'filled' } satisfies Filling
+  })
+
+  const offerOf = (sender: Sender) => session.offers.find(offer => offer.tab === sender.tab)
+  const dropOffer = (tab: number) =>
+    keep({ offers: session.offers.filter(offer => offer.tab !== tab) })
+
+  /** Offers to save what was typed, once the page had time to go on, and again on the page that follows. */
+  const showOffer = (offer: Offer) =>
+    Effect.gen(function* () {
+      for (const pause of ['1500 millis', '2 seconds', '3 seconds', '4 seconds'] as const) {
+        yield* Effect.sleep(pause)
+        if (!session.offers.includes(offer)) return
+        yield* Effect.tryPromise(() =>
+          chrome.tabs.sendMessage<PageOrder>(
+            offer.tab,
+            {
+              order: 'offer',
+              host: hostOf(offer.origin),
+              username: offer.username,
+              is_change: offer.entry !== '',
+            },
+            { frameId: 0 },
+          ),
+        ).pipe(Effect.ignore)
+      }
+    })
+
+  const submitted = Effect.fn('Hub.submitted')(function* (
+    sender: Sender,
+    typed: Readonly<{ username: string; password: string; is_new: boolean }>,
+  ) {
+    const logins = (yield* matchesOf(sender.origin)).flatMap(id => find(id) ?? [])
+    const same = logins.filter(login => login.username === typed.username || typed.username === '')
+    const login = same.length === 1 ? same[0] : undefined
+    if (login !== undefined || same.length > 1) {
+      // Without the saved password at hand, only a form for a new one says that it changed.
+      const now = yield* Clock.currentTimeMillis
+      const values =
+        login === undefined
+          ? undefined
+          : session.keys === null
+            ? session.grants.find(grant => grant.entry === login.id && grant.until > now)?.values
+            : (yield* core.call('entry.read', {
+                id: login.id,
+                names: has(login, 'password') ? ['password'] : [],
+                keys: session.keys,
+              })).values
+      const saved = values === undefined ? undefined : (valueOf(values, 'password') ?? '')
+      if (login === undefined || (saved === undefined ? !typed.is_new : saved === typed.password)) {
+        return
+      }
+    }
+    const offer: Offer = {
+      tab: sender.tab,
+      origin: sender.origin,
+      username: typed.username,
+      password: typed.password,
+      entry: login?.id ?? '',
+    }
+    yield* keep({ offers: [...session.offers.filter(old => old.tab !== offer.tab), offer] })
+    yield* showOffer(offer).pipe(Effect.forkIn(scope))
+  })
+
+  const askChange = Effect.fn('Hub.askChange')(function* (
+    entry: Entry,
+    fields: ReadonlyArray<Value>,
+    site: string,
+  ) {
+    const { request } = yield* core.call('ask.write', { id: entry.id, fields, site })
+    yield* begin({
+      want: 'write',
+      entry: entry.id,
+      title: entry.title,
+      hours: 0,
+      request,
+      target: null,
+      pin: '',
+    })
+  })
+
+  const add = Effect.fn('Hub.add')(function* (fields: ReadonlyArray<Value>) {
+    yield* core.call('entry.save', { fields })
+    yield* refresh
+    yield* syncLater
+  })
+
+  const saveOffer = Effect.fn('Hub.saveOffer')(function* (sender: Sender) {
+    const offer = offerOf(sender)
+    if (offer === undefined) return
+    yield* dropOffer(sender.tab)
+    const entry = find(offer.entry)
+    const host = hostOf(offer.origin)
+    if (entry !== undefined) {
+      return yield* askChange(entry, [{ name: 'password', value: offer.password }], host)
+    }
+    yield* add([
+      { name: 'kind', value: 'login' },
+      { name: 'title', value: host },
+      { name: 'username', value: offer.username },
+      { name: 'urls', value: offer.origin },
+      { name: 'password', value: offer.password },
+    ])
+  })
+
+  const cancel = keep({ asking: null })
+
+  const page = Effect.fn('Hub.page')(function* (sender: Sender, ask: PageAsk) {
+    if (status.stage !== 'ready') return { matches: [] } satisfies Matches
+    switch (ask.page) {
+      case 'matches': {
+        const ids = new Set(yield* matchesOf(sender.origin))
+        const matches = entries
+          .filter(entry => ids.has(entry.id))
+          .toSorted((one, other) => one.title.localeCompare(other.title))
+          .map(({ id, title, username, added_by }) => ({ id, title, username, added_by }))
+        return { matches } satisfies Matches
+      }
+      case 'fill':
+        return yield* fill(sender, ask.id, ask.wants, ask.is_approval)
+      case 'cancel':
+        return yield* session.asking?.target?.document === sender.document ? cancel : Effect.void
+      case 'open':
+        return yield* Effect.tryPromise(() => chrome.action.openPopup()).pipe(Effect.ignore)
+      case 'submitted':
+        return yield* submitted(sender, ask)
+      case 'save':
+        return yield* saveOffer(sender)
+      case 'dismiss':
+        return yield* dropOffer(sender.tab)
+    }
+  })
+
+  // ---- The popup ----
+
+  const unlock = Effect.fn('Hub.unlock')(function* (pin: string) {
+    const kept = Option.getOrUndefined(yield* store.pin)
+    if (kept === undefined) return
+    // Counted first, so that ending the browser does not give another try.
+    const tries = kept.tries + 1
+    yield* store.setPin({ ...kept, tries })
+    const { is_right, keys } = yield* core.call('pin.open', { pin, locked: kept.locked })
+    if (is_right && keys !== undefined) {
+      yield* store.setPin({ ...kept, tries: 0 })
+      return yield* keep({ keys })
+    }
+    if (tries < MAX_TRIES) {
+      const left = MAX_TRIES - tries
+      return yield* new CoreError({
+        message: `Wrong PIN, ${left} ${left === 1 ? 'try' : 'tries'} left`,
+      })
+    }
+    yield* store.setPin(null)
+    return yield* new CoreError({ message: 'Five wrong PINs. The PIN was turned off' })
+  })
+
+  const turnOnPin = Effect.fn('Hub.turnOnPin')(function* (pin: string) {
+    if (!/^\d{6}$/.test(pin)) return yield* new CoreError({ message: 'A PIN has 6 digits' })
+    const { request } = yield* core.call('ask.vault')
+    yield* begin({ want: 'vault', entry: '', title: 'PIN', hours: 0, request, target: null, pin })
+  })
+
+  const join = Effect.fn('Hub.join')(function* (url: string) {
+    const name = yield* browserName
+    const joining = yield* core.call('join.start', { url, name, kind: 'extension' })
+    yield* wipe
+    yield* keep({ joining })
+    yield* refresh
+  })
+
+  const look = Effect.gen(function* () {
+    if (status.stage !== 'joining') return
+    const { is_done } = yield* core.call('join.poll')
+    if (!is_done) return
+    yield* keep({ joining: null })
+    yield* refresh
+  })
+
+  const read = Effect.fn('Hub.read')(function* (
+    id: string,
+    name: string,
+    host: string,
+    isApproval: boolean,
+  ) {
+    const entry = find(id)
+    if (entry === undefined) return null
+    const found = yield* obtain(entry, host, null, isApproval)
+    if (found.is !== 'values') return null
+    const value = valueOf(found.values, name) ?? null
+    yield* use(id)
+    return name === 'otp' && value !== null ? yield* codeOf(value) : value
+  })
+
+  const forget = Effect.gen(function* () {
+    yield* core.call('forget')
+    yield* wipe
+    yield* refresh
+  })
+
+  const answer = Effect.fn('Hub.answer')(function* (ask: PopupAsk, host: string) {
+    switch (ask.ask) {
+      case 'open':
+        // What ended before is no news anymore.
+        if (session.asking !== null && session.asking.state !== 'waiting') yield* cancel
+        yield* look
+        return null
+      case 'look':
+        yield* look
+        return null
+      case 'join':
+        yield* join(ask.url)
+        return null
+      case 'forget':
+        yield* forget
+        return null
+      case 'cancel':
+        yield* cancel
+        return null
+      case 'lock':
+        yield* keep({ keys: null })
+        return null
+      case 'unpin':
+        yield* store.setPin(null)
+        yield* keep({ keys: null })
+        return null
+      case 'unlock':
+        yield* unlock(ask.pin)
+        return null
+      case 'pin':
+        yield* turnOnPin(ask.pin)
+        return null
+      case 'read':
+        return yield* read(ask.id, ask.name, host, ask.is_approval)
+      case 'generate': {
+        const { length, has_numbers, has_symbols } = ask
+        return (yield* core.call('generate', { length, has_numbers, has_symbols })).password
+      }
+      case 'add':
+        yield* add(ask.fields)
+        return null
+      case 'change': {
+        const entry = find(ask.id)
+        if (entry !== undefined) yield* askChange(entry, ask.fields, host)
+        return null
+      }
+    }
+  })
+
+  const popup = Effect.fn('Hub.popup')(function* (ask: PopupAsk) {
+    const origin = website(ask.page)
+    const host = origin === undefined ? '' : hostOf(origin)
+    const done = yield* answer(ask, host).pipe(
+      Effect.match({
+        onSuccess: value => ({ value, error: null }),
+        onFailure: ({ message }) => ({ value: null, error: message }),
+      }),
+    )
+    const isPinSet = Option.isSome(yield* store.pin)
+    const matches =
+      origin === undefined || status.stage !== 'ready'
+        ? []
+        : yield* matchesOf(origin).pipe(Effect.orElseSucceed(() => []))
+    const asking = session.asking
+    return {
+      ...done,
+      stage: status.stage,
+      name: status.name ?? '',
+      server: status.url ?? '',
+      host,
+      joining: session.joining,
+      entries,
+      matches,
+      pin: !isPinSet ? 'off' : session.keys === null ? 'locked' : 'open',
+      asking:
+        asking === null
+          ? null
+          : { want: asking.want, title: asking.title, hours: asking.hours, state: asking.state },
+    } satisfies View
+  })
+
+  // ---- Now and then ----
+
+  const tick = Effect.gen(function* () {
+    if (status.stage !== 'ready') return
+    yield* watch
+    yield* tidy
+    yield* syncLater
+  })
+
+  yield* refresh.pipe(Effect.ignore)
+  yield* watch
+  return { page, popup, tick, sync: syncLater, lock: keep({ keys: null }), closed: dropOffer }
+})
+
+export type Hub = Effect.Success<typeof makeHub>

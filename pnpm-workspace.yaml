@@ -1,0 +1,26 @@
+disallowWorkspaceCycles: true
+
+packages:
+  - apps/*
+
+catalog:
+  '@effect/tsgo': 0.73.2
+  '@types/chrome': 0.3.10
+  '@types/node': 24.12.4
+  effect: 4.2.1
+  typescript: 7.0.2
+  uqr: 0.1.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
+  vite-plus: 1.7.0
+
+overrides:
+  vite: 'catalog:'
+  vite-plus: 'catalog:'
+  effect: 'catalog:'
+
+allowBuilds:
+  esbuild: true
+
+peerDependencyRules:
+  allowAny:
+    - vite

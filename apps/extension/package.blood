@@ -1,0 +1,17 @@
+/// The core as WebAssembly. The browser gives it the network, storage, time and randomness.
+Package {
+    name: "extension"
+    src: "core"
+    deps: [
+        Dep { name: "core", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "crypto" }
+        Dep { name: "fetch" }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sync" }
+        Dep { name: "vault" }
+    ]
+    ffi: Ffi {
+        symbols: ["inkan_*"]
+        common: Link { libs: ["inkan_native"], lib_dirs: ["lib"], ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,74 @@
+/// The module's side of `src/core/module.ts`. The module has one call at a time, which it takes from the browser.
+namespace extension
+
+pub shareable extern service Browser {
+    /// Does something that may wait. Answers the length of the reply, which `take` then copies: a status byte, and
+    /// then JSON or a message.
+    fn ask(what: [u8], input: [u8]) -> u32 = "inkan_browser_ask";
+    fn take(mut out: [u8]) = "inkan_browser_take";
+    fn random(mut out: [u8]) = "inkan_browser_random";
+    /// Milliseconds since 1970.
+    fn now() -> f64 = "inkan_browser_now";
+}
+
+@derive(std.Json)
+priv struct Call { priv name: str, priv input: str }
+
+/// Takes a call, answers it and tells the browser how it went.
+@export("inkan_run") pub fn inkan_run() {
+    provide { Browser, native.Ffi } {
+        provide { native.Crypto, Http, Log, Clock, Random } {
+            provide { sync.Http } {
+                let c = ask<Call>("call", "null") catch { vault.Problem { .. } => return }
+                let _ = try { say("reply", core.call(c.name, c.input)?)? } catch { vault.Problem { message } => say("refuse", message) ?? "" }
+            }
+        }
+    }
+}
+
+/// Asks the browser with text, and gives back what it says.
+priv fn say(what: str, input: str) -> str needs { Browser } fails { vault.Problem } {
+    let len = Browser.ask(std.bytes.of_str(what), std.bytes.of_str(input)).to_u64()
+    let raw: Vec<u8> = Vec.zeroed_u8(len)
+    Browser.take(mut raw.slice_mut(0, len))
+    let text = std.text.from_utf8_lossy(raw.view_of()[1..])
+    if raw[0] != 0 { fail vault.Problem { message: text } }
+    text
+}
+
+priv fn ask<T: std.Json>(what: str, input: str) -> T needs { Browser } fails { vault.Problem } { vault.read<T>(say(what, input)?)? }
+
+pub layer Clock: std.sys.Clock needs { Browser } {
+    fn now() -> u64 { (Browser.now() * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Browser.now().to_i64() * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+pub layer Random: std.sys.Random needs { Browser } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.zeroed_u8(n)
+        Browser.random(mut out.slice_mut(0, n))
+        out
+    }
+}
+
+@derive(std.Json)
+priv struct Header { priv name: str, priv value: str }
+
+@derive(std.Json)
+priv struct Request { priv method: str, priv url: str, priv headers: Vec<Header>, priv body: str, priv timeout_ms: u64 }
+
+@derive(std.Json)
+priv struct Response { priv status: i64, priv body: str }
+
+/// Requests with text both ways, which is all that calls to a primary need.
+pub layer Http: fetch.Http needs { Browser } {
+    fn send(q: fetch.Request) -> fetch.Response fails { fetch.Failure } {
+        let headers = [Header { name: h.0.clone(), value: h.1.clone() } for h in q.headers]
+        let r = ask<Response>("fetch", std.json.encode(Request { method: q.method.clone(), url: q.url.clone(), headers, body: std.text.from_utf8_lossy(q.body), timeout_ms: q.timeout_ms })) catch {
+            vault.Problem { message } => fail fetch.Failure { code: 3, message }
+        }
+        fetch.Response { status: r.status, url: q.url.clone(), headers: [], body: std.bytes.of_str(r.body) }
+    }
+}

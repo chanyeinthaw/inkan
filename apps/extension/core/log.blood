@@ -1,0 +1,43 @@
+/// The device's log, in the browser's database.
+namespace extension
+
+/// `seq` is 0 without a number.
+@derive(std.Json)
+priv struct Kept { priv seq: u64, priv id: str, priv text: str, priv sig: str }
+
+@derive(std.Json)
+priv struct Note { priv key: str, priv value: str }
+
+priv fn rows_of(kept: Vec<Kept>) -> Vec<vault.Row> {
+    [vault.Row { seq: k.seq, id: k.id.clone(), signed: vault.Signed { text: k.text.clone(), sig: k.sig.clone() } } for k in kept]
+}
+
+priv fn all_rows() -> Vec<vault.Row> needs { Browser } fails { vault.Problem } { rows_of(ask<Vec<Kept>>("log.rows", "null")?) }
+
+pub layer Log: vault.Log needs { Browser } {
+    fn rows() -> Vec<vault.Row> fails { vault.Problem } { all_rows()? }
+    fn get(id: str) -> Option<vault.Signed> fails { vault.Problem } {
+        match ask<Option<Kept>>("log.get", std.json.encode(id))? { .Some(k) => .Some(vault.Signed { text: k.text.clone(), sig: k.sig.clone() }), .None => .None }
+    }
+    fn number(id: str) -> Option<u64> fails { vault.Problem } {
+        match ask<Option<Kept>>("log.get", std.json.encode(id))? { .Some(k) => if k.seq == 0 { .None } else { .Some(k.seq) }, .None => .None }
+    }
+    fn is_settled(id: str) -> bool fails { vault.Problem } { ask<bool>("log.is_settled", std.json.encode(id))? }
+    fn after(seq: u64, limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
+        let found = all_rows()?
+        found.retain { r => r.seq > seq }
+        found.slice(0, std.num.min(limit, found.len()))
+    }
+    fn unsent(limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
+        let found = all_rows()?
+        found.retain { r => r.seq == 0 }
+        found.slice(0, std.num.min(limit, found.len()))
+    }
+    fn put(rows: Vec<vault.Row>) fails { vault.Problem } {
+        let _ = say("log.put", std.json.encode([Kept { seq: r.seq, id: r.id.clone(), text: r.signed.text.clone(), sig: r.signed.sig.clone() } for r in rows]))?
+    }
+    fn remove(ids: Vec<str>) fails { vault.Problem } { let _ = say("log.remove", std.json.encode(ids))? }
+    fn renumber() fails { vault.Problem } { let _ = say("log.renumber", "null")? }
+    fn note(key: str) -> Option<str> fails { vault.Problem } { ask<Option<str>>("note.get", std.json.encode(key))? }
+    fn set_note(key: str, value: str) fails { vault.Problem } { let _ = say("note.set", std.json.encode(Note { key: key.clone(), value: value.clone() }))? }
+}
