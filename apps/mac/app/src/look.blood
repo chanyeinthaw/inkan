@@ -30,12 +30,11 @@ pub const I_LINK: u32 = 0xf121
 pub const I_NOTE: u32 = 0xf122
 pub const I_PLUS: u32 = 0xf123
 pub const I_REFRESH: u32 = 0xf124
-pub const I_SEAL: u32 = 0xf125
-pub const I_SORT: u32 = 0xf126
-pub const I_STAMP: u32 = 0xf127
-pub const I_TRASH: u32 = 0xf128
-pub const I_VAULT: u32 = 0xf129
-pub const I_X: u32 = 0xf12a
+pub const I_SORT: u32 = 0xf125
+pub const I_STAMP: u32 = 0xf126
+pub const I_TRASH: u32 = 0xf127
+pub const I_VAULT: u32 = 0xf128
+pub const I_X: u32 = 0xf129
 
 /// The colours of one appearance, named as in `docs/mockups`.
 pub struct Look {
@@ -119,10 +118,10 @@ pub fn space(mut v: ui.View<Msg>, key: str, w: f32, h: f32) { v.rect(key, ui.Box
 /// Pushes what follows to the end of a row.
 pub fn grow(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fill, h: px(1.0) }) }
 
-/// The seal on its disc.
-pub fn seal(k: Look, mut v: ui.View<Msg>, key: str, side: f32) {
-    let st = v.style(ui.Style { radius: side / 2.0, bg: .Some(k.seal) })
-    v.row(key, ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_SEAL, side * 0.62, rgb(0xffffff)) }
+/// The app's icon.
+pub fn mark(k: Look, mut v: ui.View<Msg>, side: f32, picture: ui.ImageId) {
+    let st = v.style(ui.Style { radius: side * 0.225, border: .Some(k.edge), border_w: 1.0, clip_children: true })
+    v.row("mark", ui.Box { style: st, w: px(side), h: px(side) }) { mut v => if !picture.is_none() { v.image("i", ui.Size { w: side, h: side }, picture) } }
 }
 
 /// The square in front of an entry: a letter, or an icon.

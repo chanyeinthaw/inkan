@@ -27,7 +27,7 @@ fi
 stage=.blood/mac-app
 rm -rf "$stage/pkg" "$stage/app" "$stage/main" "$stage/stage" "$stage/packages"
 mkdir -p "$stage/pkg"
-for p in ui abi verify color gpu motion; do cp -r "$src/pkg/$p" "$stage/pkg/"; done
+for p in ui abi verify color gpu motion svg xml; do cp -r "$src/pkg/$p" "$stage/pkg/"; done
 cp -r apps/mac/app "$stage/app"
 # On Linux the app has a stage in place of a Mac.
 if [ "$(uname -s)" = Linux ]; then entry=stage; else entry=main; fi
@@ -37,7 +37,7 @@ mkdir "$stage/packages"
 for p in approval commands crypto db fetch host logins native sync tunnel updates vault; do cp -r "packages/$p" "$stage/packages/"; done
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" apps/mac/app/src/app.blood >"$stage/app/src/app.blood"
 grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
-printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
+printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/svg", "pkg/xml", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
 
 bin=apps/mac/bin
 mkdir -p "$bin/assets" "$stage/app/lib"
@@ -95,7 +95,7 @@ if [ ! -d "$fonts" ]; then
   mv "$fonts.tmp/out" "$fonts"
   rm -rf "$fonts.tmp"
 fi
-for f in "$fonts"/* apps/mac/icons.ttf apps/mac/laptop.png apps/mac/server.png; do cmp -s "$f" "$bin/assets/${f##*/}" || cp "$f" "$bin/assets/"; done
+for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg icons/color/laptop.svg icons/color/server.svg; do cmp -s "$f" "$bin/assets/${f##*/}" || cp "$f" "$bin/assets/"; done
 (cd "$stage" && "$blood" pkg lock >/dev/null && "$blood" build --release "$entry.main" -o "$root/$bin/inkan-mac")
 
 if [ "$(uname -s)" = Darwin ]; then
@@ -105,14 +105,16 @@ if [ "$(uname -s)" = Darwin ]; then
   cp "$bin/inkan-mac" "$bundle/Contents/MacOS/inkan"
   cp "$bin"/assets/* "$bundle/Contents/Resources/assets/"
   cp scripts/update-app.sh "$bundle/Contents/Resources/"
-  iconset=$(mktemp -d)/icon.iconset
+  made=$(mktemp -d)
+  iconset=$made/icon.iconset
   mkdir "$iconset"
+  xcrun swift apps/mac/icon.swift icons/app/icon.svg "$made/icon.png"
   for side in 16 32 128 256 512; do
-    sips -z $side $side apps/mac/icon.png --out "$iconset/icon_${side}x$side.png" >/dev/null
-    sips -z $((side * 2)) $((side * 2)) apps/mac/icon.png --out "$iconset/icon_${side}x$side@2x.png" >/dev/null
+    sips -z $side $side "$made/icon.png" --out "$iconset/icon_${side}x$side.png" >/dev/null
+    sips -z $((side * 2)) $((side * 2)) "$made/icon.png" --out "$iconset/icon_${side}x$side@2x.png" >/dev/null
   done
   iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/icon.icns"
-  rm -rf "${iconset%/*}"
+  rm -rf "$made"
   cat >"$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

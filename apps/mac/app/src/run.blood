@@ -15,14 +15,17 @@ priv fn computer_name() -> str needs { std.sys.Process } {
     out.stdout.trim().split(".")[0].clone()
 }
 
+/// Gives a window the picture in an SVG file.
 priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
-    let data = std.sys.Fs.read(path) ?? []
-    let p = image.decode(data, image.Caps { max_pixels: 1048576, max_chunks: 4096 }) catch { e => {
+    let p = svg.render(std.sys.Fs.read(path) ?? [], PICTURE, PICTURE) catch { e => {
         std.sys.Stdio.eprintln("Cannot show $path: $e")
         return ui.ImageId.none()
     } }
-    sh.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+    sh.upload_image(p.pixels, PICTURE, PICTURE)
 }
+
+/// Pixels of a picture's side: enough for the largest, 62 points, on a dense screen.
+priv const PICTURE: u64 = 128
 
 /// A QR code as pixels, eight to a module, so that it stays sharp.
 priv fn qr_pixels(q: Qr) -> Vec<u8> {
@@ -131,18 +134,24 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             if opened.contains(win) { continue }
             if !is_started {
                 is_started = true
-                Native.start(std.bytes.of_str("$assets/icons.ttf"))
+                Native.start(std.bytes.of_str("$assets/glyph.svg"))
             }
             opened.push(win)
             Native.dress()
-            if win == .Setup {
-                let _ = r.with_window(win) { mut sh =>
-                    s.laptop = upload(mut sh, "$assets/laptop.png")
-                    s.server = upload(mut sh, "$assets/server.png")
+            let _ = r.with_window(win) { mut sh =>
+                let icon = upload(mut sh, "$assets/icon.svg")
+                match win {
+                    .Main => s.marks.main = icon,
+                    .Pop => s.marks.pop = icon,
+                    .Setup => {
+                        s.marks.setup = icon
+                        s.laptop = upload(mut sh, "$assets/laptop.svg")
+                        s.server = upload(mut sh, "$assets/server.svg")
+                    },
                 }
-                shown_link = ""
-                r.invalidate_all()
             }
+            if win == .Setup { shown_link = "" }
+            r.invalidate_all()
         }
         if s.setup.link != shown_link && r.is_open(.Setup) {
             shown_link = s.setup.link.clone()

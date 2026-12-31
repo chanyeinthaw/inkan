@@ -12,9 +12,9 @@ pub shareable extern service Native {
     pub fn is_dark() -> u32 = "inkan_mac_is_dark";
     /// Starts to take links, before the first window opens.
     pub fn listen() = "inkan_mac_listen";
-    /// Puts the seal, which is in this font, into the menu bar.
-    pub fn start(font: [u8]) = "inkan_mac_start";
-    /// How many requests wait, beside the seal.
+    /// Puts the picture in this SVG file into the menu bar.
+    pub fn start(glyph: [u8]) = "inkan_mac_start";
+    /// How many requests wait, beside the icon.
     pub fn count(count: u32) = "inkan_mac_count";
     priv fn place(width: f32, height: f32, mut out: [f32]) = "inkan_mac_place";
     /// Gives new windows what Blood's UI leaves out.

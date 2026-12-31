@@ -1,4 +1,4 @@
-/// The Approvals page, and the popover under the menu bar's seal.
+/// The Approvals page, and the popover under the menu bar's icon.
 namespace app
 
 /// How many requests wait.
@@ -73,7 +73,7 @@ pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
 priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
     let k = s.look
     v.row("head", ui.Box { w: .Fill, h: px(34.0), gap: 11.0, align: .Center }) { mut v =>
-        seal(k, mut v, "seal", 34.0)
+        mark(k, mut v, 34.0, if is_pop { s.marks.pop } else { s.marks.main })
         line_fill(mut v, "t", a.title, 14.5, SEMIBOLD, k.ink)
         if is_pop { icon_button(k, mut v, "x", I_X, 14.0, .ShowAsk { id: "" }) }
     }

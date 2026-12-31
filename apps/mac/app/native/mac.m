@@ -62,40 +62,23 @@ static InkanBar *g_bar = nil;
 }
 @end
 
-// The seal, cut out of a disc, which macOS draws in the menu bar's own colour.
-static NSImage *seal_image(NSString *font_path) {
-    NSArray *found = CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)[NSURL fileURLWithPath:font_path]));
-    NSFont *font = found.count ? CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)found[0], 13, NULL)) : nil;
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        [NSColor.blackColor setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect, 1, 1)] fill];
-        if (!font) return YES;
-        NSGraphicsContext.currentContext.compositingOperation = NSCompositingOperationDestinationOut;
-        // The glyph `seal` of icons.ttf, as wide as its size and drawn from its foot.
-        unichar code = 0xf125;
-        CGGlyph glyph = 0;
-        CGPoint at = CGPointMake(2.5, 2.5);
-        if (CTFontGetGlyphsForCharacters((__bridge CTFontRef)font, &code, &glyph, 1))
-            CTFontDrawGlyphs((__bridge CTFontRef)font, &glyph, &at, 1, NSGraphicsContext.currentContext.CGContext);
-        return YES;
-    }];
-    image.template = YES;
-    return image;
-}
-
 // Takes `inkan://` links. Call it before the first window opens, or the link that launched the app is lost.
 void inkan_mac_listen(void) {
     g_bar = [InkanBar new];
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_bar andSelector:@selector(link:reply:) forEventClass:kInternetEventClass andEventID:kAEGetURL];
 }
 
-// Puts the icon into the menu bar. Call it once, after the first window opened, because AppKit starts with that.
-void inkan_mac_start(const uint8_t *font, uint64_t len) {
+// Puts the picture in an SVG file into the menu bar. Call it once, after the first window opened, because AppKit starts with that.
+void inkan_mac_start(const uint8_t *glyph, uint64_t len) {
     @autoreleasepool {
         InkanBar *bar = g_bar;
         bar.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         NSStatusBarButton *button = bar.item.button;
-        button.image = seal_image([[NSString alloc] initWithBytes:font length:len encoding:NSUTF8StringEncoding]);
+        NSImage *image = [[NSImage alloc] initWithContentsOfFile:[[NSString alloc] initWithBytes:glyph length:len encoding:NSUTF8StringEncoding]];
+        image.size = NSMakeSize(18, 18);
+        // In the menu bar's own colour.
+        image.template = YES;
+        button.image = image;
         button.imagePosition = NSImageLeading;
         button.accessibilityLabel = @"Inkan";
         button.target = bar;

@@ -265,7 +265,7 @@ pub fn phrase_page(s: App, mut v: ui.View<Msg>) {
 priv fn removed_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     v.col("removed", ui.Box { w: .Fill, h: .Fill, gap: 18.0, align: .Center, justify: .Center }) { mut v =>
-        seal(k, mut v, "seal", 62.0)
+        mark(k, mut v, 62.0, s.marks.setup)
         line(mut v, "t", "This Mac was removed", 19.0, SEMIBOLD, k.ink)
         button(k, mut v, "again", "Set Up Again", 0, .Go, .Hug, !is_busy(s), .Setup { m: .Leave })
     }

@@ -9,10 +9,10 @@ Package {
         Dep { name: "db", caps: [.Clock] }
         Dep { name: "fetch" }
         Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
-        Dep { name: "image", source: .Blood }
         Dep { name: "logins", caps: [.Random] }
         Dep { name: "native", allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "svg" }
         Dep { name: "sync", caps: [.Clock] }
         Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", allow_ffi: true }

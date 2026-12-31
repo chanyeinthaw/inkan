@@ -302,7 +302,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
         .OpenWrites { ask } => {
             let s = vault.load()?
             let r = ask.ticket.request
-            let keys: Option<vault.Keys> = if has_sealed(r) { .Some(keys_for(s, need_me()?, "show the changes to ${ask.title}")?) } else { .None }
+            let keys = if has_sealed(r) { keys_for(s, need_me()?, "show the changes to ${ask.title}")? } else { vault.Keys { vault: [], owner: [] } }
             tell(d, .Written { id: r.id.clone(), values: written_values(s, keys, r)? })
         },
         .Revoke { id } => {

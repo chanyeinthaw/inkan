@@ -39,6 +39,9 @@ pub enum Wish {
     Quit
 }
 
+@derive(Copy)
+pub struct Marks { pub setup: ui.ImageId = ui.ImageId.none(), pub main: ui.ImageId = ui.ImageId.none(), pub pop: ui.ImageId = ui.ImageId.none() }
+
 pub struct App {
     pub look: Look
     /// Milliseconds since 1970, and the local zone's distance from UTC in seconds.
@@ -97,8 +100,11 @@ pub struct App {
     pub wishes: Vec<Wish> = []
     /// The secret on the clipboard and when to clear it.
     pub copied: Option<(i64, i64)> = .None
+    /// Pictures of the setup.
     pub laptop: ui.ImageId = ui.ImageId.none()
     pub server: ui.ImageId = ui.ImageId.none()
+    /// The app's icon, which every window has for itself.
+    pub marks: Marks = Marks {}
 }
 
 pub enum Msg {
