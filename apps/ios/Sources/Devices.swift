@@ -52,7 +52,7 @@ struct DevicesPage: View {
         }
         .overlay { if devices.isEmpty { Text("No Devices").foregroundStyle(.secondary) } }
         .onPage()
-        .navigationTitle(kind == .extension ? "Extension" : "Devices")
+        .navigationTitle("Devices")
         .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("Add Device", "scan") { isScanning = true } } } }
         .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
         .sheet(item: $opened) { DeviceSheet(device: $0) }
