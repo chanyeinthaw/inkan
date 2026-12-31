@@ -1,10 +1,9 @@
 ---
-/** The logo, everywhere on the site. A placeholder: replace it together with public/favicon.svg. */
+/** The logo, everywhere on the site: one seal across two sheets. The same drawing as icons/app/glyph.svg. */
 type Props = { size?: number }
 const { size = 24 } = Astro.props
 ---
 
-<svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-  <rect x="4.5" y="4.5" width="23" height="23" rx="3.5" stroke="currentColor" stroke-width="3"></rect>
-  <rect x="11.5" y="11.5" width="9" height="9" rx="1.2" fill="currentColor"></rect>
+<svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+  <path d="M9 1A6 6 0 0 0 9 13M9 5H3.34M9 9H3.34M9 5A6 6 0 0 1 9 17M9 9H14.66M9 13H14.66"></path>
 </svg>
