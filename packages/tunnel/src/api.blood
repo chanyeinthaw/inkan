@@ -11,7 +11,7 @@ priv struct Id { priv id: str }
 @derive(std.Json)
 priv struct Domain { priv id: str, priv name: str, priv account: Id }
 @derive(Copy, std.Json)
-priv struct Page { priv total_pages: u64 }
+priv struct Page { priv total_pages: u64 = 1 }
 @derive(Copy, std.Json)
 priv struct Reply<T> { priv success: bool, priv result: T, priv result_info: Option<Page> }
 @derive(std.Json)
