@@ -37,3 +37,7 @@ Requirements: Rust (see `native/rust-toolchain.toml`) and Clang 16+. The [Blood]
 scripts/build.sh   # apps/cli/bin/inkan for this platform
 scripts/sim.sh     # random moves against the real code, with faults
 ```
+
+## License
+
+[MIT](LICENSE)
