@@ -127,6 +127,10 @@ struct ApproveSheet: View {
                 if !request.command.isEmpty { detail("Command", request.command, "terminal", isMono: true) }
                 if !request.folder.isEmpty { detail("Folder", request.folder, "files") }
                 if !request.site.isEmpty { detail("Site", request.site, "browser") }
+                if request.want == .read, !request.fields.isEmpty {
+                    // What it would open of the entry, in full, because it is what the owner decides on.
+                    detail("Reads", request.fields.map(fieldName).joined(separator: ", "), "secrets")
+                }
                 if request.want == .write {
                     HStack(spacing: 12) {
                         Text("Changes")
