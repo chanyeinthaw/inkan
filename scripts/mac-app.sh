@@ -32,7 +32,9 @@ cp -r apps/mac/app "$stage/app"
 # On Linux the app has a stage in place of a Mac.
 if [ "$(uname -s)" = Linux ]; then entry=stage; else entry=main; fi
 cp -r "apps/mac/$entry" "$stage/entry"
-cp -r packages "$stage/packages"
+# Only what the app uses.
+mkdir "$stage/packages"
+for p in approval crypto db fetch host logins native sync updates vault; do cp -r "packages/$p" "$stage/packages/"; done
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" apps/mac/app/src/app.blood >"$stage/app/src/app.blood"
 grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
 printf 'Workspace { members: ["packages/*", "app", "entry", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"

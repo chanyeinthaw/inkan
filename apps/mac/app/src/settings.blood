@@ -15,7 +15,7 @@ pub struct Settings {
 }
 
 /// What is kept between runs.
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Kept { priv is_stable: bool }
 
 priv fn settings_file(home: str) -> str { "$home/settings.json" }
@@ -33,6 +33,7 @@ pub fn settings_save(mut s: App, home: str) needs { std.sys.Fs } {
     std.sys.Fs.write_atomic(settings_file(home), std.bytes.of_str(std.json.encode(Kept { is_stable: s.settings.is_stable }))) catch { std.sys.IoError { .. } => notify(mut s, "Cannot save the settings") }
 }
 
+@derive(Copy)
 pub enum SettingsMsg { ChangePhrase, Channel { is_stable: bool }, Look, Update }
 
 priv const DAY: i64 = 86_400_000

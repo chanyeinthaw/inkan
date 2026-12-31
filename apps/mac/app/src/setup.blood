@@ -272,6 +272,7 @@ priv fn removed_draw(s: App, mut v: ui.View<Msg>) {
 }
 
 /// What stands in front of a choice.
+@derive(Copy)
 priv enum Sign { Picture { id: ui.ImageId }, Icon { code: u32 } }
 
 priv fn option(s: App, mut v: ui.View<Msg>, key: str, sign: Sign, label: str, on: bool, move msg: Msg) {
@@ -301,23 +302,25 @@ priv fn reach_draw(s: App, mut v: ui.View<Msg>) {
     option(s, mut v, "own", .Icon { code: I_GLOBE }, "My own address", !u.is_tunnel, .Setup { m: .Tunnel { on: false } })
     option(s, mut v, "tunnel", .Icon { code: I_LINK }, "Cloudflare Tunnel", u.is_tunnel, .Setup { m: .Tunnel { on: true } })
     space(mut v, "s", 1.0, 0.0)
-    card(k, mut v, "fields") { mut v =>
-        if u.is_tunnel { setup_field(s, mut v, "token", true, "API token", "", u.token, true, |move t| .Setup { m: .Token { text: t } }) }
-        row(k, mut v, "address", !u.is_tunnel) { mut v =>
-            v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Address", 13.0, SANS, k.ink) }
-            field(k, mut v, "in", "vault.example.com", u.url, SANS, false, |move t| .Setup { m: .Url { text: t } })
-            if u.is_tunnel && !u.token.is_empty() { icon_button(k, mut v, "pick", I_SORT, 14.0, .Setup { m: .Addresses }) }
-        }
-        // Where a proxy of one's own has to send the address.
-        if !u.is_tunnel {
-            row(k, mut v, "here", false) { mut v =>
-                line(mut v, "n", "Sends to", 13.0, SANS, k.ink)
-                line_end(mut v, "v", HERE, 12.0, MONO, k.dim)
-                icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: "http://$HERE" })
+    v.col("below", ui.Box { w: .Fill }) { mut v =>
+        card(k, mut v, "fields") { mut v =>
+            if u.is_tunnel { setup_field(s, mut v, "token", true, "API token", "", u.token, true, |move t| .Setup { m: .Token { text: t } }) }
+            row(k, mut v, "address", !u.is_tunnel) { mut v =>
+                v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Address", 13.0, SANS, k.ink) }
+                field(k, mut v, "in", "vault.example.com", u.url, SANS, false, |move t| .Setup { m: .Url { text: t } })
+                if u.is_tunnel && !u.token.is_empty() { icon_button(k, mut v, "pick", I_SORT, 14.0, .Setup { m: .Addresses }) }
+            }
+            // Where a proxy of one's own has to send the address.
+            if !u.is_tunnel {
+                row(k, mut v, "here", false) { mut v =>
+                    line(mut v, "n", "Sends to", 13.0, SANS, k.ink)
+                    line_end(mut v, "v", HERE, 12.0, MONO, k.dim)
+                    icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: "http://$HERE" })
+                }
             }
         }
+        if s.menu == "addresses" { menu(k, mut v, 240.0, [(a.clone(), a == u.url, .Setup { m: .Url { text: a.clone() } }) for a in u.addresses]) }
     }
-    if s.menu == "addresses" { menu(k, mut v, 240.0, [(a.clone(), a == u.url, .Setup { m: .Url { text: a.clone() } }) for a in u.addresses]) }
 }
 
 /// The words, or three empty places among them, or a box for one's own.

@@ -38,7 +38,6 @@ pub const I_VAULT: u32 = 0xf129
 pub const I_X: u32 = 0xf12a
 
 /// The colours of one appearance, named as in `docs/mockups`.
-@derive(Copy)
 pub struct Look {
     pub is_dark: bool
     pub page: ui.Color

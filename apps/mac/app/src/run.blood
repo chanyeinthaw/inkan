@@ -11,13 +11,16 @@ priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, assets: str) needs { ui.W
 
 /// What this Mac is called: its name on the network without the domain.
 priv fn computer_name() -> str needs { std.sys.Process } {
-    let out = std.sys.Process.run(std.sys.command("hostname")) catch { _ => return "Mac" }
+    let out = std.sys.Process.run(std.sys.command("hostname")) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return "Mac" }
     out.stdout.trim().split(".")[0].clone()
 }
 
-priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let data = std.sys.Fs.read(path) ?? []
-    let p = image.decode(data, image.Caps { max_pixels: 1048576, max_chunks: 4096 }) catch { _ => return ui.ImageId.none() }
+    let p = image.decode(data, image.Caps { max_pixels: 1048576, max_chunks: 4096 }) catch { e => {
+        std.sys.Stdio.eprintln("Cannot show $path: $e")
+        return ui.ImageId.none()
+    } }
     sh.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
 }
 
@@ -35,7 +38,7 @@ priv fn qr_pixels(q: Qr) -> Vec<u8> {
 }
 
 /// Runs the app until it is quit. `home` is its folder.
-pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, Files, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
     let path = database(home)
     try {
         if !std.sys.Fs.exists(home)? {
@@ -75,7 +78,7 @@ pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, F
 
 // Each task opens the database for itself.
 
-priv fn job_task(path: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, opened: str) needs { Enclave, Files, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn job_task(path: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try { provide { host.Sqlite(path, false), db.Log } { do_jobs(jobs, news, opened) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
 }
 

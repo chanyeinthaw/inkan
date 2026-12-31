@@ -2,6 +2,8 @@
 namespace app
 
 pub fn field_label(name: str) -> str {
+    if name.starts_with(vault.PART) { return name[vault.PART.len()..].clone() }
+    if name.starts_with(vault.FORMAT) { return "Format" }
     match name {
         "title" => "Name",
         "urls" => "Website",
@@ -29,12 +31,13 @@ pub fn fields_of(kind: str) -> Vec<str> {
         "login" => ["username", "password", "otp", "urls"],
         "card" => ["number", "expiry", "cvv", "holder"],
         "secret" => ["key", "value", "hint"],
+        "pair" => ["key"],
         _ => [],
     }
 }
 
 /// Fields that have their own place on the page.
-priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") }
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
 
 pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
     for c in values { if c.name == name { return .Some(c.value.clone()) } }
@@ -43,7 +46,7 @@ pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
 
 /// A code as people read it, and how many seconds it is good for.
 pub fn code_at(address: str, now: i64) -> (str, u64) {
-    let c = try { logins.code(logins.parse(address)?, now.to_u64())? } catch { _ => return ("", 0) }
+    let c = try { logins.code(logins.parse(address)?, now.to_u64())? } catch { logins.InvalidOtp.Address | logins.InvalidOtp.Secret | logins.InvalidOtp.Algorithm | logins.InvalidOtp.Digits | logins.InvalidOtp.Period => return ("", 0) }
     (c.code, c.seconds_left)
 }
 
@@ -60,33 +63,44 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
     let title = e.open("title")
     let values: Vec<Change> = match s.shown { .Some(w) => if w.entry == s.selected { w.values.clone() } else { [] }, .None => [] }
     page_body(mut v) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
-            tile(k, mut v, face_of(kind, title), 36.0)
-            line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
-            icon_button(k, mut v, "more", I_DOTS, 18.0, .Menu { name: "more" })
+        // In a column of its own, a menu takes no gap.
+        v.col("top", ui.Box { w: .Fill }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
+                tile(k, mut v, face_of(kind, title), 36.0)
+                line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
+                icon_button(k, mut v, "more", I_DOTS, 18.0, .Menu { name: "more" })
+            }
+            if s.menu == "more" { menu(k, mut v, 160.0, actions(e.is_trashed(), s.selected)) }
         }
-        if s.menu == "more" { menu(k, mut v, 160.0, actions(e.is_trashed(), s.selected)) }
         conflicts_draw(s, mut v, e)
         let names = [n.clone() for n in fields_of(kind) if is_there(e, n)]
         for n in e.fields.keys() { if !is_placed(n) && !names.contains(n) && is_there(e, n) { names.push(n.clone()) } }
         if !names.is_empty() {
-            card(k, mut v, "fields") { mut v => for i in 0..names.len() { field_draw(s, mut v, e, names[i], i == 0, values) } }
+            card(k, mut v, "fields") { mut v => 
+                for i in 0..names.len() {
+                    field_draw(s, mut v, e, names[i], i == 0, values)
+                    let format = "${vault.FORMAT}${names[i]}"
+                    if is_there(e, format) { fact(k, mut v, format, false, "Format", e.open(format), SANS) }
+                }
+            }
         }
         if is_there(e, "note") { note_draw(s, mut v, value_of(values, "note")) }
         if e.is_trashed() { return }
-        card(k, mut v, "more-card") { mut v =>
-            row_button(k, mut v, "agents", true, .Menu { name: "agents" }) { mut v =>
-                line(mut v, "n", "Agents", 13.0, SANS, k.ink)
-                line_end(mut v, "v", agents_text(s, e.open("agents")), 13.0, SANS, k.dim)
-                icon(mut v, "i", I_SORT, 14.0, k.dim)
+        v.col("rules", ui.Box { w: .Fill }) { mut v =>
+            card(k, mut v, "more-card") { mut v =>
+                row_button(k, mut v, "agents", true, .Menu { name: "agents" }) { mut v =>
+                    line(mut v, "n", "Agents", 13.0, SANS, k.ink)
+                    line_end(mut v, "v", agents_text(s, e.open("agents")), 13.0, SANS, k.dim)
+                    icon(mut v, "i", I_SORT, 14.0, k.dim)
+                }
+                row_button(k, mut v, "history", false, .History { on: true }) { mut v =>
+                    line(mut v, "n", "History", 13.0, SANS, k.ink)
+                    line_end(mut v, "v", "${changes_of(e).len()}", 13.0, SANS, k.dim)
+                    icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
+                }
             }
-            row_button(k, mut v, "history", false, .History { on: true }) { mut v =>
-                line(mut v, "n", "History", 13.0, SANS, k.ink)
-                line_end(mut v, "v", "${changes_of(e).len()}", 13.0, SANS, k.dim)
-                icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
-            }
+            if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e.open("agents"))) }
         }
-        if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e.open("agents"))) }
         files_draw(s, mut v, e)
     }
 }
@@ -198,7 +212,7 @@ priv fn version_text(x: vault.Version) -> str {
     if x.value.sealed.is_empty() { "Empty" } else { "•••••••••••" }
 }
 
-priv fn file_name(note: str) -> str { match (try std.json.decode<FileNote>(note)) { .Ok(n) => n.name.clone(), .Err(_) => note.clone() } }
+priv fn file_name(note: str) -> str { match (try std.json.decode<sync.FileNote>(note)) { .Ok(n) => n.name.clone(), .Err(_) => note.clone() } }
 
 pub fn agents_text(s: App, agents: str) -> str {
     let hours = vault.cache_hours(agents)
@@ -269,7 +283,7 @@ priv fn files_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry) {
     card(k, mut v, "files") { mut v =>
         for i in 0..files.len() {
             let id = files[i]["file:".len()..].clone()
-            let note = std.json.decode<FileNote>(e.open(files[i])) catch { std.json.Bad { .. } => continue }
+            let note = std.json.decode<sync.FileNote>(e.open(files[i])) catch { std.json.Bad { .. } => continue }
             row_button(k, mut v, id, i == 0, .OpenFile { file: id.clone(), name: note.name.clone() }) { mut v =>
                 icon(mut v, "i", I_CLIP, 16.0, k.ink)
                 line_fill(mut v, "n", note.name, 13.0, SANS, k.ink)

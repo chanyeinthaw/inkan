@@ -8,13 +8,22 @@ pub struct Form {
     /// What the form holds, and what it held when it opened.
     pub fields: Vec<Change>
     pub before: Vec<Change> = []
+    /// The two values of a pair.
+    pub parts: Vec<Part> = []
     pub is_generating: bool = false
     pub options: logins.Options = logins.Options {}
     pub is_sliding: bool = false
     pub error: str = ""
 }
 
+/// One value of a pair. `old` is how it was, and has no name when it is new.
+pub struct Part { pub name: str = "", pub value: str = "", pub format: str = "", pub old: Option<(str, str, str)> = .None }
+
+@derive(Copy)
+pub enum PartField { Name, Value, Format }
+
 pub enum FormMsg {
+    Part { at: u64, field: PartField, text: str }
     New { kind: str }
     Edit
     Type { name: str, text: str }
@@ -33,7 +42,8 @@ priv fn form_fields(kind: str) -> Vec<str> {
     match kind {
         "card" => ["title", "number", "expiry", "cvv", "holder", "note"],
         "note" => ["title", "note"],
-        "secret" => ["title", "key", "value", "hint", "note"],
+        "secret" => ["title", "key", "value", "format:value", "note"],
+        "pair" => ["title", "key", "note"],
         _ => ["title", "urls", "username", "password", "otp", "note"],
     }
 }
@@ -46,7 +56,14 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     let .Some(e) = s.state.entries.get_view(s.selected) else { return }
     let kind = e.open("kind")
     let names = form_fields(kind)
-    for c in values { if !names.contains(c.name) { names.push(c.name.clone()) } }
+    let parts: Vec<Part> = []
+    for c in values {
+        if kind == "pair" && c.name.starts_with(vault.PART) {
+            let (name, format) = (c.name[vault.PART.len()..].clone(), e.open("${vault.FORMAT}${c.name}"))
+            parts.push(Part { name: name.clone(), value: c.value.clone(), format: format.clone(), old: .Some((name, c.value.clone(), format)) })
+        } else if !names.contains(c.name) { names.push(c.name.clone()) }
+    }
+    if !e.open("hint").is_empty() { names.push("hint") }
     let fields: Vec<Change> = []
     for n in names {
         let value = value_of(values, n) ?? e.open(n)
@@ -54,7 +71,7 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
         fields.push(Change { name: n.clone(), value })
     }
     s.shown = .None
-    s.form = .Some(Form { id: s.selected.clone(), kind, before: fields.clone(), fields })
+    s.form = .Some(Form { id: s.selected.clone(), kind, before: fields.clone(), fields, parts })
 }
 
 pub fn form_failed(mut s: App, message: str) {
@@ -76,7 +93,7 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             if s.page == .Approvals || s.page == .Devices || s.page == .Settings || s.page == .Trash { go(mut s, .All) }
             leave(mut s)
             s.selected = ""
-            s.form = .Some(Form { kind: kind.clone(), fields: [Change { name: n.clone(), value: "" } for n in form_fields(kind)] })
+            s.form = .Some(Form { kind: kind.clone(), fields: [Change { name: n.clone(), value: "" } for n in form_fields(kind)], parts: if kind == "pair" { [Part {}, Part {}] } else { [] } })
             return
         },
         .Edit => {
@@ -93,6 +110,14 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
     match m {
         .Type { name, text } => {
             set(mut f, name, text)
+            f.error = ""
+        },
+        .Part { at, field, text } => {
+            match field {
+                .Name => f.parts[at].name = text.clone(),
+                .Value => f.parts[at].value = text.clone(),
+                .Format => f.parts[at].format = text.clone(),
+            }
             f.error = ""
         },
         .Generator => {
@@ -134,14 +159,53 @@ priv fn form_save(mut s: App) {
         if c.name != "note" && c.name != "password" && c.name != "value" { value = value.trim().clone() }
         if c.name == "urls" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
         if c.name == "otp" && !value.is_empty() {
-            value = try { logins.address(logins.parse(value)?)? } catch { _ => { f.error = "The code's key is not valid"; "" } }
+            value = try { logins.address(logins.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
         }
         changes.push(Change { name: c.name.clone(), value })
     }
+    part_changes(mut f, mut changes)
     if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
     if !f.error.is_empty() || !changes.is_empty() {
         if f.error.is_empty() { ask_for(mut s, .Save { id: f.id.clone(), changes }) }
         s.form = .Some(f)
+    }
+}
+
+/// A value that got another name moves to another field.
+priv fn part_changes(mut f: Form, mut changes: Vec<Change>) {
+    let names: Vec<str> = []
+    for p in f.parts {
+        let name = p.name.trim().clone()
+        if name.is_empty() || p.value.is_empty() || names.contains(name) { return f.error = "Give each value a name of its own" }
+        names.push(name)
+    }
+    for p in f.parts {
+        let field = "${vault.PART}${p.name.trim()}"
+        let format = p.format.trim().clone()
+        let is_same = p.old is .Some(o) && o.0 == p.name.trim()
+        if p.old is .Some(o) && !is_same && !names.contains(o.0) {
+            changes.push(Change { name: "${vault.PART}${o.0}", value: "" })
+            if !o.2.is_empty() { changes.push(Change { name: "${vault.FORMAT}${vault.PART}${o.0}", value: "" }) }
+        }
+        if !(is_same && p.old is .Some(o) && o.1 == p.value) { changes.push(Change { name: field.clone(), value: p.value.clone() }) }
+        if !(is_same && p.old is .Some(o) && o.2 == format) && !(p.old.is_none() && format.is_empty()) { changes.push(Change { name: "${vault.FORMAT}$field", value: format }) }
+    }
+}
+
+priv fn part_draw(k: Look, mut v: ui.View<Msg>, i: u64, p: Part) {
+    card(k, mut v, "part$i") { mut v =>
+        part_row(k, mut v, i, .Name, "Name", if i == 0 { "ACCESS_KEY_ID" } else { "SECRET_ACCESS_KEY" }, p.name)
+        part_row(k, mut v, i, .Value, "Value", "", p.value)
+        part_row(k, mut v, i, .Format, "Format", FORMAT_HINT, p.format)
+    }
+}
+
+priv const FORMAT_HINT: str = "sk_live_ and 24 letters"
+
+priv fn part_row(k: Look, mut v: ui.View<Msg>, i: u64, which: PartField, name: str, hint: str, value: str) {
+    row(k, mut v, name, which is .Name) { mut v =>
+        v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", name, 13.0, SANS, k.ink) }
+        field(k, mut v, "in", hint, value, if which is .Format { SANS } else { MONO }, false, |move t| .Form { m: .Part { at: i, field: which, text: t } })
     }
 }
 
@@ -170,6 +234,7 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
                 n += 1
             }
         }
+        for i in 0..f.parts.len() { part_draw(k, mut v, i, f.parts[i]) }
         if f.is_generating { generator_draw(k, mut v, f) }
         if value_of(f.fields, "note") is .Some(note) {
             card(k, mut v, "note") { mut v =>
@@ -186,6 +251,7 @@ priv fn hint_of(name: str) -> str {
         "urls" => "example.com",
         "key" => "service/name",
         "expiry" => "MM/YY",
+        "format:value" => FORMAT_HINT,
         "otp" => "otpauth:// or key",
         _ => "",
     }

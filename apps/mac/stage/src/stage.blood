@@ -1,6 +1,7 @@
 /// The app with a vault, a primary and an enclave that are not real.
 ///
-/// `INKAN_STAGE` is `new` for a Mac without a vault, and else there are entries and requests. `INKAN_SCRIPT` and
+/// `INKAN_STAGE` is `new` for a Mac without a vault, `join` for one beside a vault, `write` for a request to write, and
+/// else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
 /// `INKAN_SHOT` drive it: see `drive.blood` of the app.
 namespace stage
 
@@ -53,11 +54,6 @@ layer Station: app.Station {
     fn stop() fails { vault.Problem } {}
 }
 
-layer Shelf(home: str): app.Files needs { std.sys.Fs } {
-    fn put(_url: str, _token: str, blob: str, content: [u8]) fails { sync.Trouble } { std.sys.Fs.write("$home/$blob", content.to_vec()) catch { _ => fail sync.Trouble { message: "The stage broke" } } }
-    fn get(_url: str, _token: str, blob: str) -> Vec<u8> fails { sync.Trouble } { std.sys.Fs.read("$home/$blob") catch { _ => fail sync.Trouble { message: "The stage broke" } } }
-}
-
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let texts: Vec<vault.Text> = [vault.Text { field: "kind", text: kind.clone() }, vault.Text { field: "title", text: title.clone() }]
     for f in fields { texts.push(vault.Text { field: f.0.clone(), text: f.1.clone(), open: if f.0 == "number" { .Some("•••• 4242") } else { .None } }) }
@@ -73,7 +69,7 @@ priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, re
 }
 
 /// Fills the vault with what the mockups show.
-priv fn fill(it: vault.Me) needs { app.Enclave, app.Files, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.sys.Env } fails { crypto.Failure, sync.Trouble, vault.Problem } {
+priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.sys.Env } fails { sync.Trouble, vault.Problem } {
     let keys = vault.phrase_keys(PHRASE)?
     let s = sync.create(URL, CODE, keys, "oxygen", "mac")?
     app.Enclave.keep(keys)?
@@ -85,17 +81,19 @@ priv fn fill(it: vault.Me) needs { app.Enclave, app.Files, crypto.Crypto, vault.
     let _ = entry(mut s, me, "login", "Cloudflare", [("urls", "cloudflare.com"), ("username", "mika@example.com"), ("password", "x")])?
     let token = entry(mut s, me, "secret", "Cloudflare API token", [("key", "cloudflare/api-token"), ("value", "token")])?
     let _ = entry(mut s, me, "card", "Visa", [("number", "4242 4242 4242 4242"), ("expiry", "08/29"), ("cvv", "123"), ("holder", "Mika Example")])?
-    let _ = entry(mut s, me, "login", "Figma", [("urls", "figma.com"), ("username", "mika"), ("password", "x")])?
+    let figma = entry(mut s, me, "login", "Figma", [("urls", "figma.com"), ("username", "mika"), ("password", "x")])?
+    // Two devices that did not know of each other.
+    let other = vault.load()?
+    s.set(me, figma, vault.Text { field: "username", text: "mika" })?
+    s.set(me, figma, vault.Text { field: "username", text: "mika.work" })?
+    other.set(me, figma, vault.Text { field: "username", text: "mika.home" })?
+    s = vault.load()?
     let _ = entry(mut s, me, "note", "Router", [("note", "Admin page: 192.168.1.1\nThe password is under the box.")])?
     let postgres = entry(mut s, me, "secret", "Postgres", [("key", "services/postgres"), ("value", "x")])?
+    let _ = entry(mut s, me, "pair", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
     let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?
     s.set_trashed(me, old, true)?
-    let text = std.bytes.of_str("1234-5678\n")
-    let key = crypto.Crypto.random(32)?
-    let sealed = crypto.Crypto.seal(key, text, std.bytes.of_str("blob"))?
-    let blob = std.enc.hex_str(crypto.Crypto.sha256(sealed)?)
-    app.Files.put(URL, "", blob, sealed)?
-    s.set(me, github, vault.Text { field: "file:${vault.new_id()?}", text: vault.base64(key), open: .Some(std.json.encode(app.FileNote { name: "recovery-codes.txt", size: 1024, blob })) })?
+    let _ = sync.add_file(mut s, me, github, "recovery-codes.txt", std.bytes.of_str("1234-5678\n"))?
     let _ = sync.run(mut s, me)?
     ask(mut s, me, keys, it, approval.reads_of(s, github, ["password"])?, [], "gh auth login", .Some(1))?
     ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .Some(5))?
@@ -114,12 +112,19 @@ pub fn main() -> u8 {
             let machine = vault.introduce(it, "silicon", "cli")?
             provide { host.Sqlite(host_file(home), false) } { db.prepare()? }
             provide { host.Sqlite(app.database(home), false) } { db.prepare()? }
-            provide { Primary(home, machine), Drawer(home), Station, Shelf(home) } {
-                if stage != "new" { provide { host.Sqlite(app.database(home), false), db.Log } { fill(it)? } }
-                app.run(home, "apps/mac/bin/assets", app.Driver.of(std.sys.Env.var("INKAN_SCRIPT") ?? "", std.sys.Env.var("INKAN_SHOT") ?? ""))
+            // Another device's log.
+            let beside = "$home/beside.db"
+            provide { host.Sqlite(beside, false) } { db.prepare()? }
+            provide { Primary(home, machine), Drawer(home), Station, sync.Folder("$home/files") } {
+                let script = std.sys.Env.var("INKAN_SCRIPT") ?? ""
+                if stage != "new" { provide { host.Sqlite(if stage == "join" { beside } else { app.database(home) }, false), db.Log } { fill(it)? } }
+                if script.contains("JOIN") {
+                    provide { host.Sqlite(beside, false), db.Log } { script = script.replace("JOIN", sync.start_joining(URL, "iPhone", "iphone")?) }
+                }
+                app.run(home, "apps/mac/bin/assets", app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))
             }
         } catch {
-            vault.Problem { message } | sync.Trouble { message, .. } | crypto.Failure { message } => {
+            vault.Problem { message } | sync.Trouble { message, .. } => {
                 std.sys.Stdio.eprintln(message)
                 1
             },

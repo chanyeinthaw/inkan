@@ -96,9 +96,9 @@ priv fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
 pub fn database(home: str) -> str { "$home/inkan.db" }
 
 /// Does jobs until the app ends. `opened` is the folder for decrypted files.
-pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Wire, Files, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
-        let job = jobs.recv() catch { _ => return }
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let place = place_of(job)
         do_job(d, opened, job) catch {
             sync.Trouble { message, status } => {
@@ -156,8 +156,9 @@ priv fn keep_keys(s: vault.State, keys: vault.Keys) needs { Enclave, vault.Log }
 }
 
 /// Sends what was just written, and has the vault that came back shown.
-priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire } fails { sync.Trouble } {
+priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, fetch.Http, sync.Blobs, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
     let _ = sync.run(mut s, me)?
+    sync.send_files(mut s, me)?
     tell(d, .Online { is_online: true })
     tell_state(d, s)?
 }
@@ -168,7 +169,7 @@ priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.L
     tell(d, .Unsent)
 }
 
-priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Wire, Files, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
+priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
     match job {
         .Load => tell_state(d, vault.load()?)?,
         .Sync => {
@@ -185,7 +186,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             let keys = vault.phrase_keys(phrase)?
             let started = Station.start(reach)?
             let s = make(started.url, started.code, keys, name) catch { t => {
-                Station.stop() catch { vault.Problem { .. } => {} }
+                Station.stop()?
                 fail t
             } }
             tell_state(d, s)?
@@ -259,7 +260,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             let s = vault.load()?
             let me = need_me()?
             let keys = keys_for(s, me, "open $name")?
-            tell(d, .FileAt { path: open_file(mut s, me, keys, id, file, folder)? })
+            tell(d, .FileAt { path: keep_open(folder, file, name, sync.read_file(mut s, me, keys, id, file)?)? })
         },
         .RemoveFile { id, file } => {
             let s = vault.load()?
@@ -408,7 +409,7 @@ pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Lo
     let pause: i64 = 5
     loop {
         if std.tasks.scope_cancelled() { return }
-        let heard = follow_once(d, news) catch {
+        let heard = try { Option.Some(follow_once(d, news)?) } catch {
             sync.Trouble { message, status } => {
                 let t = sync.Trouble { message, status }
                 if t.is_removed() { tell(d, .Removed) } else if t.is_offline() { tell(d, .Online { is_online: false }) }
@@ -417,26 +418,28 @@ pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Lo
             vault.Problem { .. } => Option<u64>.None,
         }
         if heard is .Some(n) {
+            // 0 says that there is no vault yet.
+            if n == 0 { std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return } }
             news = n
             pause = 5
             continue
         }
-        std.tasks.sleep(std.time.seconds(pause)) catch { _ => return }
+        std.tasks.sleep(std.time.seconds(pause)) catch { std.tasks.Cancelled {} => return }
         pause = std.num.min(pause * 2, 60)
     }
 }
 
-/// One wait. Answers the number of the news it saw, or none when there is no vault yet.
-priv fn follow_once(d: std.sync.Channel<News>, news: u64) -> Option<u64> needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
-    let .Some(me) = sync.me()? else { return .None }
+/// One wait. Answers the number of the news it saw, or 0 when there is no vault yet.
+priv fn follow_once(d: std.sync.Channel<News>, news: u64) -> u64 needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let .Some(me) = sync.me()? else { return 0 }
     let s = vault.load()?
-    if s.id.is_empty() || sync.is_joining()? { return .None }
+    if s.id.is_empty() || sync.is_joining()? { return 0 }
     let at = sync.next_push()?
     let heard = sync.call<sync.Wait, sync.News>(mut s, me, "wait", sync.Wait { log: at.log.clone(), after: at.after, news })?
     tell(d, .Online { is_online: true })
     if heard.has_items && sync.run(mut s, me)? { tell_state(d, s)? }
     if heard.news != news { tell_asks(d, mut s, me)? }
-    .Some(heard.news)
+    heard.news
 }
 
 /// The way to a primary, over `fetch.Http`.

@@ -10,6 +10,7 @@
 namespace app
 
 /// One event in the host's wire form.
+@derive(Copy)
 pub struct Posted { pub kind: u32, pub mods: u32 = 0, pub a: i32 = 0, pub b: i32 = 0 }
 
 /// Word `i` as a coordinate, in the host's sixteenths of a point.

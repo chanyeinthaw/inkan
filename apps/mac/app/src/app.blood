@@ -186,7 +186,7 @@ pub fn go(mut s: App, page: Page) {
     s.selected = ""
 }
 
-priv fn took(mut s: App, move news: News) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.desktop.DesktopSys } {
+priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
     match move news {
         .Loaded { state, me, is_joining } => {
             let was_new = !(s.standing is .Opening | .Ready)
@@ -196,11 +196,11 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Fs, std.sys.Env, std.s
             let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
             s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
             if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
-            if s.standing == .Ready && was_new { s.setup = Setup {}; s.phrase = Phrase {} }
+            if s.standing == .Ready && was_new { ask_for(mut s, .Requests); s.setup = Setup {}; s.phrase = Phrase {} }
             if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
         },
         .Asked { all } => took_asks(mut s, all.clone()),
-        .Words { phrase } => s.phrase = Phrase { words: phrase.split(" ") },
+        .Words { phrase } => s.phrase.words = phrase.split(" "),
         .PhraseFits => phrase_fits(mut s),
         .Addresses { all } => {
             s.setup.addresses = all.clone()

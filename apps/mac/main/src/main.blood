@@ -2,7 +2,7 @@
 namespace main
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, app.Native, app.Wire, app.Station.None, app.Files.None, ui.WindowHost, ui.desktop.DesktopSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, app.Native, app.Wire, app.Station.None, ui.WindowHost, ui.desktop.DesktopSys } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--version" {
             std.sys.Stdio.write_out("inkan v${app.VERSION}\n") catch { std.sys.IoError { .. } => return 1 }
@@ -14,6 +14,6 @@ pub fn main() -> u8 {
             return 1
         }
         let home = "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/Inkan"
-        provide { app.Enclave.Live("$home/keys") } { app.run(home, "$bundle/Contents/Resources/assets", app.Driver.of("", "")) }
+        provide { app.Enclave.Live("$home/keys"), sync.Folder("$home/files") } { app.run(home, "$bundle/Contents/Resources/assets", app.Driver.of("", "")) }
     }
 }
