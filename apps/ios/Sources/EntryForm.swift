@@ -7,8 +7,9 @@ private struct Part {
     var format = ""
 }
 
-/// A field of the owner's own, kept encrypted as `x:<name>`.
-private struct Extra: Equatable {
+/// A field of the owner's own, `x:<name>`.
+private struct Extra: Identifiable, Equatable {
+    let id = UUID()
     var name = ""
     var value = ""
     /// Anyone may see what it is: `text` and `hidden` keep the value encrypted, a `boolean` is `true` or `false`, and a
@@ -65,14 +66,15 @@ struct EntryForm: View {
         websites = entry.urls + [""]
         let found = values.keys.filter { $0.hasPrefix("part:") }.sorted().map { Part(name: String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
         parts = Array((found + [Part(), Part()]).prefix(max(2, found.count)))
-        let own = entry.fields.filter { $0.name.hasPrefix("x:") }.map { field -> Extra in
+        // One that was removed is still there, but empty.
+        let own = entry.fields.filter { $0.name.hasPrefix("x:") && ($0.isSealed || $0.open?.isEmpty == false) }.map { field -> Extra in
             let open = field.open ?? ""
             let name = String(field.name.dropFirst(2))
             if open.hasPrefix("boolean:") { return Extra(name: name, value: String(open.dropFirst(8)), kind: "boolean") }
             if open.hasPrefix("linked:") { return Extra(name: name, value: String(open.dropFirst(7)), kind: "linked") }
             return Extra(name: name, value: values[field.name] ?? "", kind: open == "hidden" ? "hidden" : "text")
         }
-        .filter { !$0.name.isEmpty }.sorted { $0.name < $1.name }
+        .sorted { $0.name < $1.name }
         extras = own
         wasExtras = own
         isGenerating = false
@@ -121,7 +123,7 @@ struct EntryForm: View {
                     Button { isImporting = true } label: { Line("Add File", icon: "clip") }.buttonStyle(.plain)
                 }
                 Card {
-                    ForEach(extras.indices, id: \.self) { at in extraRow(at) }
+                    ForEach($extras) { extraRow($0) }
                     Button { extras.append(Extra()) } label: { Line("Add Field", icon: "plus") }.buttonStyle(.plain)
                 }
                 Card { Toggle("Favourite", isOn: .init { self["favourite"] == "1" } set: { fields["favourite"] = $0 ? "1" : "" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50) }
@@ -148,35 +150,40 @@ struct EntryForm: View {
 
     /// Whether both values of a pair are there, each with a name of its own.
     /// A field of one's own: its name and kind, then a value that fits the kind.
-    @ViewBuilder private func extraRow(_ at: Int) -> some View {
+    private func extraRow(_ extra: Binding<Extra>) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                FieldLine(label: "Name", text: $extras[at].name, prompt: "Field name")
+                TextField("Name", text: extra.name).fontWeight(.medium).autocorrectionDisabled()
                 Menu {
-                    Picker("Type", selection: $extras[at].kind) { ForEach(Extra.kinds, id: \.0) { Text($0.1).tag($0.0) } }
+                    Picker("Type", selection: extra.kind) { ForEach(Extra.kinds, id: \.0) { Text($0.1).tag($0.0) } }
                 } label: {
-                    HStack(spacing: 4) { Text(Extra.kinds.first { $0.0 == extras[at].kind }?.1 ?? "Text"); Icon(name: "sort", side: 14) }
+                    HStack(spacing: 4) { Text(Extra.kinds.first { $0.0 == extra.wrappedValue.kind }?.1 ?? ""); Icon(name: "sort", side: 14) }
                         .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 }
-                RowButton("Remove field", "x") { extras.remove(at: at) }
+                RowButton("Remove Field", "x") { extras.removeAll { $0.id == extra.wrappedValue.id } }
             }
-            switch extras[at].kind {
-            case "boolean":
-                Toggle("Value", isOn: .init { extras[at].value == "true" } set: { extras[at].value = $0 ? "true" : "false" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
-            case "linked":
-                Picker("Linked to", selection: $extras[at].value) { Text("Username").tag("username"); Text("Password").tag("password") }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
-            default:
-                if extras[at].kind == "hidden" {
-                    SecureField("Value", text: $extras[at].value).font(.body.monospaced()).padding(.horizontal, 16).frame(minHeight: 50)
-                } else { FieldLine(label: "Value", text: $extras[at].value, isMono: true) }
+            .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 50)
+            Group {
+                switch extra.wrappedValue.kind {
+                case "boolean": Toggle("Checked", isOn: .init { extra.wrappedValue.value == "true" } set: { extra.wrappedValue.value = $0 ? "true" : "false" }).tint(.green)
+                case "linked": Picker("Linked to", selection: extra.value) { Text("Username").tag("username"); Text("Password").tag("password") }.pickerStyle(.segmented)
+                case "hidden": SecureField("Value", text: extra.value)
+                default: TextField("Value", text: extra.value, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
             }
+            .padding(.horizontal, 16).padding(.bottom, 10).frame(minHeight: 40)
         }
-        .onChange(of: extras[at].kind) { _, kind in
-            if kind == "boolean" { extras[at].value = "false" } else if kind == "linked" { extras[at].value = "username" } else if ["true", "false", "username", "password"].contains(extras[at].value) { extras[at].value = "" }
+        .onChange(of: extra.wrappedValue.kind) { old, kind in
+            let hadText = old == "text" || old == "hidden"
+            switch kind {
+            case "boolean": extra.wrappedValue.value = "false"
+            case "linked": extra.wrappedValue.value = "username"
+            default: if !hadText { extra.wrappedValue.value = "" }
+            }
         }
     }
 
+    /// Whether every field of one's own has a name that no other has, and a value.
     private var hasExtras: Bool { !extras.contains { $0.name.isEmpty != $0.value.isEmpty } && Set(extras.filter { !$0.name.isEmpty }.map(\.name)).count == extras.filter { !$0.name.isEmpty }.count }
 
     private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty || $0.value.isEmpty } && Set(parts.map(\.name)).count == parts.count }

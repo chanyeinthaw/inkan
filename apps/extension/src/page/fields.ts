@@ -48,12 +48,18 @@ const of = (fields: ReadonlyArray<HTMLInputElement>, kind: FieldKind) =>
 
 const hintsOf = (input: HTMLInputElement) => input.autocomplete.split(' ')
 
-/** A password that someone makes up: the form says so, or it asks for the same twice. */
+const OLD = /current|old|existing/i
+
+/** A password that someone makes up: the form says so, or asks for one twice, after the old one if it wants that too. */
 export const isForNew = (input: HTMLInputElement) => {
   if (input.type !== 'password') return false
   if (hintsOf(input).includes('new-password')) return true
   if (hintsOf(input).includes('current-password')) return false
-  return together(input).filter(field => field.type === 'password').length >= 2
+  const passwords = together(input).filter(field => kindOf(field) === 'password')
+  if (passwords.length < 2) return false
+  const [first] = passwords
+  const asksForOld = passwords.length > 2 || OLD.test(`${first?.name} ${first?.id}`)
+  return !(asksForOld && input === first)
 }
 
 /** Puts one made-up password into every password field that asks for a new one. */

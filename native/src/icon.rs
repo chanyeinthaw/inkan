@@ -112,7 +112,8 @@ async fn get(client: &Client, url: Url, limit: usize) -> Result<(Vec<u8>, Option
 
 /// The icon addresses that a page names, the best first: bigger touch icons, then plain ones.
 fn named_icons(page: &str, base: &Url) -> Vec<Url> {
-    let lower = page.to_lowercase();
+    // ASCII only, so that a place in one is the same place in the other.
+    let lower = page.to_ascii_lowercase();
     let mut found: Vec<(u32, Url)> = Vec::new();
     let mut from = 0;
     while let Some(at) = lower[from..].find("<link") {
@@ -121,7 +122,7 @@ fn named_icons(page: &str, base: &Url) -> Vec<Url> {
         let tag = &page[start..start + end];
         from = start + end;
         let attr = |name: &str| -> Option<String> {
-            let low = tag.to_lowercase();
+            let low = tag.to_ascii_lowercase();
             let key = format!("{name}=");
             let i = low.find(&key)? + key.len();
             let rest = &tag[i..];

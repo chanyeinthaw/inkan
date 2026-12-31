@@ -59,11 +59,7 @@ priv fn serve_blob(mut h: sync.Host, q: host.Request, id: str) -> host.Answer ne
 /// the only one to contact the site.
 priv fn serve_icon(site: str, dir: str) -> host.Answer needs { host.Ffi, std.sys.Clock, std.sys.Fs, std.sys.Poll } {
     let name = std.text.ascii_lower_str(site)
-    for i in 0..name.len() {
-        let c = name.byte(i)
-        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { return refuse(400, "This is not a website") }
-    }
-    if name.len() > 253 || !name.contains(".") { return refuse(400, "This is not a website") }
+    if !sync.is_site(name) { return refuse(404, "This is not a website") }
     let (file, none) = ("$dir/icons/$name.png", "$dir/icons/$name.none")
     let png = cached(file, 7 * 86_400_000)
     if png.is_some() { return image(png ?? []) }
@@ -85,23 +81,28 @@ priv fn serve_icon(site: str, dir: str) -> host.Answer needs { host.Ffi, std.sys
 /// Requests for icons, which wait here for a worker, so that the loop is not held up by a slow site.
 priv service Icons {
     fn put(q: host.Request)
+    /// Waits for one, and has none left once the server ends.
     fn take() -> Option<host.Request>
 }
 
+priv fn open_icons() -> std.sync.Channel<host.Request> { std.sync.Channel.new<host.Request>(200) }
+priv fn close_icons(move c: std.sync.Channel<host.Request>) { std.sync.Channel.release<host.Request>(move c) }
+
 priv layer Icons.Live: Icons {
-    let waiting: std.sync.Mutex<Vec<host.Request>> = std.sync.Mutex.new(Vec.new<host.Request>())
-    fn put(q: host.Request) { waiting.with { w => { if w.len() < 200 { w.push(q.clone()) } } } }
-    fn take() -> Option<host.Request> { waiting.with { w => if w.is_empty() { Option<host.Request>.None } else { w.try_remove(0) } } }
+    let waiting: std.sync.Channel<host.Request> = open_icons()
+    defer close_icons(move waiting)
+    // More than fit are dropped, and their devices ask again another time.
+    fn put(q: host.Request) { let _ = waiting.try_send(q.clone()) }
+    fn take() -> Option<host.Request> {
+        let q = waiting.recv() catch { std.sync.ChannelClosed { .. } => return .None }
+        .Some(q)
+    }
 }
 
 /// Fetches the icons that the loop hands over, which may take seconds.
-priv fn icon_worker(dir: str) needs { host.Ffi, host.Server, Icons, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
-    loop {
-        if Icons.take() is .Some(q) {
-            host.Server.answer(q.id, serve_icon(q.url.split("?")[0]["/api/icon/".len()..].clone(), dir))
-        } else {
-            std.tasks.sleep(std.time.millis(50)) catch { std.tasks.Cancelled { .. } => return }
-        }
+priv fn icon_worker(dir: str) needs { host.Ffi, host.Server, Icons, std.sys.Clock, std.sys.Fs, std.sys.Poll } {
+    while Icons.take() is .Some(q) {
+        host.Server.answer(q.id, serve_icon(q.url.split("?")[0]["/api/icon/".len()..].clone(), dir))
     }
 }
 

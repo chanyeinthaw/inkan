@@ -25,7 +25,7 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 
 The iPhone app links them with `INKAN_CORE="apps/core/bin/sim/libinkan_core.a apps/core/bin/sim/libinkan_native.a" scripts/ios-app.sh sim`.
 
-The extension has the same calls as WebAssembly, except `file.add` and `file.open`.
+The extension has the same calls as WebAssembly, except `file.add`, `file.open` and `icon.fetch`.
 
 ## Calls
 
@@ -62,6 +62,7 @@ The extension has the same calls as WebAssembly, except `file.add` and `file.ope
 | `file.add` ⇅ | `id`, `path`, `name` | `{ file }` |
 | `file.open` ⇅ | `id`, `file`, `keys` | `{ path }`, decrypted in the app's temporary folder. The app deletes it after showing it |
 | `file.remove` | `id`, `file` | `{}` |
+| `icon.fetch` ⇅ | `host` | `{ path }`, the PNG of a website's icon in the vault's folder, or empty when it has none. The primary finds it, so the site does not learn who asks |
 
 ```
 Entry = {
@@ -77,7 +78,12 @@ Entry = {
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `generate` | `length`, `has_numbers`, `has_symbols` | `{ password }` |
+| `generate` | `length`, `has_numbers`, `has_symbols`, `avoids_lookalikes`, `min_numbers`, `min_symbols` | `{ password }` |
+| `passphrase` | `count`, `separator`, `is_capitalized`, `has_number` | `{ password }`, of the words that phrases use |
+| `generator.keep` | `password` | `{}`. Adds it to this device's history, which holds 50, locked to the vault's key |
+| `generator.history` | | `{ items: [{ id, at }] }`, the newest first |
+| `generator.reveal` | `id`, `keys` | `{ password }` |
+| `generator.clear` | | `{}` |
 | `otp.code` | `address` | `{ code, seconds_left }` |
 | `match` | `page` | `{ entries: [id] }`, logins for a page's address |
 

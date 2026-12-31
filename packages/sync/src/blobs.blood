@@ -160,12 +160,18 @@ priv fn exchange_blob(mut s: vault.State, me: vault.Me, method: str, id: str, by
     exchange(mut s, me, method, "blob/$id", bytes, true)?
 }
 
+/// Whether this may be a website's name, and so a file's too.
+pub fn is_site(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { return false }
+    }
+    name.len() <= 253 && name.contains(".") && !name.starts_with(".")
+}
+
 /// The icon of a website, which the primary finds and keeps. Without a token a sync makes one, and so does a refusal.
 pub fn fetch_icon(mut s: vault.State, me: vault.Me, site: str) -> Vec<u8> needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
-    for i in 0..site.len() {
-        let c = site.byte(i)
-        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { fail trouble(damaged()) }
-    }
+    if !is_site(site) { fail Trouble { message: "This is not a website", status: 404 } }
     let is_new = note("token")?.is_empty()
     exchange(mut s, me, "GET", "icon/$site", [], is_new) catch { t => {
         if t.status != 401 { fail t }

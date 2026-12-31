@@ -113,6 +113,7 @@ priv struct IconPath { priv path: str }
 /// The icon of a site as a PNG in the app's folder. The primary finds it, so no site learns who asks. A site that has
 /// none is not asked again for a day, and one that has is kept for a week.
 priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    if !sync.is_site(q.host) { return IconPath { path: "" } }
     let folder = std.path.join(q.dir, "icons")
     let (file, none) = (std.path.join(folder, "${q.host}.png"), std.path.join(folder, "${q.host}.none"))
     if is_fresh(file, 7 * DAY_MS) { return IconPath { path: file } }
@@ -122,8 +123,8 @@ priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, fetch.Http, sy
     let s = vault.load()?
     let found: Option<Vec<u8>> = try { Option.Some(sync.fetch_icon(mut s, me, q.host)?) } catch {
         sync.Trouble { status, .. } => {
-            // Offline is not an answer, so it is asked again next time.
-            if status == 0 { return IconPath { path: "" } }
+            // Only that there is none is worth remembering. Anything else is asked again next time.
+            if status != 404 { return IconPath { path: "" } }
             Option<Vec<u8>>.None
         },
     }
