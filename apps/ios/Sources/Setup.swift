@@ -285,7 +285,8 @@ private struct JoinPage: View {
         }
         .acting(action)
         .navigationTitle("Join a Vault").navigationBarTitleDisplayMode(.inline)
-        .task { await start() }
+        // SwiftUI may build the page once more while the vault takes its place.
+        .task { if vault.status?.stage != .ready { await start() } }
         .task(id: joining) { await poll() }
     }
 
