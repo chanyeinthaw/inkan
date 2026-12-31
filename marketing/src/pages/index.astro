@@ -1,6 +1,7 @@
 ---
 import '../styles.css'
 import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url'
+import ApprovalFlow from '../components/ApprovalFlow.astro'
 import Apps from '../components/Apps.astro'
 import Day from '../components/Day.astro'
 import Logo from '../components/Logo.astro'
@@ -8,7 +9,7 @@ import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
 import Status from '../components/Status.astro'
 
-const description = 'Give an AI agent the API key it needs without pasting it into chat. Review the request on your Mac or iPhone and decide how long to allow access.'
+const description = 'Your AI agent needs AWS credentials to deploy. Approve on your phone or Mac without pasting keys into chat.'
 ---
 
 <!doctype html>
@@ -42,35 +43,38 @@ const description = 'Give an AI agent the API key it needs without pasting it in
         <Stage />
       </section>
 
-      <section class="wrap">
-        <div class="intro">
-          <h2>Set access for each secret</h2>
-          <p>Agents can save new secrets on their own. Changing an existing password or key always needs your approval.</p>
-        </div>
-        <Day />
-      </section>
+      <ApprovalFlow />
 
       <section class="wrap">
         <div class="intro">
-          <h2>Everyday logins</h2>
-          <p>Fill a login in your browser, look up a password offline on your phone, or restore an earlier version on your Mac.</p>
+          <h2>The next deployment</h2>
+          <p>Choose when your agent asks again. Changes to saved secrets always need approval.</p>
         </div>
-        <Apps />
+        <Day />
       </section>
 
       <section class="server">
         <div class="wrap">
           <div class="intro">
             <h2>Host your own vault</h2>
-            <p>Your server can see names, websites and usernames. Passwords and keys stay encrypted. Pick a secret to see what an approved agent receives.</p>
+            <p>Names, sites and usernames are visible. Values stay encrypted. Select one to preview an approval.</p>
           </div>
           <ServerView />
         </div>
+      </section>
+
+      <section class="wrap">
+        <div class="intro">
+          <h2>Everyday logins</h2>
+          <p>Autofill in your browser. Look up passwords offline. Restore an older login.</p>
+        </div>
+        <Apps />
       </section>
     </main>
 
     <footer class="wrap foot">
       <span class="brand"><Logo size={20} />Inkan</span>
+      <a href="https://github.com/chanyeinthaw/inkan/releases">Downloads ↗</a>
       <a href="https://github.com/chanyeinthaw/inkan#set-up">Set up Inkan ↗</a>
     </footer>
 
