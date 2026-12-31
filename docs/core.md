@@ -24,7 +24,8 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `status` | | `{ stage, device?, name?, url?, primary?, is_offline }`. `stage` is `new`, `joining`, `ready` or `removed` |
+| `status` | | `{ stage, device?, name?, url?, primary?, epoch }`. `stage` is `new`, `joining`, `ready` or `removed` |
+| `keys.renew` | `keys` | `{ keys }`. When `status` has a higher `epoch` than when the app kept its keys, the phrase was changed on another device: open the old keys, renew them and keep the new ones |
 | `phrase.new` | | `{ words: [12] }` |
 | `phrase.words` | | `{ words: [2048] }`, for suggestions |
 | `phrase.check` | `phrase` | `{}`, or fails with what is wrong |

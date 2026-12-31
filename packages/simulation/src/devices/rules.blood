@@ -1,0 +1,107 @@
+/// What has to hold when all devices could sync again.
+namespace simulation.devices
+
+/// What a device shows, as text to compare with another's.
+priv fn picture(s: vault.State) -> str {
+    let lines: Vec<str> = []
+    for e in s.entries.values() {
+        for name in e.fields.keys() {
+            let .Some(f) = e.fields.get_view(name) else { continue }
+            let current = match f.current() { .Some(v) => v.id.clone(), .None => "none" }
+            let heads = f.heads.clone()
+            heads.sort()
+            lines.push("${short(e.id)}.$name: ${short(current)} of ${f.versions.len()}, heads ${std.text.join([short(h) for h in heads], " ")}")
+        }
+        lines.push("${short(e.id)}: trash ${e.is_trashed()}")
+    }
+    for d in s.devices.values() { lines.push("${d.name}: ${d.is_approver} ${d.is_removed}") }
+    lines.push("primary ${s.primary.term} ${s.primary.url}, phrase ${s.epoch()}, erased ${s.erased.len()}")
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+/// Syncs everyone without faults, and checks what they then have.
+pub fn settle(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    for i in 0..w.people.len() { if !w.people[i].url.is_empty() { let _ = act_on(mut w, .Power { who: i, is_off: false }, folder)? } }
+    for _ in 0..3 {
+        for i in 0..w.people.len() {
+            if w.people[i].is_removed { continue }
+            let done = act_on(mut w, .Sync { who: i, fault: .None, at: 0 }, folder)?
+            if done != "ok: syncs" { fail simulation.broken("every device can sync in the end", "${w.people[i].name}: $done") }
+        }
+    }
+    let first: Option<str> = .None
+    for i in 0..w.people.len() {
+        if w.people[i].is_removed { continue }
+        try {
+            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
+                let s = vault.load()?
+                let mine = picture(s)
+                if first is .Some(other) && other != mine { fail simulation.broken("all devices show the same", "${w.people[i].name} has\n$mine\nand another\n$other") }
+                first = .Some(mine)
+                check(w, i, s)?
+            }
+        } catch {
+            vault.Problem { message } => fail simulation.broken("every device can read what it has", "${w.people[i].name}: $message"),
+            sync.Trouble { message, .. } => fail simulation.broken("every device can read what it has", "${w.people[i].name}: $message"),
+            simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+            _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open"),
+        }
+    }
+}
+
+priv fn check(w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
+    let p = w.people[who].clone()
+    for row in vault.Log.rows()? {
+        if row.signed.text.contains("value-") { fail simulation.broken("nobody finds an encrypted text in the log", row.signed.text) }
+        if row.signed.text.contains("evil-") { fail simulation.broken("a primary cannot change what someone wrote", row.signed.text) }
+    }
+    let .Some(me) = sync.me()? else { fail simulation.broken("a device knows itself", p.name) }
+    let there: Set<str> = Set.new()
+    for e in w.edits {
+        let has = s.version(e.entry, e.field, e.id).is_some()
+        if has { let _ = there.insert(e.id.clone()) }
+        if w.erased.contains(e.entry) {
+            if has { fail simulation.broken("what is erased is gone", "${e.field} of ${short(e.entry)}") }
+        } else if !has && !w.people[e.by].is_removed { fail simulation.broken("no edit is lost", "${e.field} of ${short(e.entry)}, ${short(e.id)} by ${w.people[e.by].name}") }
+    }
+    for entry in w.entries {
+        if w.erased.contains(entry) {
+            if s.entries.contains(entry) { fail simulation.broken("what is erased is gone", short(entry)) }
+            continue
+        }
+        let .Some(shown) = s.entries.get_view(entry) else { continue }
+        if shown.is_trashed() != w.is_trashed(entry, there) { fail simulation.broken("only what nobody changed since stays in the trash", short(entry)) }
+        for field in ["title", "password", "note", "urls", "agents"] { check_field(w, p, s, me, entry, field, there)? }
+    }
+}
+
+priv fn check_field(w: World, p: Person, s: vault.State, me: vault.Me, entry: str, field: str, there: Set<str>) needs { crypto.Crypto } fails { simulation.Broken, vault.Problem } {
+    let expected = w.heads(entry, field, there)
+    let .Some(e) = s.entries.get_view(entry) else { return }
+    let where = "$field of ${short(entry)} on ${p.name}"
+    let .Some(f) = e.fields.get_view(field) else {
+        if !expected.is_empty() { fail simulation.broken("what counts is what nobody replaced", where) }
+        return
+    }
+    let heads = f.heads.clone()
+    heads.sort()
+    expected.sort()
+    if heads != expected { fail simulation.broken("what counts is what nobody replaced", "$where has ${heads.len()} heads, not ${expected.len()}") }
+    let .Some(v) = f.current() else { fail simulation.broken("a field has a value", where) }
+    let .Some(edit) = w.edit(v.id) else { fail simulation.broken("a field has a value that someone wrote", where) }
+    for h in expected { if w.edit(h) is .Some(other) && other.at > edit.at { fail simulation.broken("the later edit wins", where) } }
+    if v.value.sealed.is_empty() {
+        if v.value.open != .Some(edit.text.clone()) { fail simulation.broken("a field says what was written", where) }
+        return
+    }
+    if p.is_approver {
+        let key = s.field_key(w.current_keys_of(p, s, me)?, entry, field, v)?
+        if s.open(entry, field, v, key)? != edit.text { fail simulation.broken("an approver reads what was written", where) }
+    }
+    let may = vault.unattended(e.open("agents")).contains(me.device)
+    if s.unattended_key(me, entry, field, v)? is .Some(key) {
+        if !may { fail simulation.broken("a machine reads by itself only what the owner allowed", where) }
+        if s.open(entry, field, v, key)? != edit.text { fail simulation.broken("a machine reads what was written", where) }
+    }
+}

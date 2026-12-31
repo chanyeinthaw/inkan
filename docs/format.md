@@ -54,7 +54,7 @@ Items by `owner`:
 | Type | Fields | |
 | --- | --- | --- |
 | `genesis` | `owner`, `box` | The first item. Holds epoch 0's public keys and is signed by that owner |
-| `epoch` | `next`, `owner`, `box`, `previous` | A changed phrase. Signed by the owner before it. `previous` is the old vault and owner secrets, locked to the new `box` with context `epoch\|<next>` |
+| `epoch` | `next`, `owner`, `box`, `previous`, `approvers` | A changed phrase. Signed by the owner before it. `previous` is the old vault and owner secrets, locked to the new `box` with context `epoch\|<next>`. `approvers` lists `{ to, box }`: the new secrets, locked to the old `box` with context `renew\|<next>`, and that locked to the approver's own `box` with context `renew\|<next>\|<device>` |
 | `device` | `device`, `name`, `kind`, `sign`, `box`, `approver` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension` |
 | `remove` | `device` | Removes a device |
 | `primary` | `term`, `device`, `url`, `standbys` | Which device is the primary. The highest `term` counts. `standbys` lists `{ device, url }` |

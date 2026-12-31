@@ -1,0 +1,26 @@
+/// Stand-ins for what a program cannot control.
+namespace simulation
+
+/// The clock of a run, in seconds since the Unix epoch. `skew` is how wrong the clock of the device is that acts.
+pub shareable service Time {
+    fn now() -> i64
+    fn set(now: i64)
+    fn set_skew(seconds: i64)
+    fn skew() -> i64
+}
+
+pub layer Time.Live: Time {
+    let at: std.sync.Atomic<i64> = std.sync.Atomic.new(START)
+    let off: std.sync.Atomic<i64> = std.sync.Atomic.new(0i64)
+    fn now() -> i64 { at.load(.Acquire) }
+    fn set(now: i64) { at.store(now, .Release) }
+    fn set_skew(seconds: i64) { off.store(seconds, .Release) }
+    fn skew() -> i64 { off.load(.Acquire) }
+}
+
+pub layer SimClock: std.sys.Clock needs { Time } {
+    fn now() -> u64 { (Time.now() * 1_000_000_000).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (Time.now() + Time.skew()) * 1_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) { Time.set(Time.now() + d.ns / 1_000_000_000) }
+}

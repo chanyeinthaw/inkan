@@ -63,8 +63,9 @@ priv fn try_call<I: std.Json, O: std.Json>(s: vault.State, me: vault.Me, path: s
     call_at<I, O>(url, path, token, input)?
 }
 
-/// Asks the machines that may take over whether one did. Only the owner's signature counts.
-priv fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+/// Asks the machines that may take over whether one did. Only the owner's signature counts. A primary asks this too
+/// when it starts, because it may have been replaced while it was gone.
+pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let term = s.primary.term
     for b in s.primary.standbys.clone() {
         let found = call_at<Empty, Status>(b.url, "status", "", Empty {}) catch { Trouble { .. } => continue }
@@ -75,6 +76,13 @@ priv fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Lo
         s.apply(item)
     }
     s.primary.term > term
+}
+
+/// Tells the machine that the owner just made the primary, when the one before cannot pass that on.
+pub fn hand_over(s: vault.State) needs { vault.Log, Wire } fails { Trouble } {
+    let found = vault.Log.get(s.primary.item) catch { e => fail trouble(e) }
+    let .Some(signed) = found else { fail Trouble { message: "There is no primary" } }
+    let _ = call_at<Carried, Empty>(s.primary.url, "promote", "", Carried { signed })?
 }
 
 /// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.
@@ -104,6 +112,10 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
         vault.Log.set_note("log", pull.log)?
         return (false, true)
     }
+    if !pull.refused.is_empty() {
+        vault.Log.remove(pull.refused)?
+        s = vault.load()?
+    }
     let rows: Vec<vault.Row> = []
     for t in pull.taken {
         for signed in sent.items {
@@ -119,7 +131,13 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
         let id = (vault.read<vault.Item>(n.signed.text)?).id
         if s.known.contains(id) { rows.push(vault.Row { seq: n.seq, id, signed: n.signed.clone() }) } else {
             // The primary cannot make a device take what its author did not sign.
-            let item = s.check(n.signed, true) catch { _ => continue }
+            let item = s.check(n.signed, true) catch {
+                vault.Refusal.Erased => {
+                    // This device erased the entry, and the primary does not know that yet.
+                    continue
+                },
+                why => fail vault.problem("The primary sent something that is not valid: $why"),
+            }
             s.apply(item)
             rows.push(vault.Row { seq: n.seq, id, signed: n.signed.clone() })
             if item.body is .Erase { entry } { erased.push(entry.clone()) }
@@ -128,10 +146,6 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
     }
     vault.Log.put(rows)?
     for entry in erased { vault.Log.remove(items_of(entry)?)? }
-    if !pull.refused.is_empty() {
-        vault.Log.remove(pull.refused)?
-        s = vault.load()?
-    }
     vault.Log.set_note("after", "$after")?
     (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
 }

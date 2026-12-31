@@ -120,7 +120,13 @@ pub fn State.change_phrase(mut s: State, keys: Keys, new: Keys) needs { crypto.C
         let both = keys.vault.clone()
         for b in keys.owner { both.push(b) }
         let previous = base64(crypto.Crypto.lock(box, both, std.bytes.of_str("epoch|$next"))?)
-        s.write_owner(keys, .Epoch { next, owner: base64(crypto.Crypto.sign_public(new.owner)?), box: base64(box), previous })?
+        // The other approvers get the new secrets, for which they need the old ones and their own.
+        let inner = crypto.Crypto.lock(s.owners[s.epoch()].box, unbase64(new.to_text())?, std.bytes.of_str("renew|$next"))?
+        let approvers: Vec<Lock> = []
+        for d in s.devices.values() {
+            if d.is_approver { approvers.push(Lock { to: d.id.clone(), box: base64(crypto.Crypto.lock(d.box, inner, std.bytes.of_str("renew|$next|${d.id}"))?) }) }
+        }
+        s.write_owner(keys, .Epoch { next, owner: base64(crypto.Crypto.sign_public(new.owner)?), box: base64(box), previous, approvers })?
     } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
 }
 

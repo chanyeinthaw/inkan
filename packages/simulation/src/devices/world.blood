@@ -1,0 +1,61 @@
+/// What people did, and what should come of it, worked out without the code under test.
+namespace simulation.devices
+
+/// A device. One with a `url` can be the primary.
+pub struct Person {
+    pub name: str
+    pub url: str = ""
+    pub is_approver: bool = false
+    pub is_removed: bool = false
+    pub skew: i64 = 0
+    pub device: str = ""
+    /// What an approver's Secure Enclave would hold.
+    pub keys: str = ""
+}
+
+/// One version of a field, by its id. `replaces` are the versions that the device showed as current.
+pub struct Edit { pub id: str, pub entry: str, pub field: str, pub text: str, pub by: u64, pub at: i64, pub replaces: Vec<str> }
+
+pub struct World {
+    pub people: Vec<Person>
+    pub entries: Vec<str> = []
+    pub edits: Vec<Edit> = []
+    pub erased: Set<str>
+    pub words: Vec<str> = []
+    pub count: u64 = 0
+    pub has_skew: bool = false
+}
+
+/// A text unlike the others. Encrypted ones start with `value-`, so one that leaks is easy to see.
+pub fn World.fresh(mut w: World, kind: str) -> str {
+    w.count += 1
+    "$kind-${w.count}."
+}
+
+pub fn World.edit(w: World, id: str) -> Option<Edit> {
+    for e in w.edits { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+
+/// Versions of a field among `ids` that none of the others there replaced.
+pub fn World.heads(w: World, entry: str, field: str, ids: Set<str>) -> Vec<str> {
+    let replaced: Set<str> = Set.new()
+    for e in w.edits { if ids.contains(e.id) { for r in e.replaces { let _ = replaced.insert(r.clone()) } } }
+    [e.id.clone() for e in w.edits if e.entry == entry && e.field == field && ids.contains(e.id) && !replaced.contains(e.id)]
+}
+
+/// Whether an entry is in the trash: someone put it there who knew of every other version that counts.
+pub fn World.is_trashed(w: World, entry: str, ids: Set<str>) -> bool {
+    let last: Option<Edit> = .None
+    for id in w.heads(entry, "trashed", ids) {
+        let .Some(e) = w.edit(id) else { continue }
+        let is_later = match last { .Some(l) => e.at > l.at || (e.at == l.at && e.id > l.id), .None => true }
+        if is_later { last = .Some(e) }
+    }
+    let .Some(t) = last else { return false }
+    if t.text != "1" { return false }
+    for e in w.edits {
+        if e.entry == entry && e.field != "trashed" && ids.contains(e.id) && w.heads(entry, e.field, ids).contains(e.id) && !t.replaces.contains(e.id) { return false }
+    }
+    true
+}

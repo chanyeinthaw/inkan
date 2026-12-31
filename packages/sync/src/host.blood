@@ -2,7 +2,7 @@
 namespace sync
 
 /// What the primary keeps beside its log.
-pub shareable service Desk {
+pub service Desk {
     /// `kind` is `request` or `join`.
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem }
@@ -36,42 +36,45 @@ priv const KEEP_MS: i64 = 2_592_000_000
 priv const MAX_NONCES: u64 = 1000
 priv const MAX_WRONG_CODES: u64 = 10
 
-/// Opens the primary's own log. A log that was not a primary's gets an id and new numbers.
+/// Opens this machine's log as a server. The log is the same that the machine's own commands use. A machine that
+/// is not the primary answers as a standby: it only says so, and takes the item that makes it the primary.
 pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    let state = vault.load()?
-    let log = vault.Log.note("log")? ?? ""
-    if log.is_empty() {
-        log = vault.new_id()?
-        vault.Log.set_note("log", log)?
+    let h = Host {
+        setup_code: setup_code.clone(), state: vault.State.new(), me: who.clone(), version: version.clone(),
+        log: "", last: 0, nonces: Map.new(), sessions: Map.new()
     }
-    let last: u64 = 0
-    for row in vault.Log.rows()? { last = std.num.max(last, row.seq) }
-    Host {
-        setup_code: if state.id.is_empty() { setup_code.clone() } else { "" },
-        state, me: who.clone(), version: version.clone(), log, last, nonces: Map.new(), sessions: Map.new()
-    }
+    h.reload()?
+    h
 }
 
-/// Adds what this device has to a primary's log, when it takes over. Numbers that are there stay.
-pub fn seed(rows: Vec<vault.Row>) needs { vault.Log } fails { vault.Problem } {
-    let last: u64 = 0
-    for row in vault.Log.rows()? { last = std.num.max(last, row.seq) }
+/// Reads the log again, after this machine synced as a device.
+pub fn Host.reload(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    h.state = vault.load()?
+    if h.is_primary() { h.begin()? }
+}
+
+/// Starts to number items. A log that another primary numbered last gets a new id, so that devices offer everything
+/// they have.
+priv fn Host.begin(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let hosted = vault.Log.note("hosted")? ?? ""
+    if hosted.is_empty() || hosted != (vault.Log.note("log")? ?? "") {
+        hosted = vault.new_id()?
+        vault.Log.set_note("hosted", hosted)?
+        vault.Log.set_note("log", hosted)?
+    }
+    h.log = hosted
+    h.last = 0
     let missing: Vec<vault.Row> = []
-    let term: u64 = 0
-    for row in rows {
-        let item = vault.read<vault.Item>(row.signed.text)?
-        if item.body is .Primary { term: t, .. } && t > term {
-            term = t
-            vault.Log.set_note("primary", std.json.encode(row.signed))?
+    for row in vault.Log.rows()? {
+        if row.seq > 0 { h.last = row.seq } else {
+            h.last += 1
+            missing.push(vault.Row { seq: h.last, id: row.id.clone(), signed: row.signed.clone() })
         }
-        if vault.Log.number(row.id)?.is_some() { continue }
-        last += 1
-        missing.push(vault.Row { seq: last, id: row.id.clone(), signed: row.signed.clone() })
     }
     vault.Log.put(missing)?
 }
 
-/// Whether this machine is still the one that numbers items.
+/// Whether this machine is the one that numbers items. Before the setup it waits to become that.
 pub fn Host.is_primary(h: Host) -> bool { h.state.id.is_empty() || h.state.primary.device == h.me.device }
 
 priv struct Fault { priv status: u32, priv message: str }
@@ -122,14 +125,14 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
             h.need_approver(device)?
             let id = vault.read<Id>(body)?.id
             let .Some(text) = Desk.get("join", id)? else { fail fault(404, "This link is not valid anymore") }
-            std.json.encode(Sealed { id, sealed: vault.read<Joining>(text)?.asked })
+            std.json.encode(Sealed { id, sealed: vault.read<Asking>(text)?.asked })
         },
         "join.answer" => {
             h.need_approver(device)?
             let answer = vault.read<Sealed>(body)?
             let .Some(text) = Desk.get("join", answer.id)? else { fail fault(404, "This link is not valid anymore") }
-            let j = vault.read<Joining>(text)?
-            Desk.put("join", answer.id, j.at, std.json.encode(Joining { answered: answer.sealed.clone(), ..j }))?
+            let j = vault.read<Asking>(text)?
+            Desk.put("join", answer.id, j.at, std.json.encode(Asking { answered: answer.sealed.clone(), ..j }))?
             std.json.encode(Empty {})
         },
         _ => fail fault(404, "Unknown call"),
@@ -138,7 +141,7 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
 
 priv fn Host.status(h: Host) -> Status needs { vault.Log } fails { vault.Problem } {
     let primary: Option<vault.Signed> = .None
-    if vault.Log.note("primary")? is .Some(text) { primary = .Some(vault.read<vault.Signed>(text)?) }
+    if !h.state.primary.item.is_empty() { primary = vault.Log.get(h.state.primary.item)? }
     Status {
         protocol: PROTOCOL, version: h.version.clone(), vault: h.state.id.clone(), device: h.me.device.clone(),
         is_primary: !h.state.id.is_empty() && h.is_primary(), primary
@@ -147,7 +150,7 @@ priv fn Host.status(h: Host) -> Status needs { vault.Log } fails { vault.Problem
 
 /// The setup code is short, so that people can type it. Ten wrong ones end the setup until the server restarts.
 priv fn Host.setup(mut h: Host, s: Setup) -> str needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
-    if h.setup_code.is_empty() || h.wrong_codes >= MAX_WRONG_CODES { fail fault(409, "This vault is set up already") }
+    if !h.state.id.is_empty() || h.setup_code.is_empty() || h.wrong_codes >= MAX_WRONG_CODES { fail fault(409, "This vault is set up already") }
     if std.text.ascii_upper_str(s.code).replace("-", "") != h.setup_code.replace("-", "") {
         h.wrong_codes += 1
         fail fault(403, "The setup code is wrong")
@@ -163,20 +166,15 @@ priv fn Host.setup(mut h: Host, s: Setup) -> str needs { crypto.Crypto, vault.Lo
     if next.primary.device != h.me.device { fail fault(400, "The vault names another primary") }
     vault.Log.put(rows)?
     h.last = rows.len()
-    for i in 0..rows.len() { h.remember_primary(vault.read<vault.Item>(rows[i].signed.text)?, rows[i].signed)? }
     h.state = next
     h.setup_code = ""
     std.json.encode(Empty {})
 }
 
-/// Keeps the item that names the primary at hand, for `status`.
-priv fn Host.remember_primary(h: Host, item: vault.Item, signed: vault.Signed) needs { vault.Log } fails { vault.Problem } {
-    if item.body is .Primary { .. } { vault.Log.set_note("primary", std.json.encode(signed))? }
-}
-
 /// The owner tells a standby that it takes over, when the primary cannot.
 priv fn Host.promoted(mut h: Host, c: Carried) -> str needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
     if h.state.id.is_empty() { fail fault(409, "This vault is not set up yet") }
+    if h.state.known.contains(vault.read<vault.Item>(c.signed.text)?.id) { return std.json.encode(Empty {}) }
     let _ = h.take(c.signed, false)?
     std.json.encode(Empty {})
 }
@@ -220,19 +218,17 @@ priv fn Host.need_approver(h: Host, device: str) fails { Fault } {
     if !(h.state.devices.get_view(device) is .Some(d) && d.is_approver) { fail fault(403, "Only your Mac or iPhone can do that") }
 }
 
-/// Numbers an item, or fails with why not. One that is there already keeps its number.
+/// Numbers an item, or fails with why not.
 priv fn Host.take(mut h: Host, signed: vault.Signed, is_vouched: bool) -> Taken needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
     let item = h.state.check(signed, is_vouched) catch { why => fail fault(400, "$why") }
-    h.last += 1
-    vault.Log.put([vault.Row { seq: h.last, id: item.id.clone(), signed: signed.clone() }])?
+    if h.is_primary() { h.last += 1 }
+    let seq = if h.is_primary() { h.last } else { 0 }
+    vault.Log.put([vault.Row { seq, id: item.id.clone(), signed: signed.clone() }])?
     h.state.apply(item)
-    h.remember_primary(item, signed)?
-    if item.body is .Erase { entry } { h.forget(entry)? }
-    Taken { id: item.id.clone(), seq: h.last }
+    if item.body is .Erase { entry } { vault.Log.remove(items_of(entry)?)? }
+    if seq == 0 && h.is_primary() { h.begin()? }
+    Taken { id: item.id.clone(), seq }
 }
-
-/// Removes what an erased entry left in the log.
-priv fn Host.forget(h: Host, entry: str) needs { vault.Log } fails { vault.Problem } { vault.Log.remove(items_of(entry)?)? }
 
 /// The items that hold versions of an entry.
 pub fn items_of(entry: str) -> Vec<str> needs { vault.Log } fails { vault.Problem } {
@@ -258,6 +254,8 @@ priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.
             out.taken.push(Taken { id, seq })
             continue
         }
+        // It moved while this exchange went on.
+        if !h.is_primary() { fail fault(421, "Another device is the primary now") }
         let taken = h.take(signed, is_vouched) catch { Fault { .. } => {
             out.refused.push(id)
             continue
@@ -318,7 +316,7 @@ priv fn Host.take_revoke(mut h: Host, signed: vault.Signed) -> str needs { crypt
 }
 
 @derive(std.Json)
-priv struct Joining { priv at: i64, priv asked: str, priv answered: str = "" }
+priv struct Asking { priv at: i64, priv asked: str, priv answered: str = "" }
 
 /// Keeps what a new device says of itself, sealed, for the approver who has its link.
 priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } fails { Fault, vault.Problem } {
@@ -326,12 +324,12 @@ priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } f
     let now = vault.now()
     Desk.remove_before("join", now - JOIN_MS)?
     if Desk.all("join")?.len() >= 20 || Desk.get("join", s.id)?.is_some() { fail fault(429, "Too many devices are joining. Try again later") }
-    Desk.put("join", s.id, now, std.json.encode(Joining { at: now, asked: s.sealed.clone() }))?
+    Desk.put("join", s.id, now, std.json.encode(Asking { at: now, asked: s.sealed.clone() }))?
     h.news += 1
     std.json.encode(Empty {})
 }
 
 priv fn Host.joined(h: Host, id: str) -> Joined needs { Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     let .Some(text) = Desk.get("join", id)? else { fail fault(404, "This link is not valid anymore") }
-    Joined { sealed: vault.read<Joining>(text)?.answered }
+    Joined { sealed: vault.read<Asking>(text)?.answered }
 }

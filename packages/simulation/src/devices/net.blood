@@ -1,0 +1,63 @@
+/// The machines that answer calls, and a network that loses them.
+namespace simulation.devices
+
+/// What happens to the next call.
+@derive(Copy, Eq, Show)
+pub enum Fault { None, LostRequest, LostReply, Twice, Lie }
+
+pub shareable service Net {
+    fn put(url: str, h: sync.Host)
+    fn take(url: str) -> Option<sync.Host>
+    /// A machine that is off keeps its disk, but not what it had in memory.
+    fn set_off(url: str, is_off: bool)
+    fn is_off(url: str) -> bool
+    /// The fault happens to call number `at` from now, starting at 1.
+    fn plan(fault: Fault, at: u64)
+    fn next_fault() -> Fault
+}
+
+priv struct Wires { priv hosts: Map<str, sync.Host>, priv off: Set<str>, priv fault: Fault = .None, priv at: u64 = 0 }
+
+pub layer Net.Live: Net {
+    let all: std.sync.Mutex<Wires> = std.sync.Mutex.new(Wires { hosts: Map.new(), off: Set.new() })
+    fn put(url: str, h: sync.Host) { all.with { w => w.hosts.insert(url.clone(), h.clone()) } }
+    fn take(url: str) -> Option<sync.Host> { all.with { w => w.hosts.remove(url) } }
+    fn set_off(url: str, is_off: bool) { all.with { w => { if is_off { let _ = w.off.insert(url.clone()) } else { let _ = w.off.remove(url) } } } }
+    fn is_off(url: str) -> bool { all.with { w => w.off.contains(url) } }
+    fn plan(fault: Fault, at: u64) { all.with { w => { w.fault = fault; w.at = at } } }
+    fn next_fault() -> Fault {
+        all.with { w =>
+            if w.at == 0 { return Fault.None }
+            w.at -= 1
+            if w.at == 0 { w.fault } else { Fault.None }
+        }
+    }
+}
+
+/// Every machine is a folder's file. The address is the name, as in `https://silicon`.
+pub fn file_of(folder: str, url: str) -> str { "$folder/${url["https://".len()..]}.db" }
+
+pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, std.sys.Clock } {
+    fn post(url: str, path: str, token: str, body: str) -> sync.Answer fails { sync.Offline } {
+        let gone = sync.Offline { message: "Nobody answers at $url" }
+        if Net.is_off(url) { fail gone }
+        let fault = Net.next_fault()
+        if fault == .LostRequest { fail gone }
+        let .Some(h) = Net.take(url) else { fail gone }
+        let answer = provide { host.Sqlite(file_of(folder, url), false) } {
+            provide { db.Log, db.Desk } {
+                let first = h.handle(path["/api/".len()..], token, body)
+                if fault == .Twice { h.handle(path["/api/".len()..], token, body) } else { first }
+            }
+        } catch { _ => fail gone }
+        Net.put(url, h)
+        if fault == .LostReply { fail gone }
+        if fault == .Lie { return lie(answer) }
+        answer
+    }
+}
+
+/// A hacked primary changes what a login is for, or puts one text in another's place.
+priv fn lie(a: sync.Answer) -> sync.Answer {
+    sync.Answer { status: a.status, body: a.body.replace("\\\"title\\\"", "\\\"urls\\\"").replace("title-", "evil-") }
+}

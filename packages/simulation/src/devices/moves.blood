@@ -1,0 +1,83 @@
+/// What the owner, agents and bad luck can do.
+namespace simulation.devices
+
+pub enum Act {
+    Add { who: u64 },
+    Edit { who: u64, entry: str, field: str },
+    Trash { who: u64, entry: str, is_in: bool },
+    Restore { who: u64, edit: u64 },
+    Erase { who: u64, entry: str },
+    Allow { who: u64, entry: str, reader: u64 },
+    Sync { who: u64, fault: Fault, at: u64 },
+    Skew { who: u64, seconds: i64 },
+    Power { who: u64, is_off: bool },
+    Restart { who: u64 },
+    Promote { who: u64, machine: u64 },
+    Remove { who: u64, device: u64 },
+    ChangePhrase { who: u64 },
+    Wait { seconds: i64 },
+}
+
+pub const FIELDS: [str; 4] = ["title", "password", "note", "urls"]
+
+priv fn pick(mut r: std.rand.Rng, from: Vec<u64>) -> u64 { from[r.below(from.len())] }
+
+pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
+    let n = w.people.len()
+    let there: Vec<u64> = [i for i in 0..n if !w.people[i].is_removed]
+    let approvers: Vec<u64> = [i for i in 0..n if w.people[i].is_approver && !w.people[i].is_removed]
+    let machines: Vec<u64> = [i for i in 0..n if !w.people[i].url.is_empty() && !w.people[i].is_removed]
+    // A removed device keeps trying.
+    let who = if r.below(12) == 0 { r.below(n) } else { pick(mut r, there) }
+    let owner = pick(mut r, approvers)
+    let has: u64 = if w.entries.is_empty() { 0 } else { 1 }
+    let entry = if has == 1 { w.entries[r.below(w.entries.len())].clone() } else { "" }
+    let machine = pick(mut r, machines)
+    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 3, 2, 1, 1, 1, 3]) {
+        0 => .Add { who },
+        1 => .Edit { who, entry, field: FIELDS[r.below(FIELDS.len())].clone() },
+        2 => .Trash { who, entry, is_in: r.below(3) > 0 },
+        3 => .Restore { who: if r.below(5) == 0 { who } else { owner }, edit: r.below(w.edits.len()) },
+        4 => .Erase { who: if r.below(5) == 0 { who } else { owner }, entry },
+        5 => .Allow { who: if r.below(5) == 0 { who } else { owner }, entry, reader: machine },
+        6 => {
+            let faults: [Fault; 8] = [.None, .None, .None, .None, .LostRequest, .LostReply, .Twice, .Lie]
+            .Sync { who, fault: faults[r.below(faults.len())], at: 1 + r.below(5) }
+        },
+        7 => {
+            let longest: [u64; 3] = [120, 86400, 40000000]
+            let seconds = r.below(longest[r.below(3)]).to_i64()
+            .Skew { who, seconds: if r.below(2) == 0 { seconds } else { 0 - seconds } }
+        },
+        8 => .Power { who: machine, is_off: !off.contains(machine) },
+        9 => .Restart { who: machine },
+        10 => .Promote { who: owner, machine },
+        11 => .Remove { who: owner, device: who },
+        12 => .ChangePhrase { who: owner },
+        _ => .Wait { seconds: 1 + r.below(100000).to_i64() },
+    }
+}
+
+pub fn describe(a: Act, w: World) -> simulation.Move {
+    match a {
+        .Add { who } => said(w, who, "adds an entry"),
+        .Edit { who, entry, field } => said(w, who, "changes $field of ${short(entry)}"),
+        .Trash { who, entry, is_in } => said(w, who, if is_in { "puts ${short(entry)} in the trash" } else { "takes ${short(entry)} out of the trash" }),
+        .Restore { who, edit } => said(w, who, "rolls back to ${short(w.edits[edit].id)}, ${w.edits[edit].field} of ${short(w.edits[edit].entry)}"),
+        .Erase { who, entry } => said(w, who, "erases ${short(entry)}"),
+        .Allow { who, entry, reader } => said(w, who, "lets ${w.people[reader].name} read ${short(entry)}"),
+        .Sync { who, fault, at } => said(w, who, if fault == .None { "syncs" } else { "syncs, and call $at meets $fault" }),
+        .Skew { who, seconds } => said(w, who, "has a clock that is $seconds s off"),
+        .Power { who, is_off } => said(w, who, if is_off { "goes off" } else { "comes back" }),
+        .Restart { who } => said(w, who, "restarts"),
+        .Promote { who, machine } => said(w, who, "makes ${w.people[machine].name} the primary"),
+        .Remove { who, device } => said(w, who, "removes ${w.people[device].name}"),
+        .ChangePhrase { who } => said(w, who, "changes the phrase"),
+        .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
+    }
+}
+
+priv fn said(w: World, who: u64, does: str) -> simulation.Move { simulation.Move { who: w.people[who].name.clone(), does: does.clone() } }
+
+/// Ids are long, and the first letters tell them apart.
+pub fn short(id: str) -> str { if id.len() > 4 { id[0..4].clone() } else { id.clone() } }

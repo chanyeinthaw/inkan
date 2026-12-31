@@ -1,0 +1,89 @@
+/// `vault.Log` and `sync.Desk` over `sql.Db`.
+namespace db
+
+/// Creates the tables of a new file.
+pub fn prepare() needs { sql.Db } fails { vault.Problem } {
+    try {
+        sql.exec_script("""
+            create table if not exists log (place integer primary key, id text not null unique, seq integer unique, text text not null, sig text not null);
+            create table if not exists notes (key text primary key, value text not null) without rowid;
+            create table if not exists desk (kind text not null, id text not null, at integer not null, text text not null, primary key (kind, id)) without rowid;
+        """)?
+    } catch { e => fail unable(e) }
+}
+
+priv fn unable(e: sql.Error) -> vault.Problem { vault.problem("The database does not work: $e") }
+
+@derive(sql.Row)
+priv struct Kept { priv id: str, priv seq: Option<i64>, priv text: str, priv sig: str }
+
+priv fn rows_of(kept: Vec<Kept>) -> Vec<vault.Row> {
+    [vault.Row { seq: (k.seq ?? 0).to_u64(), id: k.id.clone(), signed: vault.Signed { text: k.text.clone(), sig: k.sig.clone() } } for k in kept]
+}
+
+pub layer Log: vault.Log needs { sql.Db } {
+    fn rows() -> Vec<vault.Row> fails { vault.Problem } {
+        rows_of(sql"select id,seq,text,sig from log order by seq is null, seq, place".query_as<Kept>() catch { e => fail unable(e) })
+    }
+    fn get(id: str) -> Option<vault.Signed> fails { vault.Problem } {
+        let found = sql"select id,seq,text,sig from log where id=$id".query_opt<Kept>() catch { e => fail unable(e) }
+        match found { .Some(k) => .Some(vault.Signed { text: k.text.clone(), sig: k.sig.clone() }), .None => .None }
+    }
+    fn number(id: str) -> Option<u64> fails { vault.Problem } {
+        let found = sql"select seq from log where id=$id and seq is not null".scalar_opt<i64>() catch { e => fail unable(e) }
+        match found { .Some(n) => .Some(n.to_u64()), .None => .None }
+    }
+    fn after(seq: u64, limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
+        rows_of(sql"select id,seq,text,sig from log where seq>${seq.to_i64()} order by seq limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
+    }
+    fn unsent(limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
+        rows_of(sql"select id,seq,text,sig from log where seq is null order by place limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
+    }
+    fn put(rows: Vec<vault.Row>) fails { vault.Problem } {
+        try {
+            sql.tx { tx =>
+                for r in rows {
+                    let seq: Option<i64> = if r.seq == 0 { .None } else { .Some(r.seq.to_i64()) }
+                    let _ = tx.exec(sql"insert into log(id,seq,text,sig) values(${r.id},$seq,${r.signed.text},${r.signed.sig}) on conflict(id) do update set seq=coalesce(excluded.seq,seq)")?
+                }
+                ()
+            }?
+        } catch { e => fail unable(e) }
+    }
+    fn remove(ids: Vec<str>) fails { vault.Problem } {
+        try {
+            sql.tx { tx =>
+                for id in ids { let _ = tx.exec(sql"delete from log where id=$id")? }
+                ()
+            }?
+        } catch { e => fail unable(e) }
+    }
+    fn renumber() fails { vault.Problem } {
+        let _ = sql"update log set seq=null".exec() catch { e => fail unable(e) }
+    }
+    fn note(key: str) -> Option<str> fails { vault.Problem } {
+        sql"select value from notes where key=$key".scalar_opt<str>() catch { e => fail unable(e) }
+    }
+    fn set_note(key: str, value: str) fails { vault.Problem } {
+        let _ = sql"insert or replace into notes values($key,$value)".exec() catch { e => fail unable(e) }
+    }
+}
+
+pub layer Desk: sync.Desk needs { sql.Db } {
+    fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem } {
+        let _ = sql"insert or replace into desk values($kind,$id,$at,$text)".exec() catch { e => fail unable(e) }
+    }
+    fn get(kind: str, id: str) -> Option<str> fails { vault.Problem } {
+        sql"select text from desk where kind=$kind and id=$id".scalar_opt<str>() catch { e => fail unable(e) }
+    }
+    fn all(kind: str) -> Vec<str> fails { vault.Problem } {
+        let found = sql"select text from desk where kind=$kind order by at desc, id".query_as<Text>() catch { e => fail unable(e) }
+        [t.text.clone() for t in found]
+    }
+    fn remove_before(kind: str, at: i64) fails { vault.Problem } {
+        let _ = sql"delete from desk where kind=$kind and at<$at".exec() catch { e => fail unable(e) }
+    }
+}
+
+@derive(sql.Row)
+priv struct Text { priv text: str }

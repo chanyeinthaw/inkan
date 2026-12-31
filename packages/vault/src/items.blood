@@ -18,7 +18,7 @@ pub struct Standby { pub device: str, pub url: str }
 @std.Json(tag: "type", rename_all: "lowercase")
 pub enum Body {
     Genesis { owner: str, box: str }
-    Epoch { next: u64, owner: str, box: str, previous: str }
+    Epoch { next: u64, owner: str, box: str, previous: str, approvers: Vec<Lock> }
     Device { device: str, name: str, kind: str, sign: str, box: str, approver: bool }
     Remove { device: str }
     Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }

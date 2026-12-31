@@ -1,0 +1,6 @@
+/// The stores of a device and of the primary, in SQLite. Each has a file of its own.
+Package {
+    name: "db"
+    src: "src"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }, Dep { name: "sync" }, Dep { name: "vault" }]
+}

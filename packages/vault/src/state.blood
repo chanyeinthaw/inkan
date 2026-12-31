@@ -12,10 +12,12 @@ pub struct Device {
     pub is_removed: bool = false
 }
 
-/// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one.
-pub struct Owner { pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "" }
+/// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one, and
+/// `approvers` this one's secrets for each device that could approve then.
+pub struct Owner { pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "", pub approvers: Vec<Lock> = [] }
 
-pub struct Primary { pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
+/// `item` is the one that says so.
+pub struct Primary { pub item: str = "", pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
 
 pub struct Version {
     pub id: str
@@ -66,7 +68,8 @@ pub fn is_open_field(field: str) -> bool {
 }
 
 /// Reads an item from elsewhere and checks that its author wrote it and may do so. It is not applied yet.
-/// `is_vouched` says that an approver passes it on, which lets in what a removed device wrote before.
+/// `is_vouched` says that the primary or an approver passes it on, which lets in what a removed device or a phrase
+/// that was replaced signed before.
 pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { crypto.Crypto } fails { Refusal } {
     let item = read<Item>(signed.text) catch { _ => fail Refusal.Damaged }
     if !is_id(item.id) { fail Refusal.Damaged }
@@ -77,7 +80,7 @@ pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { c
     }
     if s.id.is_empty() || item.vault != s.id { fail Refusal.OtherVault }
     if item.by == OWNER {
-        if item.epoch + 1 != s.owners.len() { fail Refusal.Replaced }
+        if item.epoch >= s.owners.len() || (item.epoch != s.epoch() && !is_vouched) { fail Refusal.Replaced }
         check_signature(s.owners[item.epoch].sign, signed)?
     } else {
         let .Some(author) = s.devices.get_view(item.by) else { fail Refusal.UnknownAuthor }
@@ -124,8 +127,8 @@ pub fn State.apply(mut s: State, item: Item) {
             s.id = item.id.clone()
             s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [] })
         },
-        .Epoch { owner, box, previous, .. } =>
-            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone() }),
+        .Epoch { owner, box, previous, approvers, .. } =>
+            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
         .Device { device, name, kind, sign, box, approver } => {
             s.devices.insert(device.clone(), Device {
                 id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver
@@ -135,7 +138,7 @@ pub fn State.apply(mut s: State, item: Item) {
             s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known })
         },
         .Primary { term, device, url, standbys } => if term > s.primary.term {
-            s.primary = Primary { term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
+            s.primary = Primary { item: item.id.clone(), term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
         },
         .Set { entry, field, at, base, value } =>
             s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), value: value.clone(), origin: item.id.clone() }),

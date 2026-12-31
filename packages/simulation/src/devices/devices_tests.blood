@@ -1,0 +1,36 @@
+namespace simulation.devices
+
+priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { host.Ffi, native.Ffi, Net, simulation.Time, std.sys.Clock, crypto.Crypto } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = World {
+        people: [
+            Person { name: "silicon", url: "https://silicon" }, Person { name: "mac", is_approver: true },
+            Person { name: "phone", is_approver: true }, Person { name: "box", url: "https://box" }, Person { name: "laptop" },
+        ],
+        erased: Set.new()
+    }
+    try {
+        begin(mut w, folder)?
+        while diary.goes_on() {
+            let act = choose(mut r, w, [i for i in 0..w.people.len() if !w.people[i].url.is_empty() && Net.is_off(w.people[i].url)])
+            diary.starts(simulation.Time.now(), describe(act, w))
+            diary.ends(act_on(mut w, act, folder)?)
+            simulation.Time.set(simulation.Time.now() + 7)
+        }
+        settle(mut w, folder)?
+    } catch { e => diary.breaks(e) }
+    diary
+}
+
+test "devices: whatever is lost or lies, all end up with the same and nothing is lost" {
+    provide { std.sys.Host, host.Ffi, native.Ffi, native.Crypto } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) {
+            let folder = std.r#test.TempDir.with_prefix("inkan-sim")?
+            provide { simulation.Time.Live, simulation.SimClock, Net.Live } { diaries.push(play(run, folder.path())) }
+            folder.close()?
+        }
+        assert simulation.report("devices", diaries)
+    }
+}

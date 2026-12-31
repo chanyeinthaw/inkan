@@ -20,6 +20,28 @@ pub fn State.keys_of(s: State, keys: Keys, epoch: u64) -> Keys needs { crypto.Cr
     out
 }
 
+/// The secrets that count now, for an approver whose `keys` are from an older phrase. The same if they still count.
+pub fn State.renew(s: State, me: Me, keys: Keys) -> Keys needs { crypto.Crypto } fails { Problem } {
+    let public = crypto.Crypto.box_public(keys.vault) catch { e => fail broken(e) }
+    let out = Keys { vault: keys.vault.clone(), owner: keys.owner.clone() }
+    let at: u64 = 0
+    while at < s.owners.len() && s.owners[at].box != public { at += 1 }
+    if at == s.owners.len() { fail problem("These keys are from another vault") }
+    let mine = unbase64(me.box)?
+    while at < s.epoch() {
+        at += 1
+        let found: Option<str> = .None
+        for lock in s.owners[at].approvers { if lock.to == me.device { found = .Some(lock.box.clone()) } }
+        let .Some(box) = found else { fail problem("The recovery phrase was changed without this device. Join the vault again") }
+        let outer = unbase64(box)?
+        try {
+            let inner = crypto.Crypto.unlock(mine, outer, std.bytes.of_str("renew|$at|${me.device}"))?
+            out = Keys.from_text(base64(crypto.Crypto.unlock(out.vault, inner, std.bytes.of_str("renew|$at"))?))?
+        } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+    }
+    out
+}
+
 /// The key of one version, for those who hold the phrase's secrets.
 pub fn State.field_key(s: State, keys: Keys, entry: str, field: str, v: Version) -> Vec<u8> needs { crypto.Crypto } fails { Problem } {
     for lock in v.value.locks {

@@ -4,9 +4,10 @@ namespace vault
 /// `seq` is the primary's number for it, or 0 until the primary has it.
 pub struct Row { pub seq: u64, pub id: str, pub signed: Signed }
 
-pub shareable service Log {
+pub service Log {
     /// Those with a number in its order, then the others in the order they were written.
     fn rows() -> Vec<Row> fails { Problem }
+    fn get(id: str) -> Option<Signed> fails { Problem }
     /// The number of an item, or none when it is not there or has none.
     fn number(id: str) -> Option<u64> fails { Problem }
     /// Up to `limit` of those numbered above `seq`, in order.
