@@ -84,7 +84,7 @@ priv fn find_ticket(mut s: vault.State, me: vault.Me, id: str) -> sync.Ticket ne
 @derive(std.Json)
 priv struct OpenWrites { priv id: str, priv keys: str }
 
-/// What a request would write. Its versions are not in the vault yet, but they are encrypted as if they were.
+/// What a request would write.
 priv fn request_values(q: OpenWrites) -> Values needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
@@ -92,9 +92,7 @@ priv fn request_values(q: OpenWrites) -> Values needs { crypto.Crypto, sync.Wire
     let keys = keys_of(s, me, q.keys)?
     let values: Vec<vault.Plain> = []
     for w in r.writes {
-        let v = vault.Version { id: w.id.clone(), by: r.device.clone(), at: r.at, base: [], value: w.value.clone(), origin: w.id.clone() }
-        let value: str = if v.value.sealed.is_empty() { (v.value.open ?? "").clone() } else { s.open(w.entry, w.field, v, s.field_key(keys, w.entry, w.field, v)?)? }
-        values.push(vault.Plain { name: w.field.clone(), value })
+        values.push(vault.Plain { name: w.field.clone(), value: r.new_text(s, keys, w)? })
     }
     Values { values }
 }

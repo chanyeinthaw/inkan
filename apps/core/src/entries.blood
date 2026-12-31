@@ -28,21 +28,40 @@ priv struct Entry {
     priv files: Vec<EntryFile>
     priv conflicts: Vec<str>
     priv versions: u64
+    /// Who added it, while no device that may approve has changed it. It may imitate another entry.
+    @std.Json(omit_empty) priv added_by: Option<str> = .None
 }
 
 @derive(std.Json)
 priv struct Entries { priv entries: Vec<Entry> }
 
-priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem } { Entries { entries: [entry_of(e) for e in vault.load()?.entries.values()] } }
+priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem } { 
+    let s = vault.load()?
+    Entries { entries: [entry_of(s, e) for e in s.entries.values()] }
+}
 
 priv fn lines_of(e: vault.Entry, field: str) -> Vec<str> { [l.clone() for l in e.open(field).lines() if !l.trim().is_empty()] }
 
-priv fn entry_of(e: vault.Entry) -> Entry {
+/// The device that added an entry which only devices that may not approve have written.
+priv fn added_by(s: vault.State, e: vault.Entry) -> Option<str> {
+    let by = ""
+    for name in e.fields.keys() {
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        for v in f.versions {
+            let .Some(d) = s.devices.get_view(v.by) else { continue }
+            if d.is_approver { return .None }
+            by = d.name.clone()
+        }
+    }
+    .Some(by)
+}
+
+priv fn entry_of(s: vault.State, e: vault.Entry) -> Entry {
     let agents = e.open("agents")
     let out = Entry {
         id: e.id.clone(), kind: e.open("kind"), title: e.open("title"), key: e.open("key"), username: e.open("username"), hint: e.open("hint"),
         urls: lines_of(e, "urls"), tags: lines_of(e, "tags"), agents: if agents.is_empty() { "ask" } else { agents },
-        is_trashed: e.is_trashed(), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0
+        is_trashed: e.is_trashed(), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0, added_by: added_by(s, e)
     }
     for name in e.fields.keys() {
         let .Some(f) = e.fields.get_view(name) else { continue }

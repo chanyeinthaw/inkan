@@ -32,6 +32,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.H
                     "sync" | "wait" => {
                         let done = call(name, input)?
                         send_files()?
+                        sweep(std.path.join(dir, "blobs"))?
                         done
                     },
                     "file.add" => encode(add_file(read(input)?)?),
@@ -49,6 +50,16 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.H
 priv fn send_files() needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
     sync.send_files(mut s, need_me()?)?
+}
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// Deletes files that no entry needs, once a day.
+priv fn sweep(folder: str) needs { vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let last = std.text.parse_i64(vault.Log.note("swept")? ?? "") ?? 0
+    if last + DAY_MS > vault.now() { return }
+    sync.sweep_files(vault.load()?, folder)?
+    vault.Log.set_note("swept", "${vault.now()}")?
 }
 
 @derive(std.Json)

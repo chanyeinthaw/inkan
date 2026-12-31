@@ -69,7 +69,7 @@ priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, 
 @derive(std.Json)
 priv struct PlaceDevice { priv id: str, priv url: str, priv keys: str }
 
-priv fn promote(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+priv fn promote(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
     sync.promote(mut s, me, keys_of(s, me, q.keys)?, q.id, sync.clean_url(q.url)?)?
