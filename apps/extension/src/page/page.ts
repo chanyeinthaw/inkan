@@ -2,8 +2,8 @@
  * Runs beside every page. It knows no login until someone clicks in a login field, then only those for this page, and
  * gets a password only to fill it. It has no Effect, because every page loads it.
  */
-import type { Filling, Match, Matches, PageAsk, PageOrder } from '../wire.ts'
-import { fillIn, isForNew, kindOf, together, typedIn, wantsOf } from './fields.ts'
+import type { Filling, Generated, Match, Matches, PageAsk, PageOrder } from '../wire.ts'
+import { fillIn, fillNew, isForNew, kindOf, together, typedIn, wantsOf } from './fields.ts'
 import { box, Floating } from './floating.ts'
 
 /** After an update of the extension this page has the old one until it is loaded again. */
@@ -77,8 +77,20 @@ function list(matches: ReadonlyArray<Match>) {
   )
 }
 
+/** Makes up a password for the form, which asks to save it when it is sent. */
+async function generate() {
+  const made = (await send<Generated>({ page: 'generate' }))?.password
+  if (made === undefined || field === undefined) return
+  fillNew(together(field), made)
+  show(box('row', box('tile', '✓'), line('Password filled', 'Saved when you send the form')))
+}
+
 async function open(isWanted: boolean) {
   const asked = field
+  if (asked !== undefined && isForNew(asked)) {
+    show(menu.button('row', () => void generate(), tile('+'), line('Generate password')))
+    return
+  }
   const found = (await send<Matches>({ page: 'matches' }))?.matches ?? []
   if (field !== asked || field === undefined) return
   if (found.length > 0) list(found)
@@ -150,7 +162,7 @@ document.addEventListener(
     if (!event.isTrusted || badge.owns(event) || menu.owns(event)) return
     const input = inputOf(event)
     if (input !== undefined && input === field) {
-      if (!isOpen && !isForNew(input)) void open(false)
+      if (!isOpen) void open(false)
     } else if (input === undefined || kindOf(input) === undefined) leave()
   },
   true,

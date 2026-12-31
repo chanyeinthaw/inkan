@@ -17,6 +17,8 @@ export const PageAsk = Schema.Union([
     is_approval: Schema.Boolean,
   }),
   Schema.Struct({ page: Schema.Literals(['cancel', 'open', 'save', 'dismiss']) }),
+  /** A new password for a form that asks for one. */
+  Schema.Struct({ page: Schema.Literal('generate') }),
   Schema.Struct({
     page: Schema.Literal('submitted'),
     username: Schema.String,
@@ -35,6 +37,8 @@ export interface Match {
 }
 
 export type Matches = Readonly<{ matches: ReadonlyArray<Match> }>
+
+export type Generated = Readonly<{ password: string }>
 
 /** What became of a wish to fill. The values themselves come as a `PageOrder`. */
 export type Filling =

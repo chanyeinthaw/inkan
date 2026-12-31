@@ -445,6 +445,8 @@ export const makeHub = Effect.gen(function* () {
         return yield* fill(sender, ask.id, ask.wants, ask.is_approval)
       case 'cancel':
         return yield* session.asking?.target?.document === sender.document ? cancel : Effect.void
+      case 'generate':
+        return yield* core.call('generate', { length: 20, has_numbers: true, has_symbols: true })
       case 'open':
         return yield* Effect.tryPromise(() => chrome.action.openPopup()).pipe(Effect.ignore)
       case 'submitted':
