@@ -65,6 +65,8 @@ final class Vault {
     func change(_ work: (Core) async throws -> Void) async throws {
         try await work(core)
         await refresh()
+        // Sends it now, because `wait` may only do so after 25 seconds. Offline, it does that later.
+        Task { [core] in try? await core.sync() }
         await refreshRequests()
     }
 
