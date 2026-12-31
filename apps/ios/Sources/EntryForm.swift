@@ -222,7 +222,7 @@ struct GeneratorCard<Other: View>: View {
                 .frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 16).padding(.vertical, 8)
             HStack(spacing: 14) {
                 Text("Length").accessibilityHidden(true)
-                Slider(value: $options.length, in: 8...64, step: 1) { Text("Length") }.tint(.primary)
+                Slider(value: .init { options.length } set: { options.length = $0.rounded() }, in: 8...64) { Text("Length") }.tint(.primary)
                 Text(options.length, format: .number).monospacedDigit().frame(width: 26, alignment: .trailing).accessibilityHidden(true)
             }
             .padding(.horizontal, 16).frame(minHeight: 50)

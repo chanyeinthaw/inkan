@@ -11,9 +11,14 @@ struct Icon: View {
     var body: some View { Image(decorative: "\(style.rawValue)-\(name)").resizable().scaledToFit().frame(width: side, height: side) }
 }
 
+/// The app's own mark, the same as its icon.
 struct Seal: View {
     let side: CGFloat
-    var body: some View { Icon(name: "seal", style: .color, side: side) }
+
+    var body: some View {
+        Image(decorative: "app-icon").resizable().scaledToFit().frame(width: side, height: side)
+            .clipShape(.rect(cornerRadius: side * 0.23)).overlay { RoundedRectangle(cornerRadius: side * 0.23).strokeBorder(Color.edge) }
+    }
 }
 
 /// The look of the app's pages: near white or near black, with outlined cards on them.

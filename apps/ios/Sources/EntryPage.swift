@@ -63,6 +63,7 @@ struct EntryPage: View {
                 }
             }
             Card {
+                if let device = entry.addedBy { Line("Added by", device) }
                 AgentsLine(entry: entry, action: action) { sheet = .devices }
                 link(entry, "History", entry.versions.formatted())
             }

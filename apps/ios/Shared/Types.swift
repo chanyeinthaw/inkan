@@ -43,6 +43,8 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     var files: [File]
     var conflicts: [String]
     var versions: Int
+    /// The device that added it, until one that may approve changes it.
+    var addedBy: String?
 
     func has(_ field: String) -> Bool { fields.contains { $0.name == field } }
     /// What a sealed field looks like, which agents may read.

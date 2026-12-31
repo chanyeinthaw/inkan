@@ -52,14 +52,14 @@ info() {
 # One 1024 pixel icon, from which the system makes the rest.
 assets=$work/Assets.xcassets
 mkdir -p "$assets/AppIcon.appiconset"
-cp apps/ios/icon.png "$assets/AppIcon.appiconset/icon.png"
+sips -s format png icons/app/icon.svg --out "$assets/AppIcon.appiconset/icon.png" >/dev/null
 echo '{"info":{"author":"xcode","version":1}}' >"$assets/Contents.json"
 echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' >"$assets/AppIcon.appiconset/Contents.json"
-# The shared icons and the app's own: `color-seal` as it is, and `line-vault` in the text's colour.
+# The shared icons and the app's own: `color-tasks` and `app-icon` as they are, and `line-vault` in the text's colour.
 for icon in icons/*/*.svg apps/ios/icons/*/*.svg; do
   set=$assets/$(basename "$(dirname "$icon")")-$(basename "$icon" .svg).imageset
   intent=template
-  case $icon in */color/*) intent=original ;; esac
+  case $icon in */color/* | icons/app/icon.svg) intent=original ;; esac
   mkdir -p "$set"
   cp "$icon" "$set/icon.svg"
   echo '{"images":[{"filename":"icon.svg","idiom":"universal"}],"info":{"author":"xcode","version":1},"properties":{"preserves-vector-representation":true,"template-rendering-intent":"'$intent'"}}' >"$set/Contents.json"
