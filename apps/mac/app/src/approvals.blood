@@ -1,0 +1,189 @@
+/// The Approvals page, and the popover under the menu bar's seal.
+namespace app
+
+/// How many requests wait.
+pub fn waiting(s: App) -> u64 {
+    let n: u64 = 0
+    for a in s.asks { if a.is_waiting(s.now) { n += 1 } }
+    n
+}
+
+/// The first request that waits, but not `but`.
+pub fn next_ask(s: App, but: str) -> str {
+    for a in s.asks { if a.is_waiting(s.now) && a.id() != but { return a.id() } }
+    ""
+}
+
+pub fn ask_now(s: App) -> Option<Ask> {
+    for a in s.asks { if a.id() == s.asking { return .Some(a.clone()) } }
+    .None
+}
+
+/// The requests as they are now. A new one that waits raises an alert, unless it shows already.
+pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    for i in 0..all.len() {
+        let a = all[i].clone()
+        let old: Option<Ask> = .None
+        for o in s.asks { if o.id() == a.id() { old = .Some(o.clone()) } }
+        // What was chosen for it stays.
+        if a.ticket.outcome == .Waiting && old is .Some(o) { all[i].hours = o.hours }
+        if old.is_none() && s.has_asks && a.is_waiting(s.now) && !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
+    }
+    s.has_asks = true
+    s.asks = all
+}
+
+/// The square of a device.
+pub fn device_face(kind: str) -> Face {
+    Face { icon: match kind { "mac" => I_LAPTOP, "iphone" => I_DEVICES, "extension" => I_GLOBE, _ => I_SERVER } }
+}
+
+priv fn link_field(s: App, mut v: ui.View<Msg>, h: f32) {
+    framed_field(s.look, mut v, "link", I_LINK, "Paste request link", s.link, h, |move t| .Link { text: t })
+    if !s.link_error.is_empty() { paragraph(mut v, "wrong", s.link_error, 12.0, SANS, s.look.seal) }
+}
+
+pub fn ask_list(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    link_field(s, mut v, 30.0)
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let n: u64 = 0
+        for part in 0..3u64 {
+            let is_first = true
+            for a in s.asks {
+                let of: u64 = if a.is_waiting(s.now) { 0 } else if a.ticket.is_cached(s.now) { 1 } else { 2 }
+                if of != part { continue }
+                if is_first { v.row_ix(1000 + part, ui.Box { w: .Fill, pad: pad(8.0, 6.0, 8.0, 4.0) }) { mut v => line(mut v, "t", match part { 0 => "Waiting", 1 => "Cached", _ => "Past" }, 12.0, MEDIUM, k.dim) } }
+                is_first = false
+                let when = if part == 1 { left(s, a.ticket.until()) } else { moment(s, a.ticket.at) }
+                list_row(k, mut v, n, device_face(a.kind), a.title, "${a.device} · $when", a.id() == s.asking, .ShowAsk { id: a.id() })
+                n += 1
+            }
+        }
+        if n == 0 { nothing(k, mut v, "Nothing asked yet") }
+    }
+}
+
+pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
+    let .Some(a) = ask_now(s) else { return }
+    page_body(mut v) { mut v => v.col("ask", ui.Box { w: .Fill, max_w: 420.0 }) { mut v => ask_draw(s, mut v, a, false) } }
+}
+
+/// A request with its answer, or what became of it. It is `ask_height` tall in the popover.
+priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
+    let k = s.look
+    v.row("head", ui.Box { w: .Fill, h: px(34.0), gap: 11.0, align: .Center }) { mut v =>
+        seal(k, mut v, "seal", 34.0)
+        line_fill(mut v, "t", a.title, 14.5, SEMIBOLD, k.ink)
+        if is_pop { icon_button(k, mut v, "x", I_X, 14.0, .ShowAsk { id: "" }) }
+    }
+    space(mut v, "s1", 1.0, 13.0)
+    card(k, mut v, "facts") { mut v =>
+        let r = a.ticket.request
+        let facts = facts_of(a)
+        for i in 0..facts.len() { fact(k, mut v, facts[i].0, i == 0, facts[i].0, facts[i].1, if facts[i].0 == "Command" { MONO } else { SANS }) }
+        if !r.writes.is_empty() {
+            let values = writes_now(s, a)
+            row(k, mut v, "changes", false) { mut v =>
+                line(mut v, "n", "Changes", 13.0, SANS, k.ink)
+                line_end(mut v, "v", changed_fields(r), 13.0, SANS, k.dim)
+                if a.is_waiting(s.now) { icon_button(k, mut v, "eye", I_EYE, 16.0, if values.is_empty() { .ShowWrites } else { .HideWrites }) }
+            }
+            for i in 0..values.len() { fact(k, mut v, "new$i", false, field_label(values[i].name), values[i].value, MONO) }
+        }
+        if !a.is_waiting(s.now) { fact(k, mut v, "Answer", false, "Answer", fate_text(s, a), SANS) }
+    }
+    space(mut v, "s2", 1.0, 14.0)
+    if a.is_waiting(s.now) {
+        let choices: [u64; 4] = [0, 1, 8, 24]
+        let at: u64 = 4
+        for i in 0..4u64 { if choices[i] == a.hours { at = i } }
+        if a.ticket.request.want == "read" {
+            segments(k, mut v, "hours", ["Once", "1 h", "8 h", "24 h"], at, |i| .Hours { hours: choices[i] })
+            space(mut v, "s3", 1.0, 12.0)
+        }
+        v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            button(k, mut v, "no", "Deny", 0, .No, px(100.0), !is_busy(s), .Answer { is_approved: false })
+            button(k, mut v, "yes", "Approve", I_FINGER, .Go, .Fill, !is_busy(s), .Answer { is_approved: true })
+        }
+    } else if a.ticket.is_cached(s.now) { button(k, mut v, "end", "Revoke", 0, .Danger, .Hug, !is_busy(s), .Revoke { id: a.id() }) }
+}
+
+/// What a request would write, while that is open.
+priv fn writes_now(s: App, a: Ask) -> Vec<Change> { match s.writes { .Some(w) => if w.entry == a.id() { w.values.clone() } else { [] }, .None => [] } }
+
+/// What a request says of itself.
+priv fn facts_of(a: Ask) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Device", a.device.clone())]
+    if !a.ticket.request.command.is_empty() { out.push(("Command", a.ticket.request.command.clone())) }
+    if !a.ticket.request.folder.is_empty() { out.push(("Folder", a.ticket.request.folder.clone())) }
+    if !a.ticket.request.site.is_empty() { out.push(("Site", a.ticket.request.site.clone())) }
+    out
+}
+
+priv fn fate_text(s: App, a: Ask) -> str {
+    match a.ticket.outcome {
+        .Waiting => "Not answered",
+        .Denied => "Denied · ${moment(s, a.ticket.answered_at)}",
+        .Revoked => "Revoked",
+        .Expired => "Expired",
+        .Approved => if a.ticket.is_cached(s.now) { "Approved · ${left(s, a.ticket.until())} left" } else { "Approved · ${moment(s, a.ticket.answered_at)}" },
+    }
+}
+
+// ---- The popover ----
+
+priv const POP_WIDTH: f32 = 300.0
+/// A row of a card with the line over it.
+priv const ROW: f32 = 39.0
+priv const HEADING: f32 = 28.0
+priv const MOST_ROWS: u64 = 8
+
+priv fn cached_of(s: App) -> Vec<Ask> { [a.clone() for a in s.asks if a.ticket.is_cached(s.now)] }
+
+priv fn waiting_of(s: App) -> Vec<Ask> { [a.clone() for a in s.asks if a.is_waiting(s.now)] }
+
+priv fn rows_height(n: u64) -> f32 { if n == 0 { 0.0 } else { HEADING + std.num.min(n, MOST_ROWS).to_f64().to_f32() * ROW + 1.0 } }
+
+/// How large the popover is for what it shows. The window has to know before it draws.
+pub fn pop_size(s: App) -> ui.Size {
+    let inside = if ask_now(s) is .Some(a) {
+        let writes = if a.ticket.request.writes.is_empty() { 0u64 } else { 1 + writes_now(s, a).len() }
+        let facts = facts_of(a).len() + writes + (if a.is_waiting(s.now) { 0u64 } else { 1u64 })
+        let foot = if !a.is_waiting(s.now) { if a.ticket.is_cached(s.now) { 47.0 } else { 14.0 } } else if a.ticket.request.want == "read" { 89.0 } else { 47.0 }
+        47.0 + facts.to_f64().to_f32() * ROW + 1.0 + foot
+    } else {
+        34.0 + rows_height(waiting_of(s).len()) + rows_height(cached_of(s).len()) + (if s.link_error.is_empty() { 0.0 } else { 38.0 })
+    }
+    ui.Size { w: POP_WIDTH, h: inside + 28.0 + (if s.notice.is_empty() { 0.0 } else { 26.0 }) }
+}
+
+pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let st = v.style(ui.Style { radius: 15.0, border: .Some(k.edge), border_w: 1.0 })
+    v.col("pop", ui.Box { style: st, w: .Fill, h: .Fill, pad: pad_xy(14.0, 14.0) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .ClosePop)
+        if ask_now(s) is .Some(a) { ask_draw(s, mut v, a, true) } else {
+            v.col("link-at", ui.Box { w: .Fill, h: px(if s.link_error.is_empty() { 34.0 } else { 72.0 }), gap: 4.0 }) { mut v => link_field(s, mut v, 34.0) }
+            ask_rows(s, mut v, "Waiting", waiting_of(s), false)
+            ask_rows(s, mut v, "Cached", cached_of(s), true)
+        }
+        if !s.notice.is_empty() { v.row("notice", ui.Box { w: .Fill, h: px(26.0), align: .End }) { mut v => line_fill(mut v, "t", s.notice, 12.0, SANS, k.seal) } }
+    }
+}
+
+priv fn ask_rows(s: App, mut v: ui.View<Msg>, title: str, asks: Vec<Ask>, is_cached: bool) {
+    if asks.is_empty() { return }
+    let k = s.look
+    heading(k, mut v, title, title)
+    card(k, mut v, "$title-card") { mut v =>
+        for i in 0..std.num.min(asks.len(), MOST_ROWS) {
+            let a = asks[i]
+            row_button(k, mut v, a.id(), i == 0, .ShowAsk { id: a.id() }) { mut v =>
+                line_fill(mut v, "t", a.title, 13.0, SANS, k.ink)
+                line(mut v, "d", if is_cached { "${a.device} · ${left(s, a.ticket.until())}" } else { a.device }, 13.0, SANS, k.dim)
+                if is_cached { icon_button(k, mut v, "x", I_X, 14.0, .Revoke { id: a.id() }) } else { icon(mut v, "i", I_CHEVRON, 14.0, k.dim) }
+            }
+        }
+    }
+}

@@ -1,0 +1,369 @@
+/// The setup: where the vault lives, its address, the phrase and Touch ID; or joining a vault, or its phrase alone.
+namespace app
+
+@derive(Copy, Eq)
+pub enum SetupStep {
+    Where
+    /// The address of the server on this Mac.
+    Reach
+    /// The computer that shows a setup code.
+    Other
+    Phrase
+    Touch
+    /// The address of a vault to join, then its answer.
+    Join
+    Waiting
+    Recover
+}
+
+pub struct Setup {
+    pub step: SetupStep = .Where
+    pub is_here: bool = true
+    pub is_tunnel: bool = true
+    pub token: str = ""
+    pub url: str = ""
+    /// What the token can give.
+    pub addresses: Vec<str> = []
+    pub code: str = ""
+    pub link: str = ""
+    /// That link as a picture, once the window has it.
+    pub qr: ui.ImageId = ui.ImageId.none()
+    pub error: str = ""
+}
+
+/// The width of the setup's window.
+pub const SETUP_WIDTH: f32 = 420.0
+
+pub enum SetupMsg {
+    Here { on: bool }
+    Tunnel { on: bool }
+    Token { text: str }
+    Addresses
+    Url { text: str }
+    Code { text: str }
+    Step { to: SetupStep }
+    Next
+    /// Do not wait for the other device anymore.
+    Leave
+}
+
+/// A phrase that is made or typed, for the setup and for a change.
+pub struct Phrase {
+    pub words: Vec<str> = []
+    pub is_own: bool = false
+    pub typed: str = ""
+    /// Which three words are asked for, once it was written down, and what was typed for them.
+    pub asked: Vec<u64> = []
+    pub answers: Vec<str> = []
+    pub is_changing: bool = false
+    pub error: str = ""
+}
+
+pub enum PhraseMsg { Own, Type { text: str }, Answer { at: u64, text: str }, Next, Back }
+
+/// The phrase that counts, with single spaces.
+pub fn phrase_text(p: Phrase) -> str {
+    if !p.is_own { return std.text.join(p.words, " ") }
+    std.text.join([w.clone() for w in std.text.ascii_lower_str(p.typed).replace("\n", " ").split(" ") if !w.is_empty()], " ")
+}
+
+priv fn is_right(p: Phrase) -> bool {
+    for i in 0..p.asked.len() { if std.text.ascii_lower_str(p.answers[i].trim()) != p.words[p.asked[i]] { return false } }
+    !p.asked.is_empty()
+}
+
+/// A phrase as long as the format allows: 12, 15, 18, 21 or 24 words.
+priv fn is_whole(p: Phrase) -> bool {
+    let n = phrase_text(p).split(" ").len()
+    n >= 12 && n <= 24 && n % 3 == 0
+}
+
+pub fn phrase_update(mut s: App, m: PhraseMsg) needs { std.sys.Random } {
+    s.phrase.error = ""
+    match m {
+        .Own => s.phrase.is_own = true,
+        .Type { text } => s.phrase.typed = text.clone(),
+        .Answer { at, text } => s.phrase.answers[at] = text.clone(),
+        .Back => if s.phrase.is_own { s.phrase.is_own = false } else if !s.phrase.asked.is_empty() { s.phrase.asked = [] } else if s.phrase.is_changing { s.phrase = Phrase {} } else { s.setup.step = if s.setup.is_here { .Reach } else { .Other } },
+        .Next => {
+            // One's own was typed from where it is written down.
+            if s.phrase.is_own { if is_whole(s.phrase) && !is_busy(s) { ask_for(mut s, .CheckPhrase { phrase: phrase_text(s.phrase) }) } } else if s.phrase.asked.is_empty() {
+                s.phrase.asked = three_of(s.phrase.words.len())
+                s.phrase.answers = ["", "", ""]
+            } else if is_right(s.phrase) { phrase_fits(mut s) } else { s.phrase.error = "These words do not match" }
+        },
+    }
+}
+
+/// Three places of `n`, in order.
+priv fn three_of(n: u64) -> Vec<u64> needs { std.sys.Random } {
+    let out: Vec<u64> = []
+    let bytes: Vec<u8> = std.sys.Random.bytes(64) catch { std.os.Errno { .. } => [1, 5, 9] }
+    for b in bytes {
+        let at = b.to_u64() % n
+        if out.len() < 3 && !out.contains(at) { out.push(at) }
+    }
+    out.sort()
+    out
+}
+
+/// The phrase is written down and right.
+pub fn phrase_fits(mut s: App) {
+    if s.phrase.is_changing { ask_for(mut s, .ChangePhrase { phrase: phrase_text(s.phrase) }) } else { s.setup.step = .Touch }
+}
+
+pub fn setup_update(mut s: App, m: SetupMsg) {
+    s.setup.error = ""
+    match m {
+        .Here { on } => s.setup.is_here = on,
+        .Tunnel { on } => {
+            s.setup.is_tunnel = on
+            s.setup.url = ""
+        },
+        .Token { text } => {
+            s.setup.token = text.trim().clone()
+            s.setup.addresses = []
+        },
+        .Addresses => if s.setup.addresses.is_empty() { if !is_busy(s) { ask_for(mut s, .Addresses { token: s.setup.token.clone() }) } } else { s.menu = "addresses" },
+        .Url { text } => {
+            s.setup.url = text.trim().clone()
+            s.menu = ""
+        },
+        .Code { text } => s.setup.code = text.trim().clone(),
+        .Step { to } => {
+            s.setup.step = to
+            s.setup.url = ""
+            if to == .Recover { s.phrase = Phrase { is_own: true } }
+        },
+        .Next => setup_next(mut s),
+        .Leave => {
+            s.setup = Setup { step: .Join }
+            ask_for(mut s, .Forget)
+        },
+    }
+}
+
+priv fn setup_next(mut s: App) {
+    if !can_go(s) { return }
+    let url = s.setup.url.clone()
+    match s.setup.step {
+        .Where => s.setup.step = if s.setup.is_here { .Reach } else { .Other },
+        .Reach | .Other => {
+            s.setup.step = .Phrase
+            if s.phrase.words.is_empty() { ask_for(mut s, .NewPhrase) }
+        },
+        .Phrase => {},
+        .Touch => {
+            let phrase = phrase_text(s.phrase)
+            if s.setup.is_here { ask_for(mut s, .CreateHere { reach: Reach { address: url, token: if s.setup.is_tunnel { s.setup.token.clone() } else { "" } }, phrase, name: s.name.clone() }) } else { ask_for(mut s, .Create { url, code: s.setup.code.clone(), phrase, name: s.name.clone() }) }
+        },
+        .Join => ask_for(mut s, .Join { url, name: s.name.clone() }),
+        .Waiting => {},
+        .Recover => ask_for(mut s, .Recover { url, phrase: phrase_text(s.phrase), name: s.name.clone() }),
+    }
+}
+
+/// Whether the screen's button goes on.
+priv fn can_go(s: App) -> bool {
+    let u = s.setup
+    let has_url = !u.url.is_empty()
+    !is_busy(s) && (match u.step {
+        .Reach => has_url && (!u.is_tunnel || !u.token.is_empty()),
+        .Other => has_url && !u.code.is_empty(),
+        .Join => has_url,
+        .Recover => has_url && is_whole(s.phrase),
+        _ => true,
+    })
+}
+
+pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    v.col("setup", ui.Box { w: .Fill, h: .Fill, pad: pad(24.0, 44.0, 24.0, 20.0) }) { mut v =>
+        if s.standing == .Opening { return }
+        if s.standing == .Removed { return removed_draw(s, mut v) }
+        let title = match s.setup.step {
+            .Where => "Where should your vault live?",
+            .Reach => "Public address",
+            .Other => "Connect to your server",
+            .Phrase => if s.phrase.is_own { "Your phrase" } else if s.phrase.asked.is_empty() { "Recovery phrase" } else { "Check your phrase" },
+            .Touch => "Unlock with Touch ID",
+            .Join => "Join your vault",
+            .Waiting => "Scan with your iPhone",
+            .Recover => "Recover your vault",
+        }
+        v.row("title", ui.Box { w: .Fill, h: px(48.0), justify: .Center }) { mut v => line(mut v, "t", title, 19.0, SEMIBOLD, k.ink) }
+        v.col("step", ui.Box { w: .Fill, h: .Fill, gap: 9.0 }) { mut v =>
+            match s.setup.step {
+                .Where => {
+                    option(s, mut v, "here", .Picture { id: s.laptop }, "This Mac", s.setup.is_here, .Setup { m: .Here { on: true } })
+                    option(s, mut v, "there", .Picture { id: s.server }, "Another computer", !s.setup.is_here, .Setup { m: .Here { on: false } })
+                },
+                .Reach => reach_draw(s, mut v),
+                .Other => card(k, mut v, "fields") { mut v =>
+                    setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, false, |move t| .Setup { m: .Url { text: t } })
+                    setup_field(s, mut v, "code", false, "Setup code", "XXXX-XXXX", s.setup.code, false, |move t| .Setup { m: .Code { text: t } })
+                },
+                .Phrase => phrase_draw(s, mut v),
+                .Touch => v.col("finger", ui.Box { w: .Fill, align: .Center, pad: pad(0.0, 34.0, 0.0, 0.0) }) { mut v => icon(mut v, "i", I_FINGER, 84.0, k.seal) },
+                .Join => card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, false, |move t| .Setup { m: .Url { text: t } }) },
+                .Waiting => qr_draw(s, mut v),
+                .Recover => {
+                    card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, false, |move t| .Setup { m: .Url { text: t } }) }
+                    words_field(s, mut v)
+                },
+            }
+            let error = if s.setup.error.is_empty() { s.phrase.error } else { s.setup.error }
+            if !error.is_empty() { paragraph(mut v, "error", error, 13.0, SANS, k.seal) }
+        }
+        setup_foot(s, mut v)
+    }
+}
+
+/// The way back or aside at the left, and on at the right.
+priv fn setup_foot(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let step = s.setup.step
+    v.row("foot", ui.Box { w: .Fill, h: px(33.0), gap: 14.0, align: .Center }) { mut v =>
+        if step == .Phrase {
+            v.key(.Enter, ui.Mods {}, .Phrase { m: .Next })
+            return phrase_foot(s, mut v)
+        }
+        v.key(.Enter, ui.Mods {}, .Setup { m: .Next })
+        match step {
+            .Where => button(k, mut v, "aside", "I Have a Vault", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Join } }),
+            .Waiting => button(k, mut v, "back", "Cancel", 0, .Bare, .Hug, true, .Setup { m: .Leave }),
+            .Touch => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: .Where } }),
+            _ => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: if step == .Recover { .Join } else { .Where } } }),
+        }
+        if step == .Join { button(k, mut v, "phrase", "Use Phrase", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Recover } }) }
+        grow(mut v, "grow")
+        if step == .Waiting { return button(k, mut v, "copy", "Copy Link", 0, .Go, .Hug, true, .Copy { text: s.setup.link.clone() }) }
+        button(k, mut v, "next", if step == .Touch { "Turn On" } else if step == .Recover { "Recover" } else { "Continue" }, 0, .Go, .Hug, can_go(s), .Setup { m: .Next })
+    }
+}
+
+priv fn phrase_foot(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let p = s.phrase
+    button(k, mut v, "back", "Back", 0, .Bare, .Hug, true, .Phrase { m: .Back })
+    if !p.is_own && p.asked.is_empty() { button(k, mut v, "own", "Use My Own", 0, .Bare, .Hug, true, .Phrase { m: .Own }) }
+    grow(mut v, "grow")
+    let is_ready = !is_busy(s) && (if p.is_own { is_whole(p) } else { !p.words.is_empty() })
+    button(k, mut v, "next", if p.is_own || !p.asked.is_empty() { "Continue" } else { "I Wrote It Down" }, 0, .Go, .Hug, is_ready, .Phrase { m: .Next })
+}
+
+/// Changing the phrase, in the settings.
+pub fn phrase_page(s: App, mut v: ui.View<Msg>) {
+    phrase_draw(s, mut v)
+    if !s.phrase.error.is_empty() { paragraph(mut v, "error", s.phrase.error, 13.0, SANS, s.look.seal) }
+    v.row("foot", ui.Box { w: .Fill, h: px(33.0), gap: 14.0, align: .Center }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Phrase { m: .Next })
+        phrase_foot(s, mut v)
+    }
+}
+
+priv fn removed_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    v.col("removed", ui.Box { w: .Fill, h: .Fill, gap: 18.0, align: .Center, justify: .Center }) { mut v =>
+        seal(k, mut v, "seal", 62.0)
+        line(mut v, "t", "This Mac was removed", 19.0, SEMIBOLD, k.ink)
+        button(k, mut v, "again", "Set Up Again", 0, .Go, .Hug, !is_busy(s), .Setup { m: .Leave })
+    }
+}
+
+/// What stands in front of a choice.
+priv enum Sign { Picture { id: ui.ImageId }, Icon { code: u32 } }
+
+priv fn option(s: App, mut v: ui.View<Msg>, key: str, sign: Sign, label: str, on: bool, move msg: Msg) {
+    let k = s.look
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(k.raise), border: .Some(if on { k.ink } else { k.edge }), border_w: if on { 2.0 } else { 1.0 } })
+    v.row(key, ui.Box { style: st, w: .Fill, h: px(56.0), gap: 13.0, align: .Center, pad: pad_xy(16.0, 0.0) }) { mut v =>
+        v.on_click(msg.clone())
+        match sign {
+            .Picture { id } => v.image("i", ui.Size { w: 26.0, h: 26.0 }, id),
+            .Icon { code } => icon(mut v, "i", code, 21.0, k.ink),
+        }
+        line(mut v, "l", label, 14.0, MEDIUM, k.ink)
+    }
+}
+
+priv fn setup_field(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, hint: str, value: str, is_secret: bool, change: |move str| -> Msg) {
+    let k = s.look
+    row(k, mut v, key, is_first) { mut v =>
+        v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", name, 13.0, SANS, k.ink) }
+        field(k, mut v, "in", hint, value, SANS, is_secret, change)
+    }
+}
+
+priv fn reach_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let u = s.setup
+    option(s, mut v, "own", .Icon { code: I_GLOBE }, "My own address", !u.is_tunnel, .Setup { m: .Tunnel { on: false } })
+    option(s, mut v, "tunnel", .Icon { code: I_LINK }, "Cloudflare Tunnel", u.is_tunnel, .Setup { m: .Tunnel { on: true } })
+    space(mut v, "s", 1.0, 0.0)
+    card(k, mut v, "fields") { mut v =>
+        if u.is_tunnel { setup_field(s, mut v, "token", true, "API token", "", u.token, true, |move t| .Setup { m: .Token { text: t } }) }
+        row(k, mut v, "address", !u.is_tunnel) { mut v =>
+            v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Address", 13.0, SANS, k.ink) }
+            field(k, mut v, "in", "vault.example.com", u.url, SANS, false, |move t| .Setup { m: .Url { text: t } })
+            if u.is_tunnel && !u.token.is_empty() { icon_button(k, mut v, "pick", I_SORT, 14.0, .Setup { m: .Addresses }) }
+        }
+        // Where a proxy of one's own has to send the address.
+        if !u.is_tunnel {
+            row(k, mut v, "here", false) { mut v =>
+                line(mut v, "n", "Sends to", 13.0, SANS, k.ink)
+                line_end(mut v, "v", HERE, 12.0, MONO, k.dim)
+                icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: "http://$HERE" })
+            }
+        }
+    }
+    if s.menu == "addresses" { menu(k, mut v, 240.0, [(a.clone(), a == u.url, .Setup { m: .Url { text: a.clone() } }) for a in u.addresses]) }
+}
+
+/// The words, or three empty places among them, or a box for one's own.
+priv fn phrase_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let p = s.phrase
+    if p.is_own { return words_field(s, mut v) }
+    if !p.asked.is_empty() {
+        card(k, mut v, "check") { mut v =>
+            for i in 0..p.asked.len() {
+                row(k, mut v, "w$i", i == 0) { mut v =>
+                    v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Word ${p.asked[i] + 1}", 13.0, SANS, k.ink) }
+                    field(k, mut v, "in", "", p.answers[i], SANS, false, |move t| .Phrase { m: .Answer { at: i, text: t } })
+                }
+            }
+        }
+        return
+    }
+    v.col("words", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        for y in 0..(p.words.len() + 2) / 3 {
+            v.row_ix(y, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                for i in y * 3..std.num.min(y * 3 + 3, p.words.len()) {
+                    let st = v.style(ui.Style { radius: 9.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0 })
+                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(38.0), gap: 7.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+                        v.row("n", ui.Box { w: px(14.0), justify: .End }) { mut v => line(mut v, "t", "${i + 1}", 11.0, SANS, k.dim) }
+                        line_fill(mut v, "w", p.words[i], 13.0, MEDIUM, k.ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn words_field(s: App, mut v: ui.View<Msg>) {
+    card(s.look, mut v, "typed") { mut v =>
+        v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>
+            area(s, mut v, Area { key: "phrase", hint: "12 to 24 words", value: s.phrase.typed.clone(), min_lines: 5 }, (if s.standing == .Ready { 460.0 } else { SETUP_WIDTH - 48.0 }) - 28.0, |move t| .Phrase { m: .Type { text: t } })
+        }
+    }
+}
+
+/// The link as a QR code, always dark on white, or scanners miss it.
+priv fn qr_draw(s: App, mut v: ui.View<Msg>) {
+    let q = s.setup.qr
+    v.col("qr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(0xffffff)), border: .Some(s.look.edge), border_w: 1.0 })
+        v.col("paper", ui.Box { style: st, w: px(236.0), h: px(236.0), pad: pad_xy(14.0, 14.0) }) { mut v => if !q.is_none() { v.image("code", ui.Size { w: 208.0, h: 208.0 }, q) } }
+    }
+}

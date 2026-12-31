@@ -1,0 +1,30 @@
+/// The server that this Mac runs itself. It is this same program, started by launchd.
+namespace app
+
+/// How the server is reached from outside: by an address that its owner sends to `HERE`, or through a Cloudflare
+/// Tunnel, which `token` sets up.
+@derive(std.Json)
+pub struct Reach { pub address: str, pub token: str = "" }
+
+/// Where the server listens on this Mac.
+pub const HERE: str = "127.0.0.1:7900"
+
+/// A server that waits for its vault.
+@derive(std.Json)
+pub struct Started { pub url: str, pub code: str }
+
+pub shareable service Station {
+    /// The addresses that a Cloudflare API token can give a tunnel, such as `vault.example.com`.
+    fn addresses(token: str) -> Vec<str> fails { vault.Problem }
+    /// Has launchd run the server, and returns once `reach` leads to it.
+    fn start(reach: Reach) -> Started fails { vault.Problem }
+    /// Ends the server and what `start` set up, when the vault could not be made.
+    fn stop() fails { vault.Problem }
+}
+
+/// Until `packages/service` and Cloudflare Tunnel support are here.
+pub layer Station.None: Station {
+    fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { fail vault.problem("This build has no server in it") }
+    fn start(_reach: Reach) -> Started fails { vault.Problem } { fail vault.problem("This build has no server in it") }
+    fn stop() fails { vault.Problem } { fail vault.problem("This build has no server in it") }
+}

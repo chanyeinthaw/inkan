@@ -1,0 +1,132 @@
+/// The app with a vault, a primary and an enclave that are not real.
+///
+/// `INKAN_STAGE` is `new` for a Mac without a vault, and else there are entries and requests. `INKAN_SCRIPT` and
+/// `INKAN_SHOT` drive it: see `drive.blood` of the app.
+namespace stage
+
+priv const URL: str = "https://vault.example.com"
+priv const CODE: str = "K7QX-M2PD"
+priv const PHRASE: str = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+
+priv fn host_file(home: str) -> str { "$home/primary.db" }
+
+/// The primary, which is `sync.Host` over a database of its own.
+layer Primary(home: str, me: vault.Introduction): sync.Wire needs { crypto.Crypto, host.Ffi, std.sys.Clock, std.tasks.Tasks } {
+    let desk: std.sync.Mutex<Option<sync.Host>> = std.sync.Mutex.new(.None)
+
+    fn post(_url: str, path: str, token: str, body: str) -> sync.Answer fails { sync.Offline } {
+        let call = path["/api/".len()..].clone()
+        // A primary holds this back until there is news.
+        for _ in 0..50u64 {
+            let a = answer(desk, home, me, call, token, body) catch { _ => fail sync.Offline { message: "The stage broke" } }
+            if call != "wait" || a.status != 200 { return a }
+            let asked = std.json.decode<sync.Wait>(body) catch { std.json.Bad { .. } => return a }
+            let news = std.json.decode<sync.News>(a.body) catch { std.json.Bad { .. } => return a }
+            if news.has_items || news.news != asked.news { return a }
+            std.tasks.sleep(std.time.millis(100)) ?? ()
+        }
+        answer(desk, home, me, call, token, body) catch { _ => fail sync.Offline { message: "The stage broke" } }
+    }
+}
+
+priv fn answer(desk: std.sync.Mutex<Option<sync.Host>>, home: str, me: vault.Introduction, call: str, token: str, body: str) -> sync.Answer needs { crypto.Crypto, host.Ffi, std.sys.Clock } fails { sql.Error, vault.Problem } {
+    desk.with { mut held =>
+        provide { host.Sqlite(host_file(home), false), db.Log, db.Desk } {
+            let h = match std.mem.replace<Option<sync.Host>>(mut held, .None) { .Some(h) => h, .None => sync.Host.open(me, "0.0.0", CODE)? }
+            let a = h.handle(call, token, body)
+            held = .Some(h)
+            a
+        }
+    }
+}
+
+/// Keeps the keys in a plain file and never asks.
+layer Drawer(home: str): app.Enclave needs { std.sys.Fs } {
+    fn keep(keys: vault.Keys) fails { vault.Problem } { std.sys.write_text("$home/keys", keys.to_text()) catch { _ => fail vault.problem("The stage broke") } }
+    fn open(_reason: str) -> vault.Keys fails { vault.Problem } { vault.Keys.from_text(std.sys.Fs.read_text("$home/keys") catch { _ => fail vault.problem("") })? }
+    fn forget() fails { vault.Problem } { std.sys.Fs.remove("$home/keys") ?? () }
+}
+
+layer Station: app.Station {
+    fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { ["vault.example.com", "vault.example.org"] }
+    fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
+    fn stop() fails { vault.Problem } {}
+}
+
+layer Shelf(home: str): app.Files needs { std.sys.Fs } {
+    fn put(_url: str, _token: str, blob: str, content: [u8]) fails { sync.Trouble } { std.sys.Fs.write("$home/$blob", content.to_vec()) catch { _ => fail sync.Trouble { message: "The stage broke" } } }
+    fn get(_url: str, _token: str, blob: str) -> Vec<u8> fails { sync.Trouble } { std.sys.Fs.read("$home/$blob") catch { _ => fail sync.Trouble { message: "The stage broke" } } }
+}
+
+priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let texts: Vec<vault.Text> = [vault.Text { field: "kind", text: kind.clone() }, vault.Text { field: "title", text: title.clone() }]
+    for f in fields { texts.push(vault.Text { field: f.0.clone(), text: f.1.clone(), open: if f.0 == "number" { .Some("•••• 4242") } else { .None } }) }
+    s.add(me, texts)?
+}
+
+/// Has the machine `it` ask for something, and answers the request. `hours` approves it.
+priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let p = approval.ask(s, it, reads, writes, command, "~/Projects/atlas", "")?
+    let token = sync.sign_in(URL, it.device, vault.unbase64(it.sign)?)?
+    let _ = sync.call_at<sync.Carried, sync.Empty>(URL, "ask", token, sync.Carried { signed: p.signed })?
+    if hours is .Some(n) { sync.approve_request(mut s, me, keys, p.request, n)? }
+}
+
+/// Fills the vault with what the mockups show.
+priv fn fill(it: vault.Me) needs { app.Enclave, app.Files, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.sys.Env } fails { crypto.Failure, sync.Trouble, vault.Problem } {
+    let keys = vault.phrase_keys(PHRASE)?
+    let s = sync.create(URL, CODE, keys, "oxygen", "mac")?
+    app.Enclave.keep(keys)?
+    vault.Log.set_note("keys", "0")?
+    let .Some(me) = sync.me()? else { return }
+    let github = entry(mut s, me, "login", "GitHub", [("urls", "github.com"), ("username", "mika@example.com"), ("password", "first"), ("otp", "otpauth://totp/GitHub:mika?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")])?
+    s.set(me, github, vault.Text { field: "password", text: "hV7!qRt2mZ-xKw94bE@u" })?
+    s.set_agents(me, keys, github, "cache:8")?
+    let _ = entry(mut s, me, "login", "Cloudflare", [("urls", "cloudflare.com"), ("username", "mika@example.com"), ("password", "x")])?
+    let token = entry(mut s, me, "secret", "Cloudflare API token", [("key", "cloudflare/api-token"), ("value", "token")])?
+    let _ = entry(mut s, me, "card", "Visa", [("number", "4242 4242 4242 4242"), ("expiry", "08/29"), ("cvv", "123"), ("holder", "Mika Example")])?
+    let _ = entry(mut s, me, "login", "Figma", [("urls", "figma.com"), ("username", "mika"), ("password", "x")])?
+    let _ = entry(mut s, me, "note", "Router", [("note", "Admin page: 192.168.1.1\nThe password is under the box.")])?
+    let postgres = entry(mut s, me, "secret", "Postgres", [("key", "services/postgres"), ("value", "x")])?
+    let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?
+    s.set_trashed(me, old, true)?
+    let text = std.bytes.of_str("1234-5678\n")
+    let key = crypto.Crypto.random(32)?
+    let sealed = crypto.Crypto.seal(key, text, std.bytes.of_str("blob"))?
+    let blob = std.enc.hex_str(crypto.Crypto.sha256(sealed)?)
+    app.Files.put(URL, "", blob, sealed)?
+    s.set(me, github, vault.Text { field: "file:${vault.new_id()?}", text: vault.base64(key), open: .Some(std.json.encode(app.FileNote { name: "recovery-codes.txt", size: 1024, blob })) })?
+    let _ = sync.run(mut s, me)?
+    ask(mut s, me, keys, it, approval.reads_of(s, github, ["password"])?, [], "gh auth login", .Some(1))?
+    ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .Some(5))?
+    if (std.sys.Env.var("INKAN_STAGE") ?? "") == "write" {
+        ask(mut s, me, keys, it, [], approval.writes_of(s, github, [vault.Text { field: "password", text: "newer-password" }, vault.Text { field: "urls", text: "github.example" }])?, "inkan set github", .None)?
+    } else { ask(mut s, me, keys, it, approval.reads_of(s, token, [])?, [], "wrangler deploy", .None)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
+        let stage = std.sys.Env.var("INKAN_STAGE") ?? ""
+        let home = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/inkan-stage-${std.sys.Clock.wall().ns}"
+        std.sys.Fs.create_dir_mode(home, 0o700) catch { std.sys.IoError { .. } => return 1 }
+        try {
+            let it = vault.new_me()?
+            let machine = vault.introduce(it, "silicon", "cli")?
+            provide { host.Sqlite(host_file(home), false) } { db.prepare()? }
+            provide { host.Sqlite(app.database(home), false) } { db.prepare()? }
+            provide { Primary(home, machine), Drawer(home), Station, Shelf(home) } {
+                if stage != "new" { provide { host.Sqlite(app.database(home), false), db.Log } { fill(it)? } }
+                app.run(home, "apps/mac/bin/assets", app.Driver.of(std.sys.Env.var("INKAN_SCRIPT") ?? "", std.sys.Env.var("INKAN_SHOT") ?? ""))
+            }
+        } catch {
+            vault.Problem { message } | sync.Trouble { message, .. } | crypto.Failure { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            },
+            e => {
+                std.sys.Stdio.eprintln("The database does not work: $e")
+                1
+            },
+        }
+    }
+}

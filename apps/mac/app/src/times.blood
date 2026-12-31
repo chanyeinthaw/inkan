@@ -1,0 +1,36 @@
+/// Moments, as the app writes them.
+namespace app
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// The local time today, else the date, and with its year when that is another. `at` is in milliseconds.
+pub fn moment(s: App, at: i64) -> str {
+    let local = at / 1000 + s.zone
+    let today = s.now / 1000 + s.zone
+    if local / 86400 == today / 86400 {
+        let minute = local % 86400 / 60
+        return "${minute / 60}:${if minute % 60 < 10 { "0" } else { "" }}${minute % 60}"
+    }
+    let (year, month, day) = date(local / 86400)
+    let (this_year, _, _) = date(today / 86400)
+    let short = "${MONTHS[month - 1]} $day"
+    if year == this_year { short } else { "$short, $year" }
+}
+
+/// Year, month and day of a day since 1970, by Howard Hinnant's civil-from-days.
+priv fn date(days: i64) -> (i64, u64, i64) {
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month.to_u64(), doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// How much is left of a time to come: `5 h` or `40 min`.
+pub fn left(s: App, until: i64) -> str {
+    let minutes = std.num.max((until - s.now + 59_999) / 60_000, 1)
+    if minutes < 60 { "$minutes min" } else { "${(minutes + 30) / 60} h" }
+}

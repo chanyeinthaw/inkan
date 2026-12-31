@@ -1,0 +1,215 @@
+/// The window's loop, and the tasks beside it.
+namespace app
+
+priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, assets: str) needs { ui.WindowHost } {
+    r.font(SANS, "$assets/Inter-Regular.ttf")
+    r.font(MEDIUM, "$assets/Inter-Medium.ttf")
+    r.font(SEMIBOLD, "$assets/Inter-SemiBold.ttf")
+    r.font(MONO, "$assets/JetBrainsMono-Regular.ttf")
+    r.font(ICONS, "$assets/icons.ttf")
+}
+
+/// What this Mac is called: its name on the network without the domain.
+priv fn computer_name() -> str needs { std.sys.Process } {
+    let out = std.sys.Process.run(std.sys.command("hostname")) catch { _ => return "Mac" }
+    out.stdout.trim().split(".")[0].clone()
+}
+
+priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let data = std.sys.Fs.read(path) ?? []
+    let p = image.decode(data, image.Caps { max_pixels: 1048576, max_chunks: 4096 }) catch { _ => return ui.ImageId.none() }
+    sh.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+}
+
+/// A QR code as pixels, eight to a module, so that it stays sharp.
+priv fn qr_pixels(q: Qr) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(q.side * q.side * 256)
+    for y in 0..q.side * 8 {
+        for x in 0..q.side * 8 {
+            let ink: u8 = if q.dark[y / 8 * q.side + x / 8] { 0 } else { 255 }
+            for _ in 0..3u64 { out.push(ink) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// Runs the app until it is quit. `home` is its folder.
+pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, Files, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+    let path = database(home)
+    try {
+        if !std.sys.Fs.exists(home)? {
+            std.sys.Fs.make_dir_all(std.path.parent(home) ?? "/")?
+            std.sys.Fs.create_dir_mode(home, 0o700)?
+        }
+        provide { host.Sqlite(path, false) } { db.prepare()? }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Cannot use $home: $kind"); return 1 },
+        vault.Problem { message } => { std.sys.Stdio.eprintln(message); return 1 },
+        e => { std.sys.Stdio.eprintln("Cannot open the vault"); return 1 },
+    }
+    let opened = opened_files()
+    clear(opened)
+    let bell = bell()
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    let news = std.sync.Channel.unbounded<News>()
+    defer std.sync.Channel.release(move news)
+    scope {
+        // Several, so that one that waits for Touch ID or the network holds up none of the others.
+        let a: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
+        let b: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
+        let c: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
+        let d: std.tasks.Task<(), std.tasks.NoError> = fork { follow_task(path, news) }
+        show(home, assets, bell, jobs, news, move driver)
+        clear(opened)
+        // The tasks may wait for the network or for Touch ID, and none of them has to end well.
+        std.os.exit(0)
+        std.tasks.Task.join_ok<()>(move a)
+        std.tasks.Task.join_ok<()>(move b)
+        std.tasks.Task.join_ok<()>(move c)
+        std.tasks.Task.join_ok<()>(move d)
+    }
+    0
+}
+
+// Each task opens the database for itself.
+
+priv fn job_task(path: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, opened: str) needs { Enclave, Files, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { provide { host.Sqlite(path, false), db.Log } { do_jobs(jobs, news, opened) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+}
+
+priv fn follow_task(path: str, news: std.sync.Channel<News>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    try { provide { host.Sqlite(path, false), db.Log } { follow(news) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+}
+
+priv fn clear(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
+
+priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, move driver: Driver) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
+    let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now() }
+    s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
+    settings_load(mut s, home)
+    ask_for(mut s, .Load)
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    register_fonts(mut r, assets)
+    let typist = Typist {}
+    let opened: Vec<Win> = []
+    let waits: u64 = 0
+    let has_dock = true
+    let shown_link = ""
+    loop {
+        let is_open = r.next(
+            mut s,
+            |s, mut sh| windows(s, mut sh, bell, driver.is_on()),
+            |win, s, mut v| draw(win, s, mut v),
+            |mut s, move msg, mut cmds| update(mut s, msg, mut cmds),
+        )
+        if !is_open { break }
+        let events = heard()
+        for e in events {
+            if e == "look" { s.look = Look.of(Native.is_dark() == 1) } else { outside(mut s, e) }
+        }
+        let has_news = !events.is_empty()
+        s.now = vault.now()
+        while news.try_recv() is .Ok(one) {
+            has_news = true
+            if one is .Idle { s.running = std.num.max(s.running, 1) - 1 } else { took(mut s, one) }
+        }
+        if has_news { r.invalidate_all() }
+        if s.settings.is_changed { settings_save(mut s, home) }
+
+        for win in [Win.Setup, Win.Main, Win.Pop] {
+            if !r.is_open(win) { opened.retain { w => w != win }; continue }
+            if opened.contains(win) { continue }
+            if opened.is_empty() { Native.start(std.bytes.of_str("$assets/icons.ttf")) }
+            opened.push(win)
+            Native.dress()
+            if win == .Setup {
+                let _ = r.with_window(win) { mut sh =>
+                    s.laptop = upload(mut sh, "$assets/laptop.png")
+                    s.server = upload(mut sh, "$assets/server.png")
+                }
+                shown_link = ""
+                r.invalidate_all()
+            }
+        }
+        if s.setup.link != shown_link && r.is_open(.Setup) {
+            shown_link = s.setup.link.clone()
+            let q = qr_of(shown_link)
+            if q.side > 0 { let _ = r.with_window(.Setup) { mut sh => s.setup.qr = sh.upload_image(qr_pixels(q), q.side * 8, q.side * 8) } }
+            r.invalidate_all()
+        }
+        if r.window(.Main) is .Some(info) && info.w != s.width && info.w > 0.0 {
+            s.width = info.w
+            r.invalidate_all()
+        }
+        let now_waiting = waiting(s)
+        if now_waiting != waits {
+            waits = now_waiting
+            Native.count(waits.to_u32())
+        }
+        // Without its window the app is only in the menu bar.
+        if s.has_window != has_dock {
+            has_dock = s.has_window
+            if !has_dock { let _ = r.with_window(main_window(s)) { mut sh => let _ = sh.set_dock_icon_visible(false) } }
+        }
+        if was_alert_pressed() {
+            s.has_pop = true
+            s.asking = next_ask(s, "")
+            r.invalidate_all()
+        }
+        if s.copied is .Some(c) && s.now > c.1 {
+            Native.uncopy(c.0)
+            s.copied = .None
+        }
+        for wish in std.mem.replace<Vec<Wish>>(mut s.wishes, []) {
+            match wish {
+                .Copy { text } => { let _ = r.with_window(main_window(s)) { mut sh => let _ = sh.clipboard_write(text) } },
+                .CopySecret { text } => {
+                    s.copied = .Some((Native.copy(std.bytes.of_str(text)), s.now + 60_000))
+                    notify(mut s, "Copied for a minute")
+                },
+                .Paste => { let _ = r.with_window(main_window(s)) { mut sh => typist.types(sh.clipboard_read() ?? "") } },
+                .OpenUrl { url } => open_url(url),
+                .ShowFile { path } => show_file(path),
+                .PickFile { entry } => if pick_file() is .Some(path) { ask_for(mut s, .AddFile { id: entry.clone(), path }) },
+                .Front => Native.show(),
+                .Quit => r.request_quit(),
+            }
+            r.wake_now()
+        }
+        for job in move std.mem.replace<Vec<Job>>(mut s.jobs, []) {
+            s.running += 1
+            let _ = jobs.try_send(move job)
+        }
+        typist.goes_on(main_window(s), mut r)
+        if driver.is_on() && !driver.goes_on(mut s, if s.has_pop { .Pop } else { main_window(s) }, mut r) { break }
+    }
+    // A copied secret does not outlive the app.
+    if s.copied is .Some(c) { Native.uncopy(c.0) }
+}
+
+/// The large window, which is another before there is a vault.
+priv fn main_window(s: App) -> Win { if s.standing == .Ready { .Main } else { .Setup } }
+
+priv fn windows(s: App, mut sh: ui.app.Shell<Win, Msg>, bell: i32, is_driven: bool) needs { Native } {
+    let theme = if s.look.is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let is_main = s.standing == .Ready
+    let size = if is_main { ui.Size { w: 980.0, h: 620.0 } } else { ui.Size { w: SETUP_WIDTH, h: 470.0 } }
+    let least = if is_main { ui.Size { w: 780.0, h: 460.0 } } else { size }
+    if s.standing != .Opening || is_driven {
+        sh.window_with(main_window(s), "Inkan", ui.app.WindowSpec { theme, kind: .Standard { initial_size: size, min: .Some(least), toolbar: .Unified {}, visible: s.has_window, close: .Ask } })
+        sh.on_close(.CloseWindow)
+        sh.fd(bell, .Bell)
+        // Each tick draws the window, so it comes every second only while something counts in seconds.
+        if counts(s) { sh.every("tick", std.time.seconds(1), .Tick) } else if s.standing == .Joining { sh.every("join", std.time.seconds(3), .Tick) } else { sh.every("slow", std.time.seconds(30), .Tick) }
+        if is_driven { sh.every("drive", std.time.millis(50), .Ignore) }
+    }
+    if s.has_pop {
+        let size = pop_size(s)
+        sh.window_with(.Pop, "Inkan", ui.app.WindowSpec { theme, kind: .FloatingPanel { size, origin: .Some(popover_place(size)) } })
+        sh.on_close(.ClosePop)
+    }
+}

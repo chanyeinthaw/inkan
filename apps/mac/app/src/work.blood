@@ -1,0 +1,477 @@
+/// The work that may wait: for the network, for Touch ID or for the disk. The window's loop sends a `Job`, one of a
+/// few tasks does it, and `News` come back. Every job reads the vault from the log, so none can be out of date for
+/// long, and nothing here is kept between two.
+namespace app
+
+/// One field to write. Only some are stored in the open: see `vault.is_open_field`.
+pub struct Change { pub name: str, pub value: str }
+
+/// What opened values are for.
+@derive(Copy, Eq)
+pub enum Purpose { Show, Edit }
+
+pub enum Job {
+    /// Reads what there is on this Mac.
+    Load
+    Sync
+    NewPhrase
+    CheckPhrase { phrase: str }
+    Addresses { token: str }
+    /// Starts a vault on the server of this Mac, or on the one at `url` that shows `code`.
+    CreateHere { reach: Reach, phrase: str, name: str }
+    Create { url: str, code: str, phrase: str, name: str }
+    Recover { url: str, phrase: str, name: str }
+    Join { url: str, name: str }
+    JoinPoll
+    /// Forgets a vault that this Mac was removed from, or does not want to join anymore.
+    Forget
+    Save { id: str, changes: Vec<Change> }
+    Open { entry: str, title: str, purpose: Purpose }
+    /// The same for one field, straight to the clipboard.
+    CopyField { entry: str, title: str, field: str }
+    SetTrashed { id: str, is_trashed: bool }
+    Erase { id: str }
+    SetAgents { id: str, title: str, agents: str }
+    Restore { id: str, field: str, version: str }
+    AddFile { id: str, path: str }
+    OpenFile { id: str, file: str, name: str }
+    RemoveFile { id: str, file: str }
+    Requests
+    OpenRequest { link: str }
+    /// Without `hours` it is denied.
+    Answer { ask: Ask, hours: Option<u64> }
+    /// Shows what a request would write.
+    OpenWrites { ask: Ask }
+    Revoke { id: str }
+    OpenJoin { link: str }
+    Admit { link: str, name: str, can_approve: bool }
+    RemoveDevice { id: str, name: str }
+    Promote { id: str, name: str, url: str }
+    Standby { id: str, name: str, url: str }
+    ChangePhrase { phrase: str }
+    Newest { is_stable: bool }
+    Update { version: str }
+}
+
+/// Which screen shows a failure. The others show it as a notice.
+@derive(Copy, Eq)
+pub enum Place { Notice, Setup, Edit, Link, Join, Phrase, Quiet }
+
+pub enum News {
+    /// The vault as it is now, and this Mac's id in it. Both are empty before there is one.
+    Loaded { state: vault.State, me: str, is_joining: bool }
+    Asked { all: Vec<Ask> }
+    Words { phrase: str }
+    PhraseFits
+    Addresses { all: Vec<str> }
+    /// Something was written here that the primary does not have.
+    Unsent
+    /// Show this to a device that may approve.
+    JoinLink { link: str }
+    Opened { entry: str, purpose: Purpose, values: Vec<Change> }
+    CopyThis { text: str }
+    Saved { id: str }
+    FileAt { path: str }
+    Found { id: str }
+    Answered { id: str }
+    Written { id: str, values: Vec<Change> }
+    Newcomer { link: str, name: str, kind: str, mark: str }
+    Admitted
+    PhraseChanged
+    Latest { version: str }
+    /// The new version is in place, and waits for this one to end.
+    Replaced
+    Online { is_online: bool }
+    Removed
+    Failed { place: Place, message: str }
+    /// The job is done, after all of its other news.
+    Idle
+}
+
+priv fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
+    let _ = d.try_send(move news)
+    Native.ring()
+}
+
+pub fn database(home: str) -> str { "$home/inkan.db" }
+
+/// Does jobs until the app ends. `opened` is the folder for decrypted files.
+pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Wire, Files, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    loop {
+        let job = jobs.recv() catch { _ => return }
+        let place = place_of(job)
+        do_job(d, opened, job) catch {
+            sync.Trouble { message, status } => {
+                let t = sync.Trouble { message: message.clone(), status }
+                if t.is_removed() { tell(d, .Removed) } else {
+                    if t.is_offline() { tell(d, .Online { is_online: false }) }
+                    tell(d, .Failed { place, message })
+                }
+            },
+            vault.Problem { message } => tell(d, .Failed { place, message }),
+            crypto.Failure { message } => tell(d, .Failed { place, message }),
+            updates.Failure { message } => tell(d, .Failed { place, message }),
+        }
+        tell(d, .Idle)
+    }
+}
+
+priv fn place_of(job: Job) -> Place {
+    match job {
+        .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
+        .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
+        .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
+        .Save { .. } => .Edit,
+        .OpenRequest { .. } => .Link,
+        .OpenJoin { .. } | .Admit { .. } => .Join,
+        _ => .Notice,
+    }
+}
+
+priv fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
+    let .Some(me) = sync.me()? else { fail sync.Trouble { message: "This Mac is not in a vault" } }
+    me
+}
+
+priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
+    let me = match sync.me()? { .Some(m) => m.device.clone(), .None => "" }
+    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()? })
+}
+
+/// The secrets of the phrase, after asking the owner. Those of a phrase that another device replaced are renewed.
+priv fn keys_for(s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let keys = Enclave.open(reason)?
+    if vault.Log.note(KEPT)? == .Some("${s.epoch()}") { return keys }
+    let new = s.renew(me, keys)?
+    keep_keys(s, new)?
+    new
+}
+
+/// The note that says for which phrase the secrets were kept.
+priv const KEPT: str = "keys"
+
+priv fn keep_keys(s: vault.State, keys: vault.Keys) needs { Enclave, vault.Log } fails { vault.Problem } {
+    Enclave.keep(keys)?
+    vault.Log.set_note(KEPT, "${s.epoch()}")?
+}
+
+/// Sends what was just written, and has the vault that came back shown.
+priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire } fails { sync.Trouble } {
+    let _ = sync.run(mut s, me)?
+    tell(d, .Online { is_online: true })
+    tell_state(d, s)?
+}
+
+/// Shows what was just written here. The loop has it sent.
+priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
+    tell_state(d, s)?
+    tell(d, .Unsent)
+}
+
+priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Wire, Files, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
+    match job {
+        .Load => tell_state(d, vault.load()?)?,
+        .Sync => {
+            let s = vault.load()?
+            send(d, mut s, need_me()?)?
+        },
+        .NewPhrase => tell(d, .Words { phrase: crypto.Crypto.new_phrase()? }),
+        .CheckPhrase { phrase } => {
+            let _ = vault.phrase_keys(phrase)?
+            tell(d, .PhraseFits)
+        },
+        .Addresses { token } => tell(d, .Addresses { all: Station.addresses(token)? }),
+        .CreateHere { reach, phrase, name } => {
+            let keys = vault.phrase_keys(phrase)?
+            let started = Station.start(reach)?
+            let s = make(started.url, started.code, keys, name) catch { t => {
+                Station.stop() catch { vault.Problem { .. } => {} }
+                fail t
+            } }
+            tell_state(d, s)?
+        },
+        .Create { url, code, phrase, name } => tell_state(d, make(sync.clean_url(url)?, code, vault.phrase_keys(phrase)?, name)?)?,
+        .Recover { url, phrase, name } => {
+            let keys = vault.phrase_keys(phrase)?
+            let s = sync.recover(sync.clean_url(url)?, keys, name, "mac")?
+            keep_keys(s, keys)?
+            tell_state(d, s)?
+        },
+        .Join { url, name } => tell(d, .JoinLink { link: sync.start_joining(sync.clean_url(url)?, name, "mac")? }),
+        .JoinPoll => {
+            let s = vault.load()?
+            let .Some(done) = sync.finish_joining(mut s)? else { return }
+            if done.keys is .Some(keys) { keep_keys(s, keys)? }
+            tell_state(d, s)?
+        },
+        .Forget => {
+            sync.forget()?
+            Enclave.forget()?
+            tell_state(d, vault.State.new())?
+        },
+        .Save { id, changes } => {
+            let (s, me) = (vault.load()?, need_me()?)
+            let entry = if id.is_empty() { s.add(me, [text_of(c) for c in changes])? } else { id.clone() }
+            if !id.is_empty() { for c in changes { write_field(mut s, me, id, c)? } }
+            wrote(d, s)?
+            tell(d, .Saved { id: entry })
+        },
+        .Open { entry, title, purpose } => {
+            let s = vault.load()?
+            let keys = keys_for(s, need_me()?, if purpose == .Edit { "edit $title" } else { "show $title" })?
+            tell(d, .Opened { entry: entry.clone(), purpose, values: opened(s, keys, entry, "")? })
+        },
+        .CopyField { entry, title, field } => {
+            let s = vault.load()?
+            let keys = keys_for(s, need_me()?, "copy from $title")?
+            for c in opened(s, keys, entry, field)? { tell(d, .CopyThis { text: if field == "otp" { code_now(c.value).0 } else { c.value.clone() } }) }
+        },
+        .SetTrashed { id, is_trashed } => {
+            let s = vault.load()?
+            s.set_trashed(need_me()?, id, is_trashed)?
+            wrote(d, s)?
+        },
+        .Erase { id } => {
+            let s = vault.load()?
+            s.erase(need_me()?, id)?
+            vault.Log.remove(vault.items_of(id)?)?
+            wrote(d, s)?
+        },
+        .SetAgents { id, title, agents } => {
+            // Letting a device read by itself takes the keys of what it may read.
+            let (s, me) = (vault.load()?, need_me()?)
+            let keys = if vault.unattended(agents).is_empty() { vault.Keys { vault: [], owner: [] } } else { keys_for(s, me, "let agents read $title")? }
+            s.set_agents(me, keys, id, agents)?
+            wrote(d, s)?
+        },
+        .Restore { id, field, version } => {
+            let s = vault.load()?
+            s.restore(need_me()?, id, field, version)?
+            wrote(d, s)?
+        },
+        .AddFile { id, path } => {
+            let me = need_me()?
+            let s = vault.load()?
+            add_file(mut s, me, id, path)?
+            wrote(d, s)?
+        },
+        .OpenFile { id, file, name } => {
+            let s = vault.load()?
+            let me = need_me()?
+            let keys = keys_for(s, me, "open $name")?
+            tell(d, .FileAt { path: open_file(mut s, me, keys, id, file, folder)? })
+        },
+        .RemoveFile { id, file } => {
+            let s = vault.load()?
+            empty(mut s, need_me()?, id, "file:$file")?
+            wrote(d, s)?
+        },
+        .Requests => {
+            let s = vault.load()?
+            tell_asks(d, mut s, need_me()?)?
+        },
+        .OpenRequest { link } => {
+            let s = vault.load()?
+            let me = need_me()?
+            let t = sync.open_request(mut s, me, sync.read_link(link)?)?
+            // What it asks for may be newer than what is here.
+            let _ = sync.run(mut s, me)?
+            tell_state(d, s)?
+            tell_asks(d, mut s, me)?
+            tell(d, .Found { id: t.request.id.clone() })
+        },
+        .Answer { ask, hours } => {
+            let me = need_me()?
+            let s = vault.load()?
+            let r = ask.ticket.request
+            match hours {
+                .None => sync.deny_request(mut s, me, r)?,
+                .Some(n) => {
+                    let reason = if r.want == "write" { "let ${ask.device} change ${ask.title}" } else { "give ${ask.title} to ${ask.device}" }
+                    sync.approve_request(mut s, me, keys_for(s, me, reason)?, r, n)?
+                    tell_state(d, s)?
+                },
+            }
+            tell(d, .Answered { id: r.id.clone() })
+            tell_asks(d, mut s, me)?
+        },
+        .OpenWrites { ask } => {
+            let s = vault.load()?
+            let r = ask.ticket.request
+            let keys: Option<vault.Keys> = if has_sealed(r) { .Some(keys_for(s, need_me()?, "show the changes to ${ask.title}")?) } else { .None }
+            tell(d, .Written { id: r.id.clone(), values: written_values(s, keys, r)? })
+        },
+        .Revoke { id } => {
+            let me = need_me()?
+            let s = vault.load()?
+            sync.revoke_request(mut s, me, id)?
+            tell_asks(d, mut s, me)?
+        },
+        .OpenJoin { link } => {
+            let s = vault.load()?
+            let who = sync.open_join(mut s, need_me()?, sync.read_link(link)?)?
+            tell(d, .Newcomer { link: link.clone(), name: who.name.clone(), kind: who.kind.clone(), mark: vault.fingerprint(vault.unbase64(who.sign)?)? })
+        },
+        .Admit { link, name, can_approve } => {
+            let s = vault.load()?
+            let me = need_me()?
+            sync.approve_join(mut s, me, keys_for(s, me, "add $name")?, sync.read_link(link)?, can_approve)?
+            tell_state(d, s)?
+            tell(d, .Admitted)
+        },
+        .RemoveDevice { id, name } => {
+            let s = vault.load()?
+            s.remove_device(keys_for(s, need_me()?, "remove $name")?, id)?
+            wrote(d, s)?
+        },
+        .Promote { id, name, url } => {
+            let to = sync.clean_url(url)?
+            let me = need_me()?
+            let s = vault.load()?
+            sync.promote(mut s, me, keys_for(s, me, "make $name the primary")?, id, to)?
+            send(d, mut s, me)?
+        },
+        .Standby { id, name, url } => {
+            let to = if url.is_empty() { "" } else { sync.clean_url(url)? }
+            let s = vault.load()?
+            s.set_standby(keys_for(s, need_me()?, "change how $name takes over")?, id, to)?
+            wrote(d, s)?
+        },
+        .ChangePhrase { phrase } => {
+            let new = vault.phrase_keys(phrase)?
+            let me = need_me()?
+            let s = vault.load()?
+            s.change_phrase(keys_for(s, me, "change the recovery phrase")?, new)?
+            keep_keys(s, new)?
+            tell(d, .PhraseChanged)
+            send(d, mut s, me)?
+        },
+        .Newest { is_stable } => {
+            // Nothing in the environment of an app is meant for it, and a task may not read it.
+            let version = provide { std.sys.Env.Empty } { updates.newest(if is_stable { "stable" } else { "latest" })? }
+            tell(d, .Latest { version })
+        },
+        .Update { version } => {
+            replace_app(version)?
+            tell(d, .Replaced)
+        },
+    }
+}
+
+/// Starts a vault, and puts its secrets behind Touch ID.
+priv fn make(url: str, code: str, keys: vault.Keys, name: str) -> vault.State needs { Enclave, crypto.Crypto, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
+    let s = sync.create(url, code, keys, name, "mac")?
+    keep_keys(s, keys)?
+    s
+}
+
+priv fn text_of(c: Change) -> vault.Text { vault.Text { field: c.name.clone(), text: c.value.clone(), open: if c.name == "number" { .Some(card_end(c.value)) } else { .None } } }
+
+priv fn write_field(mut s: vault.State, me: vault.Me, entry: str, c: Change) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if c.value.is_empty() { empty(mut s, me, entry, c.name)? } else { s.set(me, entry, text_of(c))? }
+}
+
+/// Empties a field. An encrypted one has nothing left to hide then.
+priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    s.set_value(me, vault.new_id()?, entry, field, vault.Value { open: .Some("") })?
+}
+
+priv fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
+    let found = sync.tickets(mut s, me)?
+    tell(d, .Asked { all: [ask_of(s, t) for t in found] })
+}
+
+/// What everyone may see of a card's number.
+priv fn card_end(number: str) -> str {
+    let digits = number.replace(" ", "").replace("-", "")
+    if digits.len() < 8 || !digits.is_char_boundary(digits.len() - 4) { return "••••" }
+    "•••• ${digits[digits.len() - 4..]}"
+}
+
+/// The encrypted fields of an entry, or only the one named `field`. Files stay closed.
+priv fn opened(s: vault.State, keys: vault.Keys, entry: str, field: str) -> Vec<Change> needs { crypto.Crypto } fails { vault.Problem } {
+    let .Some(e) = s.entries.get_view(entry) else { fail vault.problem("It does not exist") }
+    let out: Vec<Change> = []
+    for name in e.fields.keys() {
+        if name.starts_with("file:") || (!field.is_empty() && name != field) { continue }
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        let .Some(v) = f.current() else { continue }
+        if v.value.sealed.is_empty() { continue }
+        out.push(Change { name: name.clone(), value: s.open(entry, name, v, s.field_key(keys, entry, name, v)?)? })
+    }
+    out
+}
+
+/// Waits for changes on the primary and fetches them, until the app ends.
+pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.tasks.Tasks } {
+    let news: u64 = 0
+    let pause: i64 = 5
+    loop {
+        if std.tasks.scope_cancelled() { return }
+        let heard = follow_once(d, news) catch {
+            sync.Trouble { message, status } => {
+                let t = sync.Trouble { message, status }
+                if t.is_removed() { tell(d, .Removed) } else if t.is_offline() { tell(d, .Online { is_online: false }) }
+                Option<u64>.None
+            },
+            vault.Problem { .. } => Option<u64>.None,
+        }
+        if heard is .Some(n) {
+            news = n
+            pause = 5
+            continue
+        }
+        std.tasks.sleep(std.time.seconds(pause)) catch { _ => return }
+        pause = std.num.min(pause * 2, 60)
+    }
+}
+
+/// One wait. Answers the number of the news it saw, or none when there is no vault yet.
+priv fn follow_once(d: std.sync.Channel<News>, news: u64) -> Option<u64> needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let .Some(me) = sync.me()? else { return .None }
+    let s = vault.load()?
+    if s.id.is_empty() || sync.is_joining()? { return .None }
+    let at = sync.next_push()?
+    let heard = sync.call<sync.Wait, sync.News>(mut s, me, "wait", sync.Wait { log: at.log.clone(), after: at.after, news })?
+    tell(d, .Online { is_online: true })
+    if heard.has_items && sync.run(mut s, me)? { tell_state(d, s)? }
+    if heard.news != news { tell_asks(d, mut s, me)? }
+    .Some(heard.news)
+}
+
+/// The way to a primary, over `fetch.Http`.
+pub layer Wire: sync.Wire needs { fetch.Http } {
+    fn post(url: str, path: str, token: str, body: str) -> sync.Answer fails { sync.Offline } {
+        let headers: Vec<(str, str)> = [("content-type", "application/json")]
+        if !token.is_empty() { headers.push(("authorization", "Bearer $token")) }
+        // A primary holds `wait` back for 25 seconds.
+        let r = fetch.Http.send(fetch.Request { method: "POST", url: "$url$path", headers, body: std.bytes.of_str(body), timeout_ms: 40000, follow: false }) catch {
+            fetch.Failure { .. } => fail sync.Offline { message: "Cannot reach ${host_of(url)}" }
+        }
+        sync.Answer { status: r.status.to_u32(), body: r.text() }
+    }
+}
+
+/// An address without its scheme.
+pub fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "") }
+
+/// The app's bundle, or empty when the program runs on its own.
+pub fn bundle() -> str needs { std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    let inside = "/Contents/MacOS/inkan"
+    if exe.ends_with(".app$inside") { exe[0..exe.len() - inside.len()].clone() } else { "" }
+}
+
+/// Has the script put a release in this app's place. It opens the new one once the
+/// program that started it, which is this one, has ended.
+priv fn replace_app(version: str) needs { std.sys.Process } fails { updates.Failure } {
+    let app = bundle()
+    if app.is_empty() { fail updates.Failure { message: "This is not an installed app" } }
+    let script = std.sys.command("/bin/sh")
+    script.args = ["$app/Contents/Resources/update-app.sh", version.clone(), app.clone()]
+    let done = std.sys.Process.run_status(script) catch { std.sys.IoError { .. } => fail updates.Failure { message: "The update failed" } }
+    if !(done.status is .Code { code: 0 }) {
+        let lines = done.stderr.trim().lines()
+        fail updates.Failure { message: if lines.is_empty() { "The update failed" } else { lines[lines.len() - 1].clone() } }
+    }
+}

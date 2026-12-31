@@ -1,0 +1,68 @@
+/// Files of an entry. The vault holds a file's name and key, and the primary its encrypted content.
+namespace app
+
+/// Where the content of files is: at the primary.
+pub shareable service Files {
+    fn put(url: str, token: str, blob: str, content: [u8]) fails { sync.Trouble }
+    fn get(url: str, token: str, blob: str) -> Vec<u8> fails { sync.Trouble }
+}
+
+/// Until the primary takes files.
+pub layer Files.None: Files {
+    fn put(_url: str, _token: str, _blob: str, _content: [u8]) fails { sync.Trouble } { fail sync.Trouble { message: "The server does not take files yet" } }
+    fn get(_url: str, _token: str, _blob: str) -> Vec<u8> fails { sync.Trouble } { fail sync.Trouble { message: "The server does not have files yet" } }
+}
+
+/// The name of a file without its folders.
+priv fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// What a field `file:<id>` says in the open.
+@derive(std.Json)
+pub struct FileNote { pub name: str, pub size: u64, pub blob: str }
+
+priv const LARGEST: u64 = 26_214_400
+
+/// A token for the primary, by which it knows this Mac.
+priv fn token(mut s: vault.State, me: vault.Me) -> str needs { crypto.Crypto, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
+    let _ = sync.run(mut s, me)?
+    sync.sign_in(s.primary.url, me.device, vault.unbase64(me.sign)?)?
+}
+
+priv fn add_file(mut s: vault.State, me: vault.Me, entry: str, path: str) needs { Files, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.sys.Fs } fails { sync.Trouble, vault.Problem, crypto.Failure } {
+    let content = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read ${last_part(path)}") }
+    if content.len() > LARGEST { fail vault.problem("Files can be up to 25 MB") }
+    let key = crypto.Crypto.random(32)?
+    let sealed = crypto.Crypto.seal(key, content, std.bytes.of_str("blob"))?
+    let blob = std.enc.hex_str(crypto.Crypto.sha256(sealed)?)
+    Files.put(s.primary.url, token(mut s, me)?, blob, sealed)?
+    let note = std.json.encode(FileNote { name: last_part(path), size: content.len(), blob })
+    s.set(me, entry, vault.Text { field: "file:${vault.new_id()?}", text: vault.base64(key), open: .Some(note) })?
+}
+
+/// Decrypts a file into the folder `temporary` and answers where it is.
+priv fn open_file(mut s: vault.State, me: vault.Me, keys: vault.Keys, entry: str, file: str, temporary: str) -> str needs { Files, crypto.Crypto, vault.Log, sync.Wire, std.sys.Fs } fails { sync.Trouble, vault.Problem, crypto.Failure } {
+    let gone = vault.problem("It does not exist")
+    let field = "file:$file"
+    let .Some(e) = s.entries.get_cloned(entry) else { fail gone }
+    let .Some(f) = e.fields.get_view(field) else { fail gone }
+    let .Some(v) = f.current() else { fail gone }
+    let note = vault.read<FileNote>(v.value.open ?? "")?
+    let key = vault.unbase64(s.open(entry, field, v, s.field_key(keys, entry, field, v)?)?)?
+    let sealed = Files.get(s.primary.url, token(mut s, me)?, note.blob)?
+    if std.enc.hex_str(crypto.Crypto.sha256(sealed)?) != note.blob { fail vault.problem("The file is damaged") }
+    let content = crypto.Crypto.open(key, sealed, std.bytes.of_str("blob"))?
+    // Another device chose the name, so only its last part counts.
+    let folder = std.path.join(temporary, file)
+    let path = std.path.join(folder, last_part(note.name))
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(path, content)?
+    } catch { std.sys.IoError { .. } => fail vault.problem("Cannot save ${note.name}") }
+    path
+}
+
+/// Where decrypted files are. The app empties it when it starts and when it ends.
+pub fn opened_files() -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "app.inkan.mac") }

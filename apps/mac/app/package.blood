@@ -1,0 +1,35 @@
+/// The Mac app, without its layers: `main` chooses them, and `stage` others for checks. Built by `scripts/mac-app.sh`,
+/// outside the root workspace.
+Package {
+    name: "app"
+    src: "src"
+    deps: [
+        Dep { name: "approval", caps: [.Clock] }
+        Dep { name: "crypto" }
+        Dep { name: "db", caps: [.Clock] }
+        Dep { name: "fetch" }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "logins", caps: [.Random] }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sync", caps: [.Clock] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "updates", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "vault", caps: [.Clock] }
+    ]
+    ffi: Ffi {
+        symbols: ["inkan_*"]
+        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=c23"], libs: ["inkan_native", "m", "gcc_s"], lib_dirs: ["lib"] }
+        macos: Link {
+            c_sources: ["native/mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            libs: ["inkan_native", "inkan_enclave"]
+            lib_dirs: ["lib"]
+            frameworks: ["AppKit", "CoreImage", "CryptoKit", "LocalAuthentication", "Security"]
+        }
+    }
+}

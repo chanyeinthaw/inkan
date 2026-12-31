@@ -1,0 +1,14 @@
+/// The program in `Inkan.app`.
+Package {
+    name: "main"
+    src: "src"
+    entry: "main.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "app", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
+}

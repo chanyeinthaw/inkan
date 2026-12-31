@@ -1,0 +1,110 @@
+/// Drives a window with no screen, for checks. `INKAN_SCRIPT` is a list of steps split by `;`:
+///
+///   click X Y      press and release at a point
+///   hover X Y      move the pointer there
+///   type TEXT      type into the focused field
+///   key NAME       enter, tab, escape, backspace, left, right, up, down or one letter; `cmd-` and `shift-` hold those
+///   wait MS        do nothing for a while
+///   event TEXT     something outside the window, as `heard` tells it
+///   shot FILE      save the window as a PNG
+namespace app
+
+/// One event in the host's wire form.
+pub struct Posted { pub kind: u32, pub mods: u32 = 0, pub a: i32 = 0, pub b: i32 = 0 }
+
+/// Word `i` as a coordinate, in the host's sixteenths of a point.
+priv fn coordinate(words: Vec<str>, i: u64) -> i32 { if i >= words.len() { 0 } else { (std.num.parse_i64(words[i]) ?? 0).to_i32() * 16 } }
+
+priv fn key_code(name: str) -> i32 {
+    match name {
+        "enter" => 13,
+        "tab" => 9,
+        "escape" => 27,
+        "backspace" => 127,
+        "up" => 63232,
+        "down" => 63233,
+        "left" => 63234,
+        "right" => 63235,
+        _ => if name.is_empty() { 0 } else { name.byte(0).to_i32() },
+    }
+}
+
+/// The events of one step. None for those that the window's loop does itself.
+priv fn step_events(step: str) -> Vec<Posted> {
+    let words = step.split(" ")
+    let (x, y) = (coordinate(words, 1), coordinate(words, 2))
+    match words[0] {
+        "hover" => [Posted { kind: 3, a: x, b: y }],
+        "click" => [Posted { kind: 3, a: x, b: y }, Posted { kind: 4, a: x, b: y }, Posted { kind: 5, a: x, b: y }],
+        "type" => [Posted { kind: 7, a: c.to_i32() } for c in step["type ".len()..].chars()],
+        "key" => {
+            let name = if words.len() > 1 { words[1].clone() } else { "" }
+            let mods: u32 = (if name.contains("shift-") { 2 } else { 0 }) + (if name.contains("cmd-") { 1 } else { 0 })
+            [Posted { kind: 7, mods, a: key_code(name.replace("shift-", "").replace("cmd-", "")) }]
+        },
+        _ => [],
+    }
+}
+
+/// Goes through a script while the app runs.
+pub struct Driver {
+    priv steps: Vec<str> = []
+    priv next: u64 = 0
+    /// For how many turns nothing has been going on.
+    priv quiet: u64 = 0
+    /// When a `wait` is over.
+    priv resume_at: u64 = 0
+}
+
+/// `shot` is a file for one more picture at the end.
+pub fn Driver.of(script: str, shot: str) -> Driver {
+    let steps: Vec<str> = if script.is_empty() { [] } else { [t.trim().clone() for t in script.split(";")] }
+    if !shot.is_empty() { steps.push("shot $shot") }
+    Driver { steps }
+}
+
+pub fn Driver.is_on(d: Driver) -> bool { !d.steps.is_empty() }
+
+/// Does the next step once the app has been quiet. False after the last one.
+pub fn Driver.goes_on(mut d: Driver, mut s: App, win: Win, mut r: ui.app.Runner<Win, Msg>) -> bool needs { std.sys.Clock, ui.WindowHost } {
+    // With no screen there is no frame clock, so send the ticks a display would.
+    post(mut r, win, [Posted { kind: 1 }])
+    d.quiet = if s.running == 0 && s.standing != .Opening { d.quiet + 1 } else { 0 }
+    if d.quiet <= 8 || std.sys.Clock.now() < d.resume_at { return true }
+    d.quiet = 0
+    if d.next == d.steps.len() { return false }
+    let step = d.steps[d.next].clone()
+    d.next += 1
+    let words = step.split(" ")
+    let rest = if words.len() > 1 { step[words[0].len() + 1..].clone() } else { "" }
+    match words[0] {
+        "wait" => d.resume_at = std.sys.Clock.now() + (std.text.parse_u64(rest) ?? 0) * 1_000_000,
+        "shot" => { let _ = r.with_window(win) { mut sh => let _ = sh.screenshot(rest) } },
+        "event" => {
+            outside(mut s, rest)
+            r.invalidate_all()
+        },
+        _ => post(mut r, win, step_events(step)),
+    }
+    true
+}
+
+pub fn post(mut r: ui.app.Runner<Win, Msg>, win: Win, events: Vec<Posted>) needs { ui.WindowHost } {
+    let _ = r.with_window(win) { mut sh => for e in events { let _ = sh.post_event(e.kind, e.mods, e.a, e.b) } }
+}
+
+/// Types a text as key events, a piece each turn, so that a long one does not hold up the window.
+pub struct Typist { priv keys: Vec<Posted> = [], priv done: u64 = 0 }
+
+pub fn Typist.types(mut t: Typist, text: str) {
+    for c in text.replace("\r", "").chars() { t.keys.push(Posted { kind: 7, a: if c == '\n' { 13 } else { c.to_i32() } }) }
+}
+
+pub fn Typist.goes_on(mut t: Typist, win: Win, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if t.keys.is_empty() { return }
+    let end = std.num.min(t.done + 64, t.keys.len())
+    post(mut r, win, t.keys.slice(t.done, end))
+    t.done = end
+    if end == t.keys.len() { t = Typist {} }
+    r.wake_now()
+}

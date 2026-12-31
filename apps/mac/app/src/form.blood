@@ -1,0 +1,266 @@
+/// Making and editing an entry, with the password generator.
+namespace app
+
+pub struct Form {
+    /// Empty for a new entry.
+    pub id: str = ""
+    pub kind: str
+    /// What the form holds, and what it held when it opened.
+    pub fields: Vec<Change>
+    pub before: Vec<Change> = []
+    pub is_generating: bool = false
+    pub options: logins.Options = logins.Options {}
+    pub is_sliding: bool = false
+    pub error: str = ""
+}
+
+pub enum FormMsg {
+    New { kind: str }
+    Edit
+    Type { name: str, text: str }
+    Generator
+    Again
+    Length { length: u64, is_sliding: bool }
+    Slid
+    Numbers
+    Symbols
+    Save
+    Cancel
+}
+
+/// What a form asks for of a kind.
+priv fn form_fields(kind: str) -> Vec<str> {
+    match kind {
+        "card" => ["title", "number", "expiry", "cvv", "holder", "note"],
+        "note" => ["title", "note"],
+        "secret" => ["title", "key", "value", "hint", "note"],
+        _ => ["title", "urls", "username", "password", "otp", "note"],
+    }
+}
+
+/// The field that the generator fills.
+priv fn made_field(kind: str) -> str { match kind { "login" => "password", "secret" => "value", _ => "" } }
+
+/// Opens the form with what the entry holds. `values` are its encrypted fields.
+pub fn form_edit(mut s: App, values: Vec<Change>) {
+    let .Some(e) = s.state.entries.get_view(s.selected) else { return }
+    let kind = e.open("kind")
+    let names = form_fields(kind)
+    for c in values { if !names.contains(c.name) { names.push(c.name.clone()) } }
+    let fields: Vec<Change> = []
+    for n in names {
+        let value = value_of(values, n) ?? e.open(n)
+        if n == "urls" { value = std.text.join(value.lines(), ", ") }
+        fields.push(Change { name: n.clone(), value })
+    }
+    s.shown = .None
+    s.form = .Some(Form { id: s.selected.clone(), kind, before: fields.clone(), fields })
+}
+
+pub fn form_failed(mut s: App, message: str) {
+    let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    f.error = message.clone()
+    s.form = .Some(f)
+}
+
+priv fn set(mut f: Form, name: str, text: str) { for i in 0..f.fields.len() { if f.fields[i].name == name { f.fields[i].value = text.clone() } } }
+
+priv fn make_again(mut f: Form) needs { std.sys.Random } {
+    let made = logins.generate(f.options) catch { std.os.Errno { .. } => return f.error = "Cannot make a password" }
+    set(mut f, made_field(f.kind), made)
+}
+
+pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Random } {
+    match m {
+        .New { kind } => {
+            if s.page == .Approvals || s.page == .Devices || s.page == .Settings || s.page == .Trash { go(mut s, .All) }
+            leave(mut s)
+            s.selected = ""
+            s.form = .Some(Form { kind: kind.clone(), fields: [Change { name: n.clone(), value: "" } for n in form_fields(kind)] })
+            return
+        },
+        .Edit => {
+            let has_secrets = s.state.entries.get_view(s.selected) is .Some(e) && e.fields.keys().any({ n => !n.starts_with("file:") && !vault.is_open_field(n) })
+            if !has_secrets { return form_edit(mut s, []) }
+            if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Edit }) }
+            return
+        },
+        .Cancel => return s.form = .None,
+        .Save => return form_save(mut s),
+        _ => {},
+    }
+    let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    match m {
+        .Type { name, text } => {
+            set(mut f, name, text)
+            f.error = ""
+        },
+        .Generator => {
+            f.is_generating = !f.is_generating
+            if f.is_generating && (value_of(f.fields, made_field(f.kind)) ?? "").is_empty() { make_again(mut f) }
+        },
+        .Again => make_again(mut f),
+        .Length { length, is_sliding } => {
+            f.is_sliding = is_sliding
+            if length != f.options.length {
+                f.options.length = length
+                make_again(mut f)
+            }
+        },
+        .Slid => f.is_sliding = false,
+        .Numbers => {
+            f.options.has_numbers = !f.options.has_numbers
+            make_again(mut f)
+        },
+        .Symbols => {
+            f.options.has_symbols = !f.options.has_symbols
+            make_again(mut f)
+        },
+        _ => {},
+    }
+    s.form = .Some(f)
+}
+
+/// Saves what changed.
+priv fn form_save(mut s: App) {
+    if is_busy(s) { return }
+    let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    f.error = ""
+    let changes: Vec<Change> = []
+    if f.id.is_empty() { changes.push(Change { name: "kind", value: f.kind.clone() }) }
+    for c in f.fields {
+        if c.value == (value_of(f.before, c.name) ?? "") { continue }
+        let value = c.value.clone()
+        if c.name != "note" && c.name != "password" && c.name != "value" { value = value.trim().clone() }
+        if c.name == "urls" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
+        if c.name == "otp" && !value.is_empty() {
+            value = try { logins.address(logins.parse(value)?)? } catch { _ => { f.error = "The code's key is not valid"; "" } }
+        }
+        changes.push(Change { name: c.name.clone(), value })
+    }
+    if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
+    if !f.error.is_empty() || !changes.is_empty() {
+        if f.error.is_empty() { ask_for(mut s, .Save { id: f.id.clone(), changes }) }
+        s.form = .Some(f)
+    }
+}
+
+pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
+    let k = s.look
+    page_body(mut v) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Form { m: .Cancel })
+        v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Form { m: .Save })
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
+            tile(k, mut v, face_of(f.kind, value_of(f.fields, "title") ?? ""), 36.0)
+            line_fill(mut v, "t", if f.id.is_empty() { "New ${kind_name(f.kind)}" } else { "Edit" }, 17.0, SEMIBOLD, k.ink)
+            button(k, mut v, "no", "Cancel", 0, .No, .Hug, true, .Form { m: .Cancel })
+            button(k, mut v, "yes", "Save", 0, .Go, .Hug, !is_busy(s), .Form { m: .Save })
+        }
+        if !f.error.is_empty() { paragraph(mut v, "error", f.error, 13.0, SANS, k.seal) }
+        card(k, mut v, "fields") { mut v =>
+            let n: u64 = 0
+            for c in f.fields {
+                if c.name == "note" { continue }
+                row(k, mut v, c.name, n == 0) { mut v =>
+                    v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", field_label(c.name), 13.0, SANS, k.ink) }
+                    let name = c.name.clone()
+                    field(k, mut v, "in", hint_of(name), c.value, if name == "password" || name == "value" { MONO } else { SANS }, false, |move t| .Form { m: .Type { name: name.clone(), text: t } })
+                    if name == made_field(f.kind) { icon_button(k, mut v, "make", I_REFRESH, 15.0, .Form { m: .Generator }) }
+                }
+                n += 1
+            }
+        }
+        if f.is_generating { generator_draw(k, mut v, f) }
+        if value_of(f.fields, "note") is .Some(note) {
+            card(k, mut v, "note") { mut v =>
+                v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>
+                    area(s, mut v, Area { key: "note", hint: "Note", value: note.clone(), min_lines: if f.kind == "note" { 12 } else { 3 } }, s.width - 158.0 - 212.0 - 2.0 - 40.0 - 28.0, |move t| .Form { m: .Type { name: "note", text: t } })
+                }
+            }
+        }
+    }
+}
+
+priv fn hint_of(name: str) -> str {
+    match name {
+        "urls" => "example.com",
+        "key" => "service/name",
+        "expiry" => "MM/YY",
+        "otp" => "otpauth:// or key",
+        _ => "",
+    }
+}
+
+priv const SHORTEST: u64 = 8
+priv const LONGEST: u64 = 64
+
+priv fn generator_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
+    let o = f.options
+    card(k, mut v, "generator") { mut v =>
+        v.row("made", ui.Box { w: .Fill, min_h: 58.0, align: .Center, justify: .Center, pad: pad_xy(13.0, 14.0) }) { mut v => colored(k, mut v, value_of(f.fields, made_field(f.kind)) ?? "") }
+        row(k, mut v, "length", false) { mut v =>
+            line(mut v, "n", "Length", 13.0, SANS, k.ink)
+            slider(k, mut v, o.length, f.is_sliding)
+            v.row("at", ui.Box { w: px(20.0), justify: .End }) { mut v => line(mut v, "t", "${o.length}", 13.0, SANS, k.ink) }
+        }
+        row(k, mut v, "numbers", false) { mut v =>
+            line_fill(mut v, "n", "Numbers", 13.0, SANS, k.ink)
+            toggle(k, mut v, "on", o.has_numbers, .Form { m: .Numbers })
+        }
+        row(k, mut v, "symbols", false) { mut v =>
+            line_fill(mut v, "n", "Symbols", 13.0, SANS, k.ink)
+            toggle(k, mut v, "on", o.has_symbols, .Form { m: .Symbols })
+        }
+        row_button(k, mut v, "again", false, .Form { m: .Again }) { mut v =>
+            grow(mut v, "a")
+            icon(mut v, "i", I_REFRESH, 15.0, k.blue)
+            line(mut v, "t", "Regenerate", 13.0, MEDIUM, k.blue)
+            grow(mut v, "b")
+        }
+    }
+}
+
+/// A password with its numbers and symbols in colors, 32 to a line.
+priv fn colored(k: Look, mut v: ui.View<Msg>, text: str) {
+    let marks: Vec<std.text.Char> = [c for c in text.chars()]
+    v.col("lines", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        let from: u64 = 0
+        while from < marks.len() {
+            let to = std.num.min(from + 32, marks.len())
+            v.row_ix(from, ui.Box { w: .Hug }) { mut v =>
+                for i in from..to {
+                    let c: u32 = marks[i]
+                    let one = ""
+                    one.push_char(marks[i])
+                    let is_letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    line(mut v, "$i", one, 17.0, MONO, if is_letter { k.ink } else if c >= '0' && c <= '9' { k.blue } else { k.seal })
+                }
+            }
+            from = to
+        }
+    }
+}
+
+priv fn slider(k: Look, mut v: ui.View<Msg>, length: u64, is_sliding: bool) {
+    let at = (length - SHORTEST).to_f64().to_f32() / (LONGEST - SHORTEST).to_f64().to_f32()
+    v.row("slider", ui.Box { w: .Fill, h: px(24.0), justify: .Center }) { mut v =>
+        v.canvas("track", ui.Size { w: 160.0, h: 24.0 }) { mut c, _t =>
+            let x = 9.0 + 142.0 * at
+            c.line(ui.canvas.Pt.new(9.0, 12.0), ui.canvas.Pt.new(151.0, 12.0), ui.canvas.StrokeStyle { width: 4.0, ink: k.fill, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(9.0, 12.0), ui.canvas.Pt.new(x, 12.0), ui.canvas.StrokeStyle { width: 4.0, ink: k.ink, caps: ui.CAP_ROUND })
+            // A knob: a dot as wide as its line.
+            c.line(ui.canvas.Pt.new(x, 12.0), ui.canvas.Pt.new(x + 0.1, 12.0), ui.canvas.StrokeStyle { width: 17.0, ink: k.edge, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(x, 12.0), ui.canvas.Pt.new(x + 0.1, 12.0), ui.canvas.StrokeStyle { width: 15.0, ink: rgb(0xffffff), caps: ui.CAP_ROUND })
+        }
+        v.on_input() { move event =>
+            let share = std.f32.clamp((event.x - 9.0) / 142.0, 0.0, 1.0)
+            let to = SHORTEST + (share * (LONGEST - SHORTEST).to_f64().to_f32() + 0.5).to_u64()
+            match event.kind {
+                .Down { .. } => .Send(.Form { m: .Length { length: to, is_sliding: true } }),
+                .Move => if is_sliding { .Send(.Form { m: .Length { length: to, is_sliding: true } }) } else { .Pass },
+                .Up { .. } | .Cancel => .Send(.Form { m: .Slid }),
+                _ => .Pass,
+            }
+        }
+    }
+}

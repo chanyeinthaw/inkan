@@ -1,0 +1,173 @@
+/// The sidebar, the list beside it, and what they say of an entry.
+namespace app
+
+/// What stands for an entry in its square. No color is the text's own.
+pub struct Face { pub letter: str = "", pub icon: u32 = 0, pub color: Option<ui.Color> = .None }
+
+/// An entry in the list.
+pub struct Item { pub id: str, pub kind: str, pub title: str, pub note: str, pub face: Face, pub is_trashed: bool, priv words: str }
+
+priv const LETTERS: [u32; 5] = [0xe8792b, 0x8b5cf6, 0x2f7cf6, 0x26a544, 0xd5402b]
+
+pub fn face_of(kind: str, title: str) -> Face {
+    match kind {
+        "card" => Face { icon: I_CARD, color: .Some(rgb(0x2f7cf6)) },
+        "note" => Face { icon: I_NOTE, color: .Some(rgb(0x26a544)) },
+        "secret" => Face { icon: I_SECRETS, color: .Some(rgb(0xc58a1a)) },
+        _ => {
+            let sum: u64 = 0
+            for b in std.bytes.of_str(title) { sum += b.to_u64() }
+            let letter = ""
+            for c in title.trim().chars() {
+                letter.push_char(c)
+                break
+            }
+            let i = sum % (LETTERS.len() + 1)
+            Face { letter: std.text.ascii_upper_str(letter), icon: if letter.is_empty() { I_GLOBE } else { 0 }, color: if i == 0 { .None } else { .Some(rgb(LETTERS[i - 1])) } }
+        },
+    }
+}
+
+/// All entries by title.
+pub fn items_of(state: vault.State) -> Vec<Item> {
+    let out: Vec<Item> = []
+    state.entries.for_each { id, e =>
+        let kind = e.open("kind")
+        let title = e.open("title")
+        let note = match kind {
+            "login" => e.open("username"),
+            "card" => e.open("number"),
+            "secret" => e.open("key"),
+            _ => "Note",
+        }
+        let words = std.text.ascii_lower_str("$title\n$note\n${e.open("urls")}\n${e.open("tags")}\n${e.open("hint")}")
+        out.push(Item { id: id.clone(), kind, face: face_of(e.open("kind"), title), title, note, is_trashed: e.is_trashed(), words })
+    }
+    out.sort_by { a, b => std.text.ascii_lower_str(a.title).cmp(std.text.ascii_lower_str(b.title)) }
+    out
+}
+
+pub fn entry_title(state: vault.State, id: str) -> str { match state.entries.get_view(id) { .Some(e) => e.open("title"), .None => "" } }
+
+pub fn title_now(s: App) -> str { entry_title(s.state, s.selected) }
+
+/// What the `+` makes on a page.
+pub fn kind_of_page(page: Page) -> str { match page { .Cards => "card", .Notes => "note", .Secrets => "secret", _ => "login" } }
+
+pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", _ => "Login" } }
+
+priv fn is_on(page: Page, i: Item) -> bool {
+    if page == .Trash { return i.is_trashed }
+    !i.is_trashed && (page == .All || i.kind == kind_of_page(page))
+}
+
+priv fn count(s: App, page: Page) -> u64 {
+    let n: u64 = 0
+    for i in s.items { if is_on(page, i) { n += 1 } }
+    n
+}
+
+priv fn side_item(s: App, mut v: ui.View<Msg>, page: Page, code: u32, name: str, count: u64) {
+    let k = s.look
+    let on = s.page == page
+    let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(k.fill) } else { .None }, hover_bg: .Some(k.fill) })
+    v.row(name, ui.Box { style: st, w: .Fill, h: px(30.0), gap: 9.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
+        v.on_click(.Go { page })
+        icon(mut v, "i", code, 16.0, k.ink)
+        line_fill(mut v, "l", name, 13.0, if on { MEDIUM } else { SANS }, k.ink)
+        if count > 0 && page == .Approvals {
+            let hot = v.style(ui.Style { radius: 9.0, bg: .Some(k.seal) })
+            v.row("hot", ui.Box { style: hot, w: .Hug, min_w: 18.0, h: px(17.0), align: .Center, justify: .Center, pad: pad_xy(5.0, 0.0) }) { mut v => line(mut v, "n", "$count", 11.0, SANS, rgb(0xffffff)) }
+        } else if count > 0 { line(mut v, "n", "$count", 12.0, SANS, k.dim) }
+        if page == .Settings && has_update(s) {
+            let dot = v.style(ui.Style { radius: 3.5, bg: .Some(k.seal) })
+            v.rect("dot", ui.Box { style: dot, w: px(7.0), h: px(7.0) })
+        }
+    }
+}
+
+pub fn sidebar(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let st = v.style(ui.Style { bg: .Some(k.bar) })
+    v.col("side", ui.Box { style: st, w: px(158.0), h: .Fill, pad: pad(9.0, 42.0, 9.0, 9.0) }) { mut v =>
+        side_item(s, mut v, .All, I_VAULT, "All", count(s, .All))
+        side_item(s, mut v, .Logins, I_GLOBE, "Logins", count(s, .Logins))
+        side_item(s, mut v, .Cards, I_CARD, "Cards", count(s, .Cards))
+        side_item(s, mut v, .Notes, I_NOTE, "Notes", count(s, .Notes))
+        side_item(s, mut v, .Secrets, I_SECRETS, "Secrets", count(s, .Secrets))
+        space(mut v, "gap", 1.0, 16.0)
+        side_item(s, mut v, .Approvals, I_STAMP, "Approvals", waiting(s))
+        side_item(s, mut v, .Devices, I_DEVICES, "Devices", 0)
+        side_item(s, mut v, .Trash, I_TRASH, "Trash", 0)
+        v.rect("grow", ui.Box { w: px(1.0), h: .Fill })
+        if !s.is_online { v.row("off", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v => line(mut v, "t", "Offline", 12.0, SANS, k.dim) } }
+        side_item(s, mut v, .Settings, I_SETTINGS, "Settings", 0)
+    }
+    edge_line(k, mut v, "side-edge")
+}
+
+/// The line between two columns.
+priv fn edge_line(k: Look, mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(k.edge) })
+    v.rect(key, ui.Box { style: st, w: px(1.0), h: .Fill })
+}
+
+/// A row of the middle column.
+pub fn list_row(k: Look, mut v: ui.View<Msg>, i: u64, face: Face, title: str, note: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, bg: if on { .Some(k.fill) } else { .None }, hover_bg: .Some(k.fill) })
+    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(44.0), gap: 10.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        v.on_click(msg.clone())
+        tile(k, mut v, face, 30.0)
+        v.col("t", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            line_fill(mut v, "title", title, 13.0, SANS, k.ink)
+            if !note.is_empty() { line_fill(mut v, "note", note, 12.0, SANS, k.dim) }
+        }
+    }
+}
+
+/// The square button beside a search field.
+pub fn list_add(k: Look, mut v: ui.View<Msg>, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.raise), hover_bg: .Some(k.fill), border: .Some(k.edge), border_w: 1.0 })
+    v.row("add", ui.Box { style: st, w: px(33.0), h: px(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "i", I_PLUS, 15.0, k.dim)
+    }
+}
+
+pub fn list_column(s: App, mut v: ui.View<Msg>) {
+    if s.page == .Settings { return }
+    let k = s.look
+    v.col("list", ui.Box { w: px(212.0), h: .Fill, gap: 8.0, pad: pad(8.0, 10.0, 8.0, 0.0) }) { mut v =>
+        match s.page {
+            .Approvals => ask_list(s, mut v),
+            .Devices => device_list(s, mut v),
+            _ => {
+                v.row("top", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+                    framed_field(k, mut v, "search", I_SEARCH, "Search", s.search, 30.0, |move t| .Search { text: t })
+                    if s.page != .Trash { list_add(k, mut v, if s.page == .All { .Menu { name: "new" } } else { .Form { m: .New { kind: kind_of_page(s.page) } } }) }
+                }
+                if s.menu == "new" { menu(k, mut v, 140.0, [(kind_name(n), false, .Form { m: .New { kind: n.clone() } }) for n in ["login", "card", "note", "secret"]]) }
+                entry_rows(s, mut v)
+            },
+        }
+    }
+    edge_line(k, mut v, "list-edge")
+}
+
+priv fn entry_rows(s: App, mut v: ui.View<Msg>) {
+    let words = std.text.ascii_lower_str(s.search.trim())
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let n: u64 = 0
+        for item in s.items {
+            if !is_on(s.page, item) || !item.words.contains(words) { continue }
+            list_row(s.look, mut v, n, item.face, item.title, item.note, item.id == s.selected, .Select { id: item.id.clone() })
+            n += 1
+        }
+        if n == 0 { nothing(s.look, mut v, if words.is_empty() { "Nothing here" } else { "Nothing found" }) }
+        space(mut v, "end", 1.0, 8.0)
+    }
+}
+
+pub fn nothing(k: Look, mut v: ui.View<Msg>, text: str) {
+    v.row("nothing", ui.Box { w: .Fill, h: px(60.0), align: .Center, justify: .Center }) { mut v => line(mut v, "t", text, 13.0, SANS, k.dim) }
+}

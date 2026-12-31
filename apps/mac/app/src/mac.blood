@@ -1,0 +1,97 @@
+/// What the app asks of macOS: `native/mac.m`, and the services over it.
+namespace app
+
+pub shareable extern service Native {
+    priv fn bell() -> i32 = "inkan_bell";
+    priv fn bell_take() -> u64 = "inkan_bell_take";
+    /// Wakes the window's loop, from any task.
+    pub fn ring() = "inkan_ring";
+    priv fn buf_len(handle: u64) -> u64 = "inkan_buf_len";
+    priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
+    priv fn event(mut out: [u8]) -> u64 = "inkan_mac_event";
+    pub fn is_dark() -> u32 = "inkan_mac_is_dark";
+    /// Puts the seal, which is in this font, into the menu bar.
+    pub fn start(font: [u8]) = "inkan_mac_start";
+    /// How many requests wait, beside the seal.
+    pub fn count(count: u32) = "inkan_mac_count";
+    priv fn place(width: f32, height: f32, mut out: [f32]) = "inkan_mac_place";
+    /// Gives new windows what Blood's UI leaves out.
+    pub fn dress() = "inkan_mac_dress";
+    pub fn show() = "inkan_mac_show";
+    pub fn copy(text: [u8]) -> i64 = "inkan_mac_copy";
+    pub fn uncopy(copy: i64) = "inkan_mac_uncopy";
+    priv fn qr(text: [u8], mut out: [u8]) -> u32 = "inkan_mac_qr";
+    priv fn keep(path: [u8], secret: [u8]) -> i32 = "inkan_mac_keep";
+    priv fn open(path: [u8], reason: [u8], mut out: [u8]) -> i64 = "inkan_mac_open";
+    priv fn forget(path: [u8]) -> i32 = "inkan_mac_forget";
+}
+
+/// The descriptor that turns readable when `ring` was called or macOS has news.
+pub fn bell() -> i32 needs { Native } { Native.bell() }
+
+/// Answers the bell, and tells what happened outside the window: `bar`, `open`, `quit`, `away`, `look` or `link URL`.
+pub fn heard() -> Vec<str> needs { Native } {
+    // What is in the reply are the jobs that ended, which others wait for.
+    let handle = Native.bell_take()
+    let reply: Vec<u8> = Vec.zeroed_u8(Native.buf_len(handle))
+    let _ = Native.buf_take(handle, mut reply.slice_mut(0, reply.len()))
+    let out: Vec<str> = []
+    let text: Vec<u8> = Vec.zeroed_u8(8192)
+    loop {
+        let n = Native.event(mut text.slice_mut(0, text.len()))
+        if n == 0 { return out }
+        out.push(std.text.from_utf8_lossy(text.view_of()[0..n]))
+    }
+}
+
+/// Where the popover's lower left corner goes.
+pub fn popover_place(size: ui.Size) -> ui.app.Point needs { Native } {
+    let at: Vec<f32> = Vec.filled(2, 0.0)
+    Native.place(size.w, size.h, mut at.slice_mut(0, 2))
+    ui.app.Point { x: at[0], y: at[1] }
+}
+
+/// A QR code's modules, row by row, and how many are in a row.
+pub struct Qr { pub side: u64 = 0, pub dark: Vec<bool> = [] }
+
+pub fn qr_of(text: str) -> Qr needs { Native } {
+    let out: Vec<u8> = Vec.zeroed_u8(40000)
+    let side = Native.qr(std.bytes.of_str(text), mut out.slice_mut(0, out.len())).to_u64()
+    Qr { side, dark: [out[i] == 1 for i in 0..side * side] }
+}
+
+/// Where this Mac keeps the vault's and the owner's secrets.
+pub shareable service Enclave {
+    /// Asks nobody.
+    fn keep(keys: vault.Keys) fails { vault.Problem }
+    /// Asks for Touch ID or the Mac's password, and waits. `reason` ends the system's sentence "Inkan is trying to".
+    /// Fails without a message when it was cancelled.
+    fn open(reason: str) -> vault.Keys fails { vault.Problem }
+    fn forget() fails { vault.Problem }
+}
+
+priv fn refused(status: i64) -> vault.Problem {
+    vault.problem(match status {
+        1 => "",
+        2 => "Set a password for this Mac first",
+        _ => "Touch ID did not work",
+    })
+}
+
+/// The Secure Enclave, with its file at `path`.
+pub layer Enclave.Live(path: str): Enclave needs { Native } {
+    fn keep(keys: vault.Keys) fails { vault.Problem } {
+        let status = Native.keep(std.bytes.of_str(path), std.bytes.of_str(keys.to_text()))
+        if status != 0 { fail refused(status.to_i64()) }
+    }
+    fn open(reason: str) -> vault.Keys fails { vault.Problem } {
+        let out: Vec<u8> = Vec.zeroed_u8(1024)
+        let n = Native.open(std.bytes.of_str(path), std.bytes.of_str(reason), mut out.slice_mut(0, out.len()))
+        if n < 0 { fail refused(-n) }
+        vault.Keys.from_text(std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]))?
+    }
+    fn forget() fails { vault.Problem } {
+        let status = Native.forget(std.bytes.of_str(path))
+        if status != 0 { fail refused(status.to_i64()) }
+    }
+}

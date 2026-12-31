@@ -1,0 +1,310 @@
+/// The app's design: its colours, typefaces and icons, and the controls that the pages share.
+namespace app
+
+// Font slots, registered at startup from the bundled files.
+pub const SANS: u8 = 16u8
+pub const MEDIUM: u8 = 17u8
+pub const SEMIBOLD: u8 = 18u8
+pub const MONO: u8 = 19u8
+pub const ICONS: u8 = 20u8
+
+// Code points of `apps/mac/icons.ttf`, as `scripts/icon-font.py` prints them.
+pub const I_DEVICES: u32 = 0xf103
+pub const I_LAPTOP: u32 = 0xf108
+pub const I_SEARCH: u32 = 0xf10e
+pub const I_SECRETS: u32 = 0xf10f
+pub const I_SERVER: u32 = 0xf110
+pub const I_SETTINGS: u32 = 0xf111
+pub const I_TERMINAL: u32 = 0xf115
+pub const I_BACK: u32 = 0xf117
+pub const I_CARD: u32 = 0xf118
+pub const I_CHECK: u32 = 0xf119
+pub const I_CHEVRON: u32 = 0xf11a
+pub const I_CLIP: u32 = 0xf11b
+pub const I_COPY: u32 = 0xf11c
+pub const I_DOTS: u32 = 0xf11d
+pub const I_EYE: u32 = 0xf11e
+pub const I_FINGER: u32 = 0xf11f
+pub const I_GLOBE: u32 = 0xf120
+pub const I_LINK: u32 = 0xf121
+pub const I_NOTE: u32 = 0xf122
+pub const I_PLUS: u32 = 0xf123
+pub const I_REFRESH: u32 = 0xf124
+pub const I_SEAL: u32 = 0xf125
+pub const I_SORT: u32 = 0xf126
+pub const I_STAMP: u32 = 0xf127
+pub const I_TRASH: u32 = 0xf128
+pub const I_VAULT: u32 = 0xf129
+pub const I_X: u32 = 0xf12a
+
+/// The colours of one appearance, named as in `docs/mockups`.
+@derive(Copy)
+pub struct Look {
+    pub is_dark: bool
+    pub page: ui.Color
+    pub raise: ui.Color
+    pub ink: ui.Color
+    pub dim: ui.Color
+    pub edge: ui.Color
+    pub fill: ui.Color
+    pub blue: ui.Color
+    pub seal: ui.Color
+    pub ok: ui.Color
+    pub bar: ui.Color
+    pub button: ui.Color
+    pub button_ink: ui.Color
+    pub veil: ui.Color
+}
+
+pub fn Look.of(is_dark: bool) -> Look {
+    if is_dark {
+        return Look {
+            is_dark, page: rgb(0x0b0b0c), raise: rgb(0x1a1a1c), ink: rgb(0xf4f4f5), dim: rgb(0x98989f), edge: rgb(0x38383a),
+            fill: rgb(0x2c2c2f), blue: rgb(0x5b9bff), seal: rgb(0xe2523c), ok: rgb(0x3cc45c), bar: rgb(0x151517),
+            button: rgb(0xf4f4f5), button_ink: rgb(0x141414), veil: rgba(0x000000, 0.6)
+        }
+    }
+    Look {
+        is_dark, page: rgb(0xfcfcfc), raise: rgb(0xffffff), ink: rgb(0x141414), dim: rgb(0x8a8a8f), edge: rgb(0xe4e4e5),
+        fill: rgb(0xececee), blue: rgb(0x2f7cf6), seal: rgb(0xd5402b), ok: rgb(0x26a544), bar: rgb(0xf3f3f4),
+        button: rgb(0x141414), button_ink: rgb(0xffffff), veil: rgba(0x000000, 0.28)
+    }
+}
+
+pub fn rgb(c: u32) -> ui.Color { rgba(c, 1.0) }
+
+pub fn rgba(c: u32, alpha: f32) -> ui.Color {
+    ui.Color.srgb(((c >> 16) & 0xff).to_u8(), ((c >> 8) & 0xff).to_u8(), (c & 0xff).to_u8(), alpha)
+}
+
+/// The line height is the typeface's own. Said outright, a line that borrows glyphs from a taller font takes no more.
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font { line_height: size * (if face == MONO { 1.32 } else { 1.21 }), ..ui.Font.sized(size, face) } }
+
+pub fn pad(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }
+pub fn pad_xy(x: f32, y: f32) -> ui.Insets { ui.Insets { left: x, top: y, right: x, bottom: y } }
+pub fn px(pt: f32) -> ui.Sizing { .Fixed { pt } }
+
+/// One line of text, as wide as it is.
+pub fn line(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(color) })
+    v.text_box(key, s, .Hug, px(size * 1.5), st)
+}
+
+/// One line that takes the room there is, and is cut off with an ellipsis.
+pub fn line_fill(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(color) })
+    v.text_box(key, s, .Fill, px(size * 1.5), st)
+}
+
+/// `line_fill` at the right end of its room.
+pub fn line_end(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(color), text_align: .Some(.Right) })
+    v.text_box(key, s, .Fill, px(size * 1.5), st)
+}
+
+/// Text that wraps in its container.
+pub fn paragraph(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(color) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, code: u32, size: f32, color: ui.Color) {
+    let glyph = ""
+    glyph.push_char(std.text.Char(code))
+    let st = v.style(ui.Style { font: ui.Font { size_pt: size, face: ICONS, align: .Center, explicit_face: true }, color: .Some(color) })
+    v.text_box(key, glyph, px(size + 2.0), px(size + 2.0), st)
+}
+
+pub fn space(mut v: ui.View<Msg>, key: str, w: f32, h: f32) { v.rect(key, ui.Box { w: px(w), h: px(h) }) }
+
+/// Pushes what follows to the end of a row.
+pub fn grow(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fill, h: px(1.0) }) }
+
+/// The seal on its disc.
+pub fn seal(k: Look, mut v: ui.View<Msg>, key: str, side: f32) {
+    let st = v.style(ui.Style { radius: side / 2.0, bg: .Some(k.seal) })
+    v.row(key, ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", I_SEAL, side * 0.62, rgb(0xffffff)) }
+}
+
+/// The square in front of an entry: a letter, or an icon.
+pub fn tile(k: Look, mut v: ui.View<Msg>, face: Face, side: f32) {
+    let st = v.style(ui.Style { radius: side * 0.27, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0 })
+    let color = face.color ?? k.ink
+    v.row("tile", ui.Box { style: st, w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v =>
+        if face.icon != 0 { icon(mut v, "i", face.icon, side * 0.55, color) } else { line(mut v, "t", face.letter, side * 0.43, SEMIBOLD, color) }
+    }
+}
+
+/// An icon that does something.
+pub fn icon_button(k: Look, mut v: ui.View<Msg>, key: str, code: u32, size: f32, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(k.fill) })
+    v.row(key, ui.Box { style: st, w: px(size + 7.0), h: px(size + 7.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "i", code, size, k.dim)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ButtonKind {
+    /// What the screen is for.
+    Go
+    No
+    Danger
+    /// Only its words.
+    Bare
+}
+
+/// A labelled button with an icon, or 0 for none. One that is not enabled fades and does nothing.
+pub fn button(k: Look, mut v: ui.View<Msg>, key: str, label: str, code: u32, kind: ButtonKind, w: ui.Sizing, enabled: bool, move msg: Msg) {
+    let (bg, ink) = match kind {
+        .Go => (k.button, k.button_ink),
+        .No => (k.fill, k.ink),
+        .Danger => (k.fill, k.seal),
+        .Bare => (rgba(0x000000, 0.0), k.dim),
+    }
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(bg), hover_bg: .Some(bg), hover_opacity: .Some(if enabled { 0.85 } else { 0.4 }), opacity: if enabled { 1.0 } else { 0.4 } })
+    v.row(key, ui.Box { style: st, w, h: px(33.0), gap: 7.0, align: .Center, justify: .Center, pad: pad_xy(if kind == .Bare { 0.0 } else { 18.0 }, 0.0) }) { mut v =>
+        if enabled { v.on_click(msg.clone()) }
+        if code != 0 { icon(mut v, "i", code, 17.0, ink) }
+        line(mut v, "l", label, 13.0, if kind == .Bare { MEDIUM } else { SEMIBOLD }, ink)
+    }
+}
+
+/// A frame around rows. It takes no height of its own.
+@inline
+pub fn card(k: Look, mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0, clip_children: true })
+    v.col(key, ui.Box { style: st, w: .Fill, pad: pad_xy(1.0, 1.0) }, body)
+}
+
+/// A row of a card, under a line unless it is the first.
+@inline
+pub fn row(k: Look, mut v: ui.View<Msg>, key: str, is_first: bool, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        rule(k, mut v, is_first)
+        v.row("r", ui.Box { w: .Fill, min_h: 38.0, gap: 9.0, align: .Center, pad: pad_xy(13.0, 4.0) }, body)
+    }
+}
+
+/// `row` that does something when pressed.
+@inline
+pub fn row_button(k: Look, mut v: ui.View<Msg>, key: str, is_first: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        rule(k, mut v, is_first)
+        let st = v.style(ui.Style { hover_bg: .Some(k.fill) })
+        v.row("r", ui.Box { style: st, w: .Fill, min_h: 38.0, gap: 9.0, align: .Center, pad: pad_xy(13.0, 4.0) }) { mut v =>
+            v.on_click(msg.clone())
+            body(mut v)
+        }
+    }
+}
+
+priv fn rule(k: Look, mut v: ui.View<Msg>, is_first: bool) {
+    if is_first { return }
+    let st = v.style(ui.Style { bg: .Some(k.edge) })
+    v.row("rule", ui.Box { w: .Fill, h: px(1.0), pad: pad(13.0, 0.0, 0.0, 0.0) }) { mut v => v.rect("l", ui.Box { style: st, w: .Fill, h: px(1.0) }) }
+}
+
+/// A row with a name and what it says.
+pub fn fact(k: Look, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, value: str, face: u8) {
+    row(k, mut v, key, is_first) { mut v =>
+        line(mut v, "n", name, 13.0, SANS, k.ink)
+        line_end(mut v, "v", value, if face == MONO { 12.0 } else { 13.0 }, face, k.dim)
+    }
+}
+
+/// The words over a card.
+pub fn heading(k: Look, mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, pad: pad(2.0, 4.0, 2.0, 6.0) }) { mut v => line(mut v, "t", text, 12.0, MEDIUM, k.dim) }
+}
+
+/// A one-line input without a frame. `is_secret` shows dots.
+pub fn field(k: Look, mut v: ui.View<Msg>, key: str, hint: str, value: str, face: u8, is_secret: bool, change: |move str| -> Msg) {
+    let shown = if is_secret { dots(value) } else { value.clone() }
+    v.stack(key, ui.Box { w: .Fill, h: px(24.0) }) { mut v =>
+        if value.is_empty() { v.row("behind", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => line_fill(mut v, "hint", hint, 13.0, face, k.dim) } }
+        v.row("front", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            let none = rgba(0x000000, 0.0)
+            let st = v.style(ui.Style { pad: pad_xy(0.0, 3.0), font: font(13.0, face), color: .Some(k.ink), caret_ink: .Some(k.ink), bg: .Some(none), hover_bg: .Some(none), pressed_bg: .Some(none) })
+            v.field("field", "", shown, ui.FieldSpec { w: .Fill, h: px(22.0), style: st }, |move t| change(if is_secret { undotted(value, t) } else { t }))
+        }
+    }
+}
+
+/// `field` in a frame, with an icon in front.
+pub fn framed_field(k: Look, mut v: ui.View<Msg>, key: str, code: u32, hint: str, value: str, h: f32, change: |move str| -> Msg) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0 })
+    v.row(key, ui.Box { style: st, w: .Fill, h: px(h), gap: 7.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+        if code != 0 { icon(mut v, "i", code, 15.0, k.dim) }
+        field(k, mut v, "in", hint, value, SANS, false, change)
+    }
+}
+
+pub fn dots(text: str) -> str {
+    let out = ""
+    for _ in text.chars() { out.push("•") }
+    out
+}
+
+/// What `old` became when its dots were edited to `typed`.
+priv fn undotted(old: str, typed: str) -> str {
+    let before: u64 = 0
+    let after: u64 = 0
+    let added = ""
+    for c in typed.chars() {
+        if c != 0x2022 { added.push_char(c) } else if added.is_empty() { before += 1 } else { after += 1 }
+    }
+    let kept: Vec<std.text.Char> = [c for c in old.chars()]
+    // Without new letters nothing tells which dots are gone, so the last ones are.
+    if added.is_empty() { after = 0 }
+    let out = ""
+    for i in 0..std.num.min(before, kept.len()) { out.push_char(kept[i]) }
+    out.push(added)
+    for i in (kept.len() - std.num.min(after, kept.len()))..kept.len() { out.push_char(kept[i]) }
+    out
+}
+
+/// A row of choices where one is on.
+pub fn segments(k: Look, mut v: ui.View<Msg>, key: str, labels: [str], current: u64, pick: |u64| -> Msg) {
+    let track = v.style(ui.Style { radius: 9.0, bg: .Some(k.fill) })
+    v.row(key, ui.Box { style: track, w: .Fill, h: px(30.0), align: .Center, pad: pad_xy(3.0, 3.0) }) { mut v =>
+        for i in 0..labels.len() {
+            let st = v.style(ui.Style { radius: 7.0, bg: if i == current { .Some(k.raise) } else { .None } })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(pick(i))
+                line(mut v, "l", labels[i], 12.0, MEDIUM, k.ink)
+            }
+        }
+    }
+}
+
+pub fn toggle(k: Look, mut v: ui.View<Msg>, key: str, on: bool, move msg: Msg) {
+    let track = v.style(ui.Style { radius: 9.0, bg: .Some(if on { k.ok } else { k.fill }) })
+    v.row(key, ui.Box { style: track, w: px(32.0), h: px(18.0), pad: pad_xy(2.0, 2.0), justify: if on { .End } else { .Start }, align: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        let knob = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0xffffff)), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.15 })
+        v.rect("knob", ui.Box { style: knob, w: px(14.0), h: px(14.0) })
+    }
+}
+
+/// A list that floats under what was declared last and takes no room. `lines` are what to choose from, each with
+/// whether it is on.
+pub fn menu(k: Look, mut v: ui.View<Msg>, width: f32, lines: Vec<(str, bool, Msg)>) {
+    v.row("anchor", ui.Box { w: .Fill, h: px(0.0), justify: .End }) { mut v =>
+        let top = v.style(ui.Style { overlay: true })
+        v.col("float", ui.Box { style: top, w: px(width), min_w: width, pad: pad(0.0, 4.0, 0.0, 0.0) }) { mut v =>
+            let st = v.style(ui.Style { radius: 10.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.2 })
+            v.col("menu", ui.Box { style: st, w: .Fill, pad: pad_xy(5.0, 5.0) }) { mut v =>
+                for i in 0..lines.len() {
+                    let (label, on, msg) = lines[i]
+                    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.fill) })
+                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(28.0), gap: 8.0, align: .Center, pad: pad_xy(8.0, 0.0) }) { mut v =>
+                        v.on_click(msg.clone())
+                        line_fill(mut v, "l", label, 13.0, SANS, k.ink)
+                        if on { icon(mut v, "on", I_CHECK, 14.0, k.ink) }
+                    }
+                }
+            }
+        }
+    }
+}

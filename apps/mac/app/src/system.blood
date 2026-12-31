@@ -1,0 +1,44 @@
+/// What the app asks of the machine: opening links and files, choosing one, and alerts.
+namespace app
+
+priv fn failed_to(what: str, e: ui.desktop.Error) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("Cannot $what: $e") }
+
+pub fn open_url(url: str) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } { ui.desktop.open_url(url) catch { e => failed_to("open $url", e) } }
+}
+
+/// Shows a file in the Finder.
+pub fn show_file(path: str) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } { ui.desktop.reveal_file(path) catch { e => failed_to("show $path", e) } }
+}
+
+/// The file chosen in the system's panel, or none.
+pub fn pick_file() -> Option<str> needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } {
+        let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {}) catch { e => {
+            failed_to("choose a file", e)
+            return .None
+        } }
+        match paths { .Some(p) => p.get_cloned(0), .None => .None }
+    }
+}
+
+/// Raises an alert about a request. macOS asks its owner about alerts the first time.
+pub fn raise_alert(title: str, body: str) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { ui.desktop.Host.Live } {
+        ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: body.clone(), identifier: .Some("request") }) catch { e => failed_to("raise an alert", e) }
+    }
+}
+
+/// Whether an alert was pressed.
+pub fn was_alert_pressed() -> bool needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+    if !(std.os.target() is .MacOs) { return false }
+    provide { ui.desktop.Host.Live } {
+        let pressed = ui.desktop.poll_notification_click() catch { e => {
+            failed_to("read alerts", e)
+            return false
+        } }
+        pressed.is_some()
+    }
+}

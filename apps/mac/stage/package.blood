@@ -1,0 +1,20 @@
+/// The app with made-up data and a primary of its own, for checks without a Mac: it draws itself into PNGs.
+Package {
+    name: "stage"
+    src: "src"
+    entry: "stage.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "app", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "approval", caps: [.Clock] }
+        Dep { name: "crypto" }
+        Dep { name: "db", caps: [.Clock] }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sync", caps: [.Clock] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+        Dep { name: "vault", caps: [.Clock] }
+    ]
+}

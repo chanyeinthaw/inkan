@@ -1,0 +1,100 @@
+/// Settings: the recovery phrase, and updates of the app.
+namespace app
+
+pub struct Settings {
+    /// Whether to follow stable releases, or every build.
+    pub is_stable: bool = false
+    /// The newest release, or empty while none is known.
+    pub latest: str = ""
+    pub is_looking: bool = false
+    pub is_updating: bool = false
+    /// When to look again, in milliseconds.
+    pub look_at: i64 = 0
+    /// Whether the channel has to be saved.
+    pub is_changed: bool = false
+}
+
+/// What is kept between runs.
+@derive(std.Json)
+priv struct Kept { priv is_stable: bool }
+
+priv fn settings_file(home: str) -> str { "$home/settings.json" }
+
+/// Until a channel is chosen it is the one that this app is from.
+pub fn settings_load(mut s: App, home: str) needs { std.sys.Fs } {
+    s.settings.is_stable = !VERSION.contains("-")
+    let text = std.sys.Fs.read_text(settings_file(home)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
+    let kept = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => return }
+    s.settings.is_stable = kept.is_stable
+}
+
+pub fn settings_save(mut s: App, home: str) needs { std.sys.Fs } {
+    s.settings.is_changed = false
+    std.sys.Fs.write_atomic(settings_file(home), std.bytes.of_str(std.json.encode(Kept { is_stable: s.settings.is_stable }))) catch { std.sys.IoError { .. } => notify(mut s, "Cannot save the settings") }
+}
+
+pub enum SettingsMsg { ChangePhrase, Channel { is_stable: bool }, Look, Update }
+
+priv const DAY: i64 = 86_400_000
+
+pub fn has_update(s: App) -> bool { VERSION != "0.0.0" && updates.newer(s.settings.latest, VERSION) }
+
+/// Looks for a release once a day.
+pub fn settings_tick(mut s: App) {
+    if VERSION == "0.0.0" || s.now < s.settings.look_at { return }
+    look(mut s)
+}
+
+priv fn look(mut s: App) {
+    s.settings.look_at = s.now + DAY
+    s.settings.is_looking = true
+    ask_for(mut s, .Newest { is_stable: s.settings.is_stable })
+}
+
+pub fn settings_update(mut s: App, m: SettingsMsg) {
+    match m {
+        .ChangePhrase => {
+            s.phrase = Phrase { is_changing: true }
+            ask_for(mut s, .NewPhrase)
+        },
+        .Channel { is_stable } => {
+            s.settings.is_stable = is_stable
+            s.settings.is_changed = true
+            s.settings.latest = ""
+            look(mut s)
+        },
+        .Look => look(mut s),
+        .Update => {
+            if is_busy(s) { return }
+            s.settings.is_updating = true
+            ask_for(mut s, .Update { version: s.settings.latest.clone() })
+        },
+    }
+}
+
+pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", if s.phrase.is_changing { "New Phrase" } else { "Settings" }, 17.0, SEMIBOLD, k.ink) }
+        v.col("column", ui.Box { w: .Fill, max_w: 460.0, gap: 14.0 }) { mut v =>
+            if s.phrase.is_changing { return phrase_page(s, mut v) }
+            card(k, mut v, "phrase") { mut v =>
+                row(k, mut v, "r", true) { mut v =>
+                    line_fill(mut v, "n", "Recovery phrase", 13.0, SANS, k.ink)
+                    small_button(k, mut v, "change", "Change", .Settings { m: .ChangePhrase })
+                }
+            }
+            card(k, mut v, "version") { mut v =>
+                row(k, mut v, "r", true) { mut v =>
+                    line_fill(mut v, "n", "Version", 13.0, SANS, k.ink)
+                    line(mut v, "v", VERSION, 13.0, SANS, k.dim)
+                    if s.settings.is_updating && is_busy(s) { line(mut v, "wait", "Updating…", 13.0, SANS, k.dim) } else if has_update(s) { small_button(k, mut v, "update", "Update to ${s.settings.latest}", .Settings { m: .Update }) } else if s.settings.is_looking { line(mut v, "wait", "Looking…", 13.0, SANS, k.dim) } else { small_button(k, mut v, "look", "Look for Updates", .Settings { m: .Look }) }
+                }
+                row(k, mut v, "channel", false) { mut v =>
+                    line_fill(mut v, "n", "Channel", 13.0, SANS, k.ink)
+                    v.row("pick", ui.Box { w: px(150.0) }) { mut v => segments(k, mut v, "s", ["Stable", "Latest"], if s.settings.is_stable { 0 } else { 1 }, |i| .Settings { m: .Channel { is_stable: i == 0 } }) }
+                }
+            }
+        }
+    }
+}

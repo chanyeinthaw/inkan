@@ -1,0 +1,285 @@
+/// The page of one entry: its fields, how agents may read it, its history and its files.
+namespace app
+
+pub fn field_label(name: str) -> str {
+    match name {
+        "title" => "Name",
+        "urls" => "Website",
+        "otp" => "Code",
+        "cvv" => "CVV",
+        "key" => "Path",
+        "agents" => "Agents",
+        _ => capital(name),
+    }
+}
+
+priv fn capital(name: str) -> str {
+    if name.is_empty() { return "" }
+    let first = name.byte(0)
+    if first < 'a' || first > 'z' { return name.clone() }
+    let out = ""
+    out.push_char(std.text.Char(first.to_u32() - 32))
+    out.push(name[1..])
+    out
+}
+
+/// The fields that a page shows of a kind, in this order. Others follow.
+pub fn fields_of(kind: str) -> Vec<str> {
+    match kind {
+        "login" => ["username", "password", "otp", "urls"],
+        "card" => ["number", "expiry", "cvv", "holder"],
+        "secret" => ["key", "value", "hint"],
+        _ => [],
+    }
+}
+
+/// Fields that have their own place on the page.
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") }
+
+pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
+    for c in values { if c.name == name { return .Some(c.value.clone()) } }
+    .None
+}
+
+/// A code as people read it, and how many seconds it is good for.
+pub fn code_at(address: str, now: i64) -> (str, u64) {
+    let c = try { logins.code(logins.parse(address)?, now.to_u64())? } catch { _ => return ("", 0) }
+    (c.code, c.seconds_left)
+}
+
+pub fn code_now(address: str) -> (str, u64) needs { std.sys.Clock } { code_at(address, vault.now()) }
+
+priv fn device_or_owner(s: App, id: str) -> str { if id == s.me { "This Mac" } else { device_name(s, id) } }
+
+pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
+    if s.form is .Some(f) { return form_draw(s, mut v, f) }
+    let .Some(e) = s.state.entries.get_view(s.selected) else { return }
+    if s.in_history { return history_draw(s, mut v, e) }
+    let k = s.look
+    let kind = e.open("kind")
+    let title = e.open("title")
+    let values: Vec<Change> = match s.shown { .Some(w) => if w.entry == s.selected { w.values.clone() } else { [] }, .None => [] }
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
+            tile(k, mut v, face_of(kind, title), 36.0)
+            line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
+            icon_button(k, mut v, "more", I_DOTS, 18.0, .Menu { name: "more" })
+        }
+        if s.menu == "more" { menu(k, mut v, 160.0, actions(e.is_trashed(), s.selected)) }
+        conflicts_draw(s, mut v, e)
+        let names = [n.clone() for n in fields_of(kind) if is_there(e, n)]
+        for n in e.fields.keys() { if !is_placed(n) && !names.contains(n) && is_there(e, n) { names.push(n.clone()) } }
+        if !names.is_empty() {
+            card(k, mut v, "fields") { mut v => for i in 0..names.len() { field_draw(s, mut v, e, names[i], i == 0, values) } }
+        }
+        if is_there(e, "note") { note_draw(s, mut v, value_of(values, "note")) }
+        if e.is_trashed() { return }
+        card(k, mut v, "more-card") { mut v =>
+            row_button(k, mut v, "agents", true, .Menu { name: "agents" }) { mut v =>
+                line(mut v, "n", "Agents", 13.0, SANS, k.ink)
+                line_end(mut v, "v", agents_text(s, e.open("agents")), 13.0, SANS, k.dim)
+                icon(mut v, "i", I_SORT, 14.0, k.dim)
+            }
+            row_button(k, mut v, "history", false, .History { on: true }) { mut v =>
+                line(mut v, "n", "History", 13.0, SANS, k.ink)
+                line_end(mut v, "v", "${changes_of(e).len()}", 13.0, SANS, k.dim)
+                icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
+            }
+        }
+        if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e.open("agents"))) }
+        files_draw(s, mut v, e)
+    }
+}
+
+priv fn actions(is_trashed: bool, id: str) -> Vec<(str, bool, Msg)> {
+    if is_trashed { return [("Put Back", false, .Trash { on: false }), ("Delete for Good", false, .Ask { what: .Erase { id: id.clone() } })] }
+    [("Edit", false, .Form { m: .Edit }), ("Add File", false, .AddFile), ("Move to Trash", false, .Trash { on: true })]
+}
+
+/// Whether a field has something in it.
+priv fn is_there(e: vault.Entry, name: str) -> bool {
+    let .Some(f) = e.fields.get_view(name) else { return false }
+    let .Some(v) = f.current() else { return false }
+    !v.value.sealed.is_empty() || !(v.value.open ?? "").is_empty()
+}
+
+priv fn is_sealed(e: vault.Entry, name: str) -> bool {
+    let .Some(f) = e.fields.get_view(name) else { return false }
+    f.current() is .Some(v) && !v.value.sealed.is_empty()
+}
+
+priv fn field_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry, name: str, is_first: bool, values: Vec<Change>) {
+    let k = s.look
+    let open = e.open(name)
+    row(k, mut v, name, is_first) { mut v =>
+        line(mut v, "n", field_label(name), 13.0, SANS, k.ink)
+        if !is_sealed(e, name) {
+            if name == "urls" { return sites_draw(k, mut v, open) }
+            line_end(mut v, "v", open, 13.0, SANS, k.dim)
+            return icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: open.clone() })
+        }
+        let found = value_of(values, name)
+        if found.is_none() {
+            line_end(mut v, "v", if open.is_empty() { "•••••••••••" } else { open }, 13.0, SANS, k.dim)
+            icon_button(k, mut v, "eye", I_EYE, 16.0, .Show)
+            return icon_button(k, mut v, "copy", I_COPY, 15.0, .CopyField { field: name.clone() })
+        }
+        let value = found ?? ""
+        let (code, left) = if name == "otp" { code_at(value, s.now) } else { ("", 0u64) }
+        if name == "otp" {
+            let half = code.len() / 2
+            line_end(mut v, "v", if code.is_empty() { "Not a code" } else { "${code[0..half]} ${code[half..]}" }, 13.0, MONO, k.ink)
+            v.row("left", ui.Box { w: px(17.0), justify: .End }) { mut v => line(mut v, "t", "$left", 13.0, SANS, k.ink) }
+        } else { line_end(mut v, "v", value, 13.0, MONO, k.ink) }
+        let text = if name == "otp" { code } else { value }
+        icon_button(k, mut v, "eye", I_EYE, 16.0, .Hide)
+        icon_button(k, mut v, "copy", I_COPY, 15.0, .CopySecret { text: text.clone() })
+    }
+}
+
+priv fn sites_draw(k: Look, mut v: ui.View<Msg>, urls: str) {
+    v.col("sites", ui.Box { w: .Fill, align: .End }) { mut v =>
+        let lines = urls.lines()
+        for i in 0..lines.len() {
+            let url = lines[i].trim().clone()
+            v.row_ix(i, ui.Box { w: .Hug, h: px(22.0), align: .Center }) { mut v =>
+                v.on_click(.OpenUrl { url: if url.contains("://") { url.clone() } else { "https://$url" } })
+                line(mut v, "t", host_of(url), 13.0, SANS, k.dim)
+            }
+        }
+    }
+}
+
+priv fn note_draw(s: App, mut v: ui.View<Msg>, text: Option<str>) {
+    let k = s.look
+    card(k, mut v, "note") { mut v =>
+        row(k, mut v, "head", true) { mut v =>
+            line(mut v, "n", "Note", 13.0, SANS, k.ink)
+            line_end(mut v, "v", if text.is_some() { "" } else { "•••••••••••" }, 13.0, SANS, k.dim)
+            icon_button(k, mut v, "eye", I_EYE, 16.0, if text.is_some() { .Hide } else { .Show })
+            icon_button(k, mut v, "copy", I_COPY, 15.0, match text { .Some(t) => .CopySecret { text: t.clone() }, .None => .CopyField { field: "note" } })
+        }
+        if text is .Some(t) { row(k, mut v, "text", false) { mut v => paragraph(mut v, "t", t, 13.0, SANS, k.ink) } }
+    }
+}
+
+priv fn conflicts_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry) {
+    let k = s.look
+    let names = e.conflicts()
+    for i in 0..names.len() {
+        let name = names[i]
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        card(k, mut v, "conflict-$name") { mut v =>
+            row(k, mut v, "t", true) { mut v => line_fill(mut v, "t", "${field_label(name)} changed twice", 13.0, MEDIUM, k.seal) }
+            for id in f.heads {
+                let .Some(x) = s.state.version(e.id, name, id) else { continue }
+                row(k, mut v, id, false) { mut v =>
+                    line(mut v, "v", version_text(x), 13.0, SANS, k.ink)
+                    line_end(mut v, "by", "${device_or_owner(s, x.by)} · ${moment(s, x.at)}", 12.0, SANS, k.dim)
+                    small_button(k, mut v, "keep", "Keep", .Restore { field: name.clone(), version: id.clone() })
+                }
+            }
+        }
+    }
+}
+
+/// A word that does something, at the end of a row.
+pub fn small_button(k: Look, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(k.fill), hover_opacity: .Some(0.8) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: px(24.0), align: .Center, pad: pad_xy(10.0, 0.0) }) { mut v =>
+        v.on_click(msg.clone())
+        line(mut v, "l", label, 12.0, MEDIUM, k.ink)
+    }
+}
+
+priv fn version_text(x: vault.Version) -> str {
+    let open = (x.value.open ?? "").clone()
+    if !open.is_empty() { return if open.starts_with("{") { file_name(open) } else { open } }
+    if x.value.sealed.is_empty() { "Empty" } else { "•••••••••••" }
+}
+
+priv fn file_name(note: str) -> str { match (try std.json.decode<FileNote>(note)) { .Ok(n) => n.name.clone(), .Err(_) => note.clone() } }
+
+pub fn agents_text(s: App, agents: str) -> str {
+    let hours = vault.cache_hours(agents)
+    if hours > 0 { return "Ask, then cache $hours h" }
+    let names = [device_name(s, d) for d in vault.unattended(agents)]
+    if names.is_empty() { "Ask" } else { "Unattended on ${std.text.join(names, ", ")}" }
+}
+
+/// Asking with or without a cache, or devices that need not ask. Those can be several.
+priv fn agents_choices(s: App, agents: str) -> Vec<(str, bool, Msg)> {
+    let hours = vault.cache_hours(agents)
+    let free = vault.unattended(agents)
+    let out: Vec<(str, bool, Msg)> = [("Ask", hours == 0 && free.is_empty(), .Agents { agents: "ask" })]
+    let steps: [u64; 3] = [1, 8, 24]
+    for n in steps { out.push(("Ask, then cache $n h", hours == n, .Agents { agents: "cache:$n" })) }
+    for d in s.state.devices.values() {
+        if d.is_removed || d.is_approver { continue }
+        let is_free = free.contains(d.id)
+        let next = [x.clone() for x in free if x != d.id]
+        if !is_free { next.push(d.id.clone()) }
+        out.push(("Unattended on ${d.name}", is_free, .Agents { agents: if next.is_empty() { "ask" } else { "unattended:${std.text.join(next, ",")}" } }))
+    }
+    out
+}
+
+/// One version of a field, for the history.
+priv struct Past { priv field: str, priv version: vault.Version, priv is_current: bool }
+
+/// Everything that changed, the latest first. What an entry is never does.
+priv fn changes_of(e: vault.Entry) -> Vec<Past> {
+    let out: Vec<Past> = []
+    e.fields.for_each { name, f =>
+        if name == "kind" { return }
+        let now = match f.current() { .Some(x) => x.id.clone(), .None => "" }
+        for x in f.versions { out.push(Past { field: name.clone(), version: x.clone(), is_current: x.id == now }) }
+    }
+    out.sort_by { a, b => b.version.at.cmp(a.version.at) }
+    out
+}
+
+priv fn history_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry) {
+    let k = s.look
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 6.0, align: .Center }) { mut v =>
+            icon_button(k, mut v, "back", I_BACK, 18.0, .History { on: false })
+            line_fill(mut v, "t", "History", 17.0, SEMIBOLD, k.ink)
+        }
+        let all = changes_of(e)
+        card(k, mut v, "versions") { mut v =>
+            for i in 0..all.len() {
+                let p = all[i]
+                let is_file = p.field.starts_with("file:")
+                row(k, mut v, "$i", i == 0) { mut v =>
+                    line(mut v, "n", if is_file { "File" } else if p.field == "trashed" { "Trash" } else { field_label(p.field) }, 13.0, SANS, k.ink)
+                    line_fill(mut v, "v", if p.field == "trashed" { if (p.version.value.open ?? "") == "1" { "Moved to trash" } else { "Put back" } } else if p.field == "agents" { agents_text(s, p.version.value.open ?? "") } else { version_text(p.version) }, 13.0, SANS, k.dim)
+                    line(mut v, "by", "${device_or_owner(s, p.version.by)} · ${moment(s, p.version.at)}", 12.0, SANS, k.dim)
+                    if !p.is_current && p.field != "trashed" { small_button(k, mut v, "restore", "Restore", .Restore { field: p.field.clone(), version: p.version.id.clone() }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn files_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry) {
+    let k = s.look
+    let files = [n.clone() for n in e.fields.keys() if n.starts_with("file:") && is_sealed(e, n)]
+    if files.is_empty() { return }
+    card(k, mut v, "files") { mut v =>
+        for i in 0..files.len() {
+            let id = files[i]["file:".len()..].clone()
+            let note = std.json.decode<FileNote>(e.open(files[i])) catch { std.json.Bad { .. } => continue }
+            row_button(k, mut v, id, i == 0, .OpenFile { file: id.clone(), name: note.name.clone() }) { mut v =>
+                icon(mut v, "i", I_CLIP, 16.0, k.ink)
+                line_fill(mut v, "n", note.name, 13.0, SANS, k.ink)
+                line(mut v, "s", size_text(note.size), 13.0, SANS, k.dim)
+                icon_button(k, mut v, "x", I_X, 13.0, .RemoveFile { file: id.clone() })
+            }
+        }
+    }
+}
+
+priv fn size_text(n: u64) -> str {
+    if n < 1_048_576 { "${std.num.max(n / 1024, 1)} KB" } else { "${n / 1_048_576} MB" }
+}

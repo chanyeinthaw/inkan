@@ -1,0 +1,60 @@
+/// Requests, as this Mac shows them.
+namespace app
+
+/// A request, whose device is verified. `command`, `folder` and `site` are what that device says.
+pub struct Ask {
+    pub ticket: sync.Ticket
+    /// The entries that it is about.
+    pub title: str
+    pub device: str
+    pub kind: str
+    /// How long to cache it when approved: what the entry suggests, or what was chosen.
+    pub hours: u64
+}
+
+pub fn Ask.id(a: Ask) -> str { a.ticket.request.id.clone() }
+
+pub fn Ask.is_waiting(a: Ask, now: i64) -> bool { a.ticket.outcome == .Waiting && a.ticket.at + approval.WAIT_MS > now }
+
+pub fn ask_of(s: vault.State, ticket: sync.Ticket) -> Ask {
+    let r = ticket.request
+    let entries: Vec<str> = [x.entry.clone() for x in r.reads]
+    for w in r.writes { entries.push(w.entry.clone()) }
+    let titles: Vec<str> = []
+    let hours: u64 = 0
+    for id in entries {
+        let .Some(e) = s.entries.get_view(id) else { continue }
+        let title = e.open("title")
+        if !titles.contains(title) { titles.push(title) }
+        hours = vault.cache_hours(e.open("agents"))
+    }
+    let title = if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else { std.text.join(titles, ", ") }
+    let (device, kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
+    Ask { ticket: ticket.clone(), title, device, kind, hours }
+}
+
+/// The names of the fields that a request wants to change.
+pub fn changed_fields(r: approval.Request) -> str {
+    let names: Vec<str> = []
+    for w in r.writes {
+        let name = field_label(w.field)
+        if !names.contains(name) { names.push(name) }
+    }
+    std.text.join(names, ", ")
+}
+
+/// What a request would write. `keys` are there when something of it is encrypted.
+priv fn written_values(s: vault.State, keys: Option<vault.Keys>, r: approval.Request) -> Vec<Change> needs { crypto.Crypto } fails { vault.Problem } {
+    let out: Vec<Change> = []
+    for w in r.writes {
+        let value = (w.value.open ?? "").clone()
+        if keys is .Some(k) && !w.value.sealed.is_empty() {
+            let v = vault.Version { id: w.id.clone(), by: r.device.clone(), at: r.at, base: [], value: w.value.clone(), origin: w.id.clone() }
+            value = s.open(w.entry, w.field, v, s.field_key(k, w.entry, w.field, v)?)?
+        }
+        out.push(Change { name: w.field.clone(), value })
+    }
+    out
+}
+
+pub fn has_sealed(r: approval.Request) -> bool { r.writes.any({ w => !w.value.sealed.is_empty() }) }

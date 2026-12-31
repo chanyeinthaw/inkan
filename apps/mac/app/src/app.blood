@@ -1,0 +1,491 @@
+/// The app: its state, and what can happen to it.
+///
+/// The pages are in files of their own. Each draws from `App` and answers `Msg`s, and leaves what has to wait to a
+/// `Job` (see work.blood) and what only the window's loop can do to a `Wish` (see run.blood).
+namespace app
+
+/// `scripts/mac-app.sh` writes the release's version here.
+pub const VERSION: str = "0.0.0"
+
+/// The windows. `Setup` shows until there is a vault, and `Pop` hangs from the menu bar.
+@derive(Copy, Eq)
+pub enum Win { Setup, Main, Pop }
+
+@derive(Copy, Eq)
+pub enum Page { All, Logins, Cards, Notes, Secrets, Approvals, Devices, Trash, Settings }
+
+/// Where this Mac stands.
+@derive(Copy, Eq)
+pub enum Standing { Opening, New, Joining, Ready, Removed }
+
+/// Values that were opened for the owner to see, and when they hide again.
+pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
+
+/// What waits for a yes.
+pub enum Confirm { Erase { id: str }, RemoveDevice { id: str }, Forget }
+
+/// What the window's loop does after an update.
+pub enum Wish {
+    Copy { text: str }
+    /// Marked as a secret, and cleared after a minute.
+    CopySecret { text: str }
+    /// Type the clipboard into the focused box.
+    Paste
+    OpenUrl { url: str }
+    ShowFile { path: str }
+    PickFile { entry: str }
+    /// Bring the window to the front.
+    Front
+    Quit
+}
+
+pub struct App {
+    pub look: Look
+    /// Milliseconds since 1970, and the local zone's distance from UTC in seconds.
+    pub now: i64 = 0
+    pub zone: i64 = 0
+    pub name: str = ""
+    pub standing: Standing = .Opening
+    pub state: vault.State
+    /// This Mac's id in the vault.
+    pub me: str = ""
+    pub items: Vec<Item> = []
+    pub is_online: bool = true
+
+    pub page: Page = .All
+    pub search: str = ""
+    pub selected: str = ""
+    pub shown: Option<Shown> = .None
+    pub form: Option<Form> = .None
+    pub in_history: bool = false
+    /// The dropdown that is open, or empty.
+    pub menu: str = ""
+    pub confirm: Option<Confirm> = .None
+    pub caret: Caret = Caret {}
+
+    pub asks: Vec<Ask> = []
+    /// Whether the requests were read once. Those from before raise no alert.
+    pub has_asks: bool = false
+    /// The request that shows, on the page and in the popover.
+    pub asking: str = ""
+    /// What the request that shows would write, once that was opened, and when it hides again.
+    pub writes: Option<Shown> = .None
+    pub link: str = ""
+    pub link_error: str = ""
+
+    pub setup: Setup = Setup {}
+    pub phrase: Phrase = Phrase {}
+    pub joiner: Joiner = Joiner {}
+    pub address: str = ""
+    pub settings: Settings = Settings {}
+
+    /// The main window's width, for text that is laid out here.
+    pub width: f32 = 980.0
+    pub has_window: bool = true
+    pub has_pop: bool = false
+    /// A short message at the window's foot, usually a failure, and when it goes.
+    pub notice: str = ""
+    pub notice_until: i64 = 0
+
+    pub jobs: Vec<Job> = []
+    /// How many jobs are not done, and whether one of them talks to the owner or the network for a button.
+    pub running: u64 = 0
+    pub is_syncing: bool = false
+    pub sync_again: bool = false
+    pub wishes: Vec<Wish> = []
+    /// The secret on the clipboard and when to clear it.
+    pub copied: Option<(i64, i64)> = .None
+    pub laptop: ui.ImageId = ui.ImageId.none()
+    pub server: ui.ImageId = ui.ImageId.none()
+}
+
+pub enum Msg {
+    Bell
+    Tick
+    Ignore
+    Go { page: Page }
+    Search { text: str }
+    Select { id: str }
+    Menu { name: str }
+    CloseMenus
+    CloseWindow
+    ClosePop
+    OpenWindow
+    Copy { text: str }
+    CopySecret { text: str }
+    Clip { text: str }
+    Paste
+    OpenUrl { url: str }
+    Show
+    Hide
+    CopyField { field: str }
+    Agents { agents: str }
+    History { on: bool }
+    Restore { field: str, version: str }
+    AddFile
+    OpenFile { file: str, name: str }
+    RemoveFile { file: str }
+    Trash { on: bool }
+    Ask { what: Confirm }
+    Unask
+    Confirmed
+    Form { m: FormMsg }
+    /// A text area moved its caret, and `then` holds what that changed.
+    Typed { caret: Caret, then: Vec<Msg> }
+    Link { text: str }
+    ShowAsk { id: str }
+    ShowWrites
+    HideWrites
+    Hours { hours: u64 }
+    Answer { is_approved: bool }
+    Revoke { id: str }
+    Setup { m: SetupMsg }
+    Phrase { m: PhraseMsg }
+    Join { m: JoinerMsg }
+    Address { text: str }
+    Promote
+    Standby { is_on: bool }
+    Settings { m: SettingsMsg }
+}
+
+pub fn notify(mut s: App, text: str) {
+    if text.is_empty() { return }
+    s.notice = text.clone()
+    s.notice_until = s.now + 5000
+}
+
+/// Whether the owner waits for something, so its button does nothing more.
+pub fn is_busy(s: App) -> bool { s.running > 0 }
+
+/// Has a job done. A sync that goes on already is followed by one more.
+pub fn ask_for(mut s: App, move job: Job) {
+    if job is .Sync {
+        if s.is_syncing { s.sync_again = true; return }
+        s.is_syncing = true
+    }
+    s.jobs.push(move job)
+}
+
+/// Jobs that the owner did not ask for do not hold up buttons.
+pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } }
+
+/// Forgets what was opened, and what belongs to the page that showed.
+pub fn leave(mut s: App) {
+    s.shown = .None
+    s.form = .None
+    s.in_history = false
+    s.menu = ""
+    s.address = ""
+    s.joiner = Joiner {}
+    s.phrase = Phrase {}
+}
+
+pub fn go(mut s: App, page: Page) {
+    leave(mut s)
+    s.page = page
+    s.selected = ""
+}
+
+priv fn took(mut s: App, move news: News) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.desktop.DesktopSys } {
+    match move news {
+        .Loaded { state, me, is_joining } => {
+            let was_new = !(s.standing is .Opening | .Ready)
+            s.state = state.clone()
+            s.me = me.clone()
+            s.items = items_of(s.state)
+            let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
+            s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
+            if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
+            if s.standing == .Ready && was_new { s.setup = Setup {}; s.phrase = Phrase {} }
+            if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
+        },
+        .Asked { all } => took_asks(mut s, all.clone()),
+        .Words { phrase } => s.phrase = Phrase { words: phrase.split(" ") },
+        .PhraseFits => phrase_fits(mut s),
+        .Addresses { all } => {
+            s.setup.addresses = all.clone()
+            if s.setup.url.is_empty() && !all.is_empty() { s.setup.url = all[0].clone() }
+        },
+        .Unsent => ask_for(mut s, .Sync),
+        .JoinLink { link } => {
+            s.setup.link = link.clone()
+            s.setup.step = .Waiting
+        },
+        .Opened { entry, purpose, values } => {
+            if entry != s.selected { return }
+            if purpose == .Edit { form_edit(mut s, values) } else { s.shown = .Some(Shown { entry: entry.clone(), values: values.clone(), until: s.now + 30_000 }) }
+        },
+        .CopyThis { text } => s.wishes.push(.CopySecret { text: text.clone() }),
+        .Saved { id } => {
+            s.form = .None
+            s.selected = id.clone()
+        },
+        .FileAt { path } => s.wishes.push(.ShowFile { path: path.clone() }),
+        .Found { id } => {
+            s.link = ""
+            s.asking = id.clone()
+        },
+        .Answered { id } => if s.asking == id { s.asking = next_ask(s, id) },
+        .Written { id, values } => s.writes = .Some(Shown { entry: id.clone(), values: values.clone(), until: s.now + 30_000 }),
+        .Newcomer { link, name, kind, mark } => s.joiner = Joiner { link: link.clone(), name: name.clone(), kind: kind.clone(), mark: mark.clone(), can_approve: kind == "iphone" || kind == "mac" },
+        .Admitted => {
+            s.joiner = Joiner {}
+            notify(mut s, "Device added")
+        },
+        .PhraseChanged => {
+            s.phrase = Phrase {}
+            notify(mut s, "Phrase changed")
+        },
+        .Latest { version } => {
+            s.settings.latest = version.clone()
+            s.settings.is_looking = false
+        },
+        .Replaced => s.wishes.push(.Quit),
+        .Online { is_online } => s.is_online = is_online,
+        .Removed => s.standing = .Removed,
+        .Failed { place, message } => failed(mut s, place, message),
+        .Idle => {},
+    }
+}
+
+priv fn failed(mut s: App, place: Place, message: str) {
+    match place {
+        .Notice => notify(mut s, message),
+        .Setup => s.setup.error = message.clone(),
+        .Edit => if s.form is .Some(_) { form_failed(mut s, message) } else { notify(mut s, message) },
+        .Link => s.link_error = message.clone(),
+        .Join => s.joiner.error = message.clone(),
+        .Phrase => s.phrase.error = message.clone(),
+        .Quiet => s.settings.is_looking = false,
+    }
+}
+
+/// Something happened outside the window.
+pub fn outside(mut s: App, event: str) {
+    match event {
+        "bar" => {
+            s.has_pop = !s.has_pop
+            if s.has_pop {
+                s.link_error = ""
+                s.asking = next_ask(s, "")
+                if s.standing == .Ready { ask_for(mut s, .Requests) }
+                // Before the setup there is nothing to show there.
+                if s.standing != .Ready { s.has_pop = false; open_window(mut s) }
+            }
+        },
+        "away" => s.has_pop = false,
+        "open" => open_window(mut s),
+        "quit" => s.wishes.push(.Quit),
+        _ => if event.starts_with("link ") { followed(mut s, event[5..].clone()) },
+    }
+}
+
+pub fn open_window(mut s: App) {
+    s.has_pop = false
+    s.has_window = true
+    s.wishes.push(.Front)
+}
+
+/// An `inkan://` link was opened. It holds what an `https://` one does.
+priv fn followed(mut s: App, url: str) {
+    if s.standing != .Ready { return open_window(mut s) }
+    let link = url.replace("inkan://", "https://")
+    if link.contains("/j/") {
+        go(mut s, .Devices)
+        s.joiner = Joiner { link: link.clone(), is_open: true }
+        ask_for(mut s, .OpenJoin { link })
+        return open_window(mut s)
+    }
+    s.has_pop = true
+    s.link = link.clone()
+    s.link_error = ""
+    ask_for(mut s, .OpenRequest { link })
+}
+
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.desktop.DesktopSys } {
+    s.now = vault.now()
+    // A press that chose nothing in the open menu closes it.
+    if !s.menu.is_empty() && !(msg is .Bell | .Tick | .Ignore | .Menu { .. }) { s.menu = "" }
+    match move msg {
+        .Bell | .Ignore | .CloseMenus => {},
+        .Tick => tick(mut s),
+        .Go { page } => go(mut s, page),
+        .Search { text } => s.search = text.clone(),
+        .Select { id } => {
+            leave(mut s)
+            s.selected = id.clone()
+        },
+        .Menu { name } => s.menu = if s.menu == name { "" } else { name.clone() },
+        .CloseWindow => {
+            s.has_window = false
+            s.shown = .None
+        },
+        .ClosePop => s.has_pop = false,
+        .OpenWindow => open_window(mut s),
+        .Copy { text } => {
+            s.wishes.push(.Copy { text: text.clone() })
+            notify(mut s, "Copied")
+        },
+        .CopySecret { text } => s.wishes.push(.CopySecret { text: text.clone() }),
+        .Clip { text } => s.wishes.push(.Copy { text: text.clone() }),
+        .Paste => s.wishes.push(.Paste),
+        .OpenUrl { url } => s.wishes.push(.OpenUrl { url: url.clone() }),
+        .Show => if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Show }) },
+        .Hide => s.shown = .None,
+        .CopyField { field } => if !is_busy(s) { ask_for(mut s, .CopyField { entry: s.selected.clone(), title: title_now(s), field: field.clone() }) },
+        .Agents { agents } => ask_for(mut s, .SetAgents { id: s.selected.clone(), title: title_now(s), agents: agents.clone() }),
+        .History { on } => s.in_history = on,
+        .Restore { field, version } => ask_for(mut s, .Restore { id: s.selected.clone(), field: field.clone(), version: version.clone() }),
+        .AddFile => s.wishes.push(.PickFile { entry: s.selected.clone() }),
+        .OpenFile { file, name } => if !is_busy(s) { ask_for(mut s, .OpenFile { id: s.selected.clone(), file: file.clone(), name: name.clone() }) },
+        .RemoveFile { file } => ask_for(mut s, .RemoveFile { id: s.selected.clone(), file: file.clone() }),
+        .Trash { on } => {
+            ask_for(mut s, .SetTrashed { id: s.selected.clone(), is_trashed: on })
+            leave(mut s)
+            s.selected = ""
+        },
+        .Ask { what } => s.confirm = .Some(what.clone()),
+        .Unask => s.confirm = .None,
+        .Confirmed => confirmed(mut s),
+        .Form { m } => form_update(mut s, m, mut cmds),
+        .Typed { caret, then } => {
+            s.caret = caret.clone()
+            for m in then { update(mut s, m.clone(), mut cmds) }
+        },
+        .Link { text } => {
+            s.link = text.trim().clone()
+            s.link_error = ""
+            // A whole link is pasted, not typed.
+            if (try sync.read_link(s.link)).is_ok() { ask_for(mut s, .OpenRequest { link: s.link.clone() }) }
+        },
+        .ShowAsk { id } => {
+            s.asking = id.clone()
+            s.writes = .None
+        },
+        .ShowWrites => if ask_now(s) is .Some(a) && !is_busy(s) { ask_for(mut s, .OpenWrites { ask: a }) },
+        .HideWrites => s.writes = .None,
+        .Hours { hours } => for i in 0..s.asks.len() { if s.asks[i].id() == s.asking { s.asks[i].hours = hours } },
+        .Answer { is_approved } => {
+            if is_busy(s) { return }
+            if ask_now(s) is .Some(a) { ask_for(mut s, .Answer { ask: a.clone(), hours: if is_approved { .Some(a.hours) } else { .None } }) }
+        },
+        .Revoke { id } => ask_for(mut s, .Revoke { id: id.clone() }),
+        .Setup { m } => setup_update(mut s, m),
+        .Phrase { m } => phrase_update(mut s, m),
+        .Join { m } => joiner_update(mut s, m),
+        .Address { text } => s.address = text.clone(),
+        .Promote => if !is_busy(s) { ask_for(mut s, .Promote { id: s.selected.clone(), name: device_name(s, s.selected), url: s.address.clone() }) },
+        .Standby { is_on } => if !is_busy(s) { ask_for(mut s, .Standby { id: s.selected.clone(), name: device_name(s, s.selected), url: if is_on { s.address.clone() } else { "" } }) },
+        .Settings { m } => settings_update(mut s, m),
+    }
+}
+
+priv fn confirmed(mut s: App) {
+    let what = std.mem.replace<Option<Confirm>>(mut s.confirm, .None)
+    match what {
+        .Some(.Erase { id }) => {
+            ask_for(mut s, .Erase { id: id.clone() })
+            s.selected = ""
+        },
+        .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
+        .Some(.Forget) => ask_for(mut s, .Forget),
+        .None => {},
+    }
+}
+
+priv fn tick(mut s: App) {
+    if s.now > s.notice_until { s.notice = "" }
+    if s.shown is .Some(v) && s.now > v.until { s.shown = .None }
+    if s.writes is .Some(v) && s.now > v.until { s.writes = .None }
+    if s.standing == .Joining && s.setup.step == .Waiting && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
+    settings_tick(mut s)
+}
+
+/// Whether something on screen counts in seconds.
+priv fn counts(s: App) -> bool { !s.notice.is_empty() || s.shown.is_some() || s.writes.is_some() || s.copied.is_some() }
+
+priv fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let st = v.style(ui.Style { bg: .Some(k.page) })
+    v.stack("window", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        match win {
+            .Setup => setup_draw(s, mut v),
+            .Pop => pop_draw(s, mut v),
+            .Main => {
+                v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    sidebar(s, mut v)
+                    list_column(s, mut v)
+                    v.col("detail", ui.Box { w: .Fill, h: .Fill }) { mut v => detail(s, mut v) }
+                }
+                shortcuts(s, mut v)
+                if !s.menu.is_empty() { close_on_press(mut v) }
+                if s.confirm is .Some(what) { confirm_draw(s, mut v, what) }
+            },
+        }
+        if win != .Pop && !s.notice.is_empty() { notice_draw(s, mut v) }
+    }
+}
+
+priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Go { page: .Settings })
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Form { m: .New { kind: kind_of_page(s.page) } })
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseWindow)
+}
+
+/// While a menu is open, a press that no control takes closes it.
+priv fn close_on_press(mut v: ui.View<Msg>) {
+    v.on_input() { move event =>
+        match event.kind {
+            .Down { .. } => .Send(.CloseMenus),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn detail(s: App, mut v: ui.View<Msg>) {
+    match s.page {
+        .Approvals => ask_detail(s, mut v),
+        .Devices => device_detail(s, mut v),
+        .Settings => settings_draw(s, mut v),
+        _ => entry_detail(s, mut v),
+    }
+}
+
+/// What scrolls in the right column.
+@inline
+pub fn page_body(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => v.col("body", ui.Box { w: .Fill, gap: 14.0, pad: pad(20.0, 14.0, 20.0, 20.0) }, body) }
+}
+
+priv fn notice_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, 22.0) }) { mut v =>
+        let st = v.style(ui.Style { radius: 9.0, bg: .Some(k.button), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
+        v.row("n", ui.Box { style: st, w: .Hug, h: px(33.0), align: .Center, pad: pad_xy(14.0, 0.0) }) { mut v => line(mut v, "t", s.notice, 13.0, MEDIUM, k.button_ink) }
+    }
+}
+
+priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
+    let k = s.look
+    let (title, yes) = match what {
+        .Erase { id } => ("Delete ${entry_title(s.state, id)} for good?", "Delete"),
+        .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
+        .Forget => ("Forget this vault on this Mac?", "Forget"),
+    }
+    let shade = v.style(ui.Style { bg: .Some(k.veil), overlay: true })
+    v.stack("confirm", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Unask)
+        v.key(.Escape, ui.Mods {}, .Unask)
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { radius: 15.0, bg: .Some(k.page), border: .Some(k.edge), border_w: 1.0, shadow_blur: 40.0, shadow_dy: 10.0, shadow_alpha: 0.25 })
+            v.col("card", ui.Box { style: st, w: px(300.0), gap: 16.0, pad: pad_xy(16.0, 16.0) }) { mut v =>
+                v.on_click(.Ignore)
+                paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
+                v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)
+                    button(k, mut v, "yes", yes, 0, .Danger, .Fill, true, .Confirmed)
+                }
+            }
+        }
+    }
+}
