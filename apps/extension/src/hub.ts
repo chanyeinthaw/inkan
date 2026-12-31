@@ -528,6 +528,7 @@ export const makeHub = Effect.gen(function* () {
         // What ended before is no news anymore.
         if (session.asking !== null && session.asking.state !== 'waiting') yield* cancel
         yield* look
+        yield* syncLater
         return null
       case 'look':
         yield* look
