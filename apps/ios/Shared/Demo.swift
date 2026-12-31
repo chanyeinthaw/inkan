@@ -17,6 +17,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private let changed = NSCondition()
     private var changes = 0
     private var stage: Stage
+    private var made: [(PastPassword, String)] = []
     private var url = "https://vault.example.com"
     private var polls = 0
     private var stored: [Stored] = []
@@ -76,7 +77,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "sync": return try json(["has_changed": false])
         case "entries": return try json(["entries": stored.map(\.entry)])
         case "entry.save":
-            let fields = (input["fields"] as? [[String: String]] ?? []).map { Value(name: $0["name"] ?? "", value: $0["value"] ?? "") }
+            let fields = (input["fields"] as? [[String: String]] ?? []).map { Value(name: $0["name"] ?? "", value: $0["value"] ?? "", kind: $0["kind"]) }
             let made = id.isEmpty ? add(fields) : id
             if !id.isEmpty { for field in fields { set(field, in: try index(id), device: "iPhone", at: .now) } }
             touch()
@@ -118,8 +119,10 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "file.remove": stored[try index(id)].entry.files.removeAll { $0.id == text("file") }
         case "generate": return try json(["password": generate(input)])
         case "passphrase": return try json(["password": ["orbit", "velvet", "canoe", "amber", "ladder"].shuffled().prefix(input["count"] as? Int ?? 5).joined(separator: input["separator"] as? String ?? "-")])
-        case "generator.keep", "generator.clear": return try json([String: String]())
-        case "generator.history": return try json(["items": [String]()])
+        case "generator.keep": made.insert((PastPassword(id: Self.id(), at: .now), text("password")), at: 0)
+        case "generator.clear": made = []
+        case "generator.history": return try json(["items": made.map(\.0)])
+        case "generator.reveal": return try json(["password": made.first { $0.0.id == id }?.1 ?? ""])
         case "otp.code":
             guard text("address").hasPrefix("otpauth://") else { throw Refusal(message: "That is not a one-time code") }
             let now = Int(Date.now.timeIntervalSince1970)
@@ -201,7 +204,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
 
     // MARK: Made-up data
 
-    private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags"]
+    private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags", "brand", "favourite"]
     private static let keys = Data("made-up keys".utf8).base64EncodedString()
     private static let phrase = "orbit velvet canoe amber ladder frost pigeon mellow anchor tunnel harvest quiz".split(separator: " ").map(String.init)
     private static let words = (phrase + "abandon ability able about above absent absorb acid across actor adapt banana barrel basket beach bicycle bridge cabin camera candle castle dolphin dragon eagle engine fabric falcon garden giraffe hammer island jacket jungle kitchen lady lake lamp laptop large later lemon magnet marble napkin ocean olive panda pencil rabbit river saddle salmon table ticket umbrella valley window zebra".split(separator: " ").map(String.init)).sorted()
@@ -218,9 +221,11 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     }
 
     private func set(_ field: Value, in index: Int, device: String, at: Date) {
-        let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:")
+        let isPlain = field.kind == "boolean" || field.kind == "linked"
+        let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:") || isPlain
+        let shown: String? = if isPlain { "\(field.kind ?? ""):\(field.value)" } else if isOpen { field.value } else if field.name == "number" { "•••• \(field.value.suffix(4))" } else { field.kind }
         for at in stored[index].versions.indices where stored[index].versions[at].field == field.name { stored[index].versions[at].isCurrent = false }
-        let version = Version(version: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : field.name == "number" ? "•••• \(field.value.suffix(4))" : nil, isCurrent: true, isConflict: false)
+        let version = Version(version: Self.id(), field: field.name, at: at, device: device, open: shown, isCurrent: true, isConflict: false)
         stored[index].versions.insert(version, at: 0)
         stored[index].values[version.version] = field.value
         var entry = stored[index].entry
@@ -247,6 +252,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         }
         add(.login, ["title": "Old Forum", "username": "mika", "password": "correct-horse"])
         stored[0].entry.isTrashed = true
+        add(.secret, ["title": "Staging key", "key": "atlas/staging", "value": "made-up"], days: 3)
+        stored[0].entry.isTrashed = true
         add(.secret, ["title": "Postgres", "key": "services/postgres", "value": "postgres://atlas:made-up@db.example.com/atlas"])
         stored[0].entry.agents = .unattended(["d2"])
         add(.note, ["title": "Router", "note": "Admin page: 192.168.1.1\nGuest network: teahouse\nMade-up password: green-kettle"])
@@ -261,6 +268,10 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         stored[0].entry.conflicts = ["password"]
         add(.login, ["title": "GitHub", "username": "mika@example.com", "urls": "github.com", "tags": "work", "password": "fake-Octo-41!", "otp": "otpauth://totp/GitHub:mika?secret=JBSWY3DPEHPK3PXP"])
         set(Value(name: "password", value: "hV7!qRt2mZ-xKw94bE@u"), in: 0, device: "oxygen", at: .now.addingTimeInterval(-86400))
+        for (name, value, kind) in [("Security question", "Blue kettle", "hidden"), ("Region", "eu-west", "text"), ("Remember me", "true", "boolean"), ("Sign-in name", "username", "linked")] {
+            set(Value(name: "x:\(name)", value: value, kind: kind), in: 0, device: "iPhone", at: .now)
+        }
+        set(Value(name: "favourite", value: "1"), in: 0, device: "iPhone", at: .now)
         stored[0].entry.agents = .cache(8)
         let codes = Data("made-up-code-1\nmade-up-code-2\n".utf8)
         let file = Entry.File(id: Self.id(), name: "recovery-codes.txt", size: codes.count)
@@ -268,7 +279,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         stored[0].entry.files = [file]
 
         func request(_ title: String, _ device: String, _ kind: DeviceKind, want: Request.Want = .read, minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
-            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: want == .write ? ["value"] : [],
+            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: kind == .extension ? ["password"] : ["value"],
                     command: kind == .cli ? "wrangler deploy" : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
                     until: left.map { .now.addingTimeInterval($0 * 60) }, answeredAt: state == .waiting ? nil : .now.addingTimeInterval(-minutes * 60))
         }
@@ -279,6 +290,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),
             Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, isPrimary: true, url: url),
+            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, isPrimary: false, url: "https://oxygen.example.com"),
             Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false, isPrimary: false),
         ]
     }
