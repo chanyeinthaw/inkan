@@ -16,6 +16,7 @@ nonisolated struct Library: Engine {
     func reply(to name: String, with input: Data) throws -> Data {
         let name = Array(name.utf8), input = Array(input)
         let handle = inkan_call(name, name.count, input, input.count)
+        guard handle != 0 else { throw CoreError(message: "Inkan broke while it did this") }
         var reply = [UInt8](repeating: 0, count: Int(inkan_buf_len(handle)))
         _ = inkan_buf_take(handle, &reply, reply.count)
         guard reply.first == 0 else { throw CoreError(message: String(decoding: reply.dropFirst(), as: UTF8.self)) }
@@ -35,6 +36,8 @@ nonisolated struct Core: Sendable {
     // MARK: Setup
 
     func status() async throws -> Status { try await call("status") }
+    /// Stops joining, or clears what a removed device still holds.
+    func forget() async throws { try await run("forget") }
     /// Turns keys from before the phrase was changed into the new ones.
     func renew(keys: String) async throws -> String { try await (call("keys.renew", ["keys": keys]) as Keyed).keys }
     func newPhrase() async throws -> [String] { try await (call("phrase.new") as Words).words }

@@ -20,7 +20,7 @@ struct VaultPlace: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
-                            ForEach(EntryKind.allCases, id: \.self) { kind in Button { new = kind } label: { Label { Text(kind.name) } icon: { Icon(name: kind.icon) } } }
+                            ForEach(EntryKind.allCases, id: \.self) { kind in Button(kind.name, image: ImageResource(name: "line-\(kind.icon)", bundle: .main)) { new = kind } }
                         } label: { IconLabel(name: "New", icon: "plus") }
                     }
                 }

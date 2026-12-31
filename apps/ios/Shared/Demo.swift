@@ -54,6 +54,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         let id = text("id")
         switch name {
         case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, epoch: 0))
+        case "forget": stage = .new
         case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])
         case "phrase.words": return try json(["words": Self.words])
@@ -215,7 +216,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private func set(_ field: Value, in index: Int, device: String, at: Date) {
         let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:")
         for at in stored[index].versions.indices where stored[index].versions[at].field == field.name { stored[index].versions[at].isCurrent = false }
-        let version = Version(id: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : nil, isCurrent: true, isConflict: false)
+        let version = Version(id: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : field.name == "number" ? "•••• \(field.value.suffix(4))" : nil, isCurrent: true, isConflict: false)
         stored[index].versions.insert(version, at: 0)
         stored[index].values[version.id] = field.value
         var entry = stored[index].entry
@@ -227,7 +228,6 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "hint": entry.hint = field.value
         case "urls": entry.urls = lines
         case "tags": entry.tags = lines
-        case "number": entry.hint = field.value.isEmpty ? "" : "•••• \(field.value.suffix(4))"
         default: break
         }
         entry.fields.removeAll { $0.name == field.name }

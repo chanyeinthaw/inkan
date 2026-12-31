@@ -211,7 +211,7 @@ extension EntryKind {
 
 extension Entry {
     /// What its row says under its title.
-    var about: String { [username, key, hint].first { !$0.isEmpty } ?? kind.name }
+    var about: String { [username, key, hint, fields.first { $0.name == "number" }?.open ?? ""].first { !$0.isEmpty } ?? kind.name }
 
     func matches(_ search: String) -> Bool {
         search.isEmpty || ([title, username, key, hint] + urls + tags).contains { $0.localizedStandardContains(search) }

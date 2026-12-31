@@ -181,7 +181,7 @@ struct SealedLine: View {
     @State private var value: String?
 
     private var label: String { fieldName(field) }
-    private var isLong: Bool { value.map { $0.count > 24 || $0.contains("\n") } == true && field != "otp" }
+    private var isLong: Bool { value.map { $0.count > 16 || $0.contains("\n") } == true && field != "otp" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -189,14 +189,7 @@ struct SealedLine: View {
                 if field == "otp", let value { CodeText(address: value) } else if !isLong {
                     if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(entry.fields.first { $0.name == field }?.open ?? "•••••••••").accessibilityLabel("Hidden") }
                 }
-                RowButton(value == nil ? "Show \(label)" : "Hide \(label)", "eye") {
-                    guard value == nil else { return value = nil }
-                    action.run { value = try await read("Show \(label)") }
-                }
-                CopyButton(label: label) {
-                    let text = if let value { value } else { try await read("Copy \(label)") }
-                    return field == "otp" ? try await vault.core.code(text).code : text
-                }
+                if vault.keys.isHere { controls }
             }
             if isLong, let value {
                 Text(value).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 14)
@@ -205,6 +198,18 @@ struct SealedLine: View {
         .acting(action)
         .hiding($value)
         .onChange(of: entry.changedAt) { value = nil }
+    }
+
+    /// Only a device that can approve can read.
+    @ViewBuilder private var controls: some View {
+        RowButton(value == nil ? "Show \(label)" : "Hide \(label)", "eye") {
+            guard value == nil else { return value = nil }
+            action.run { value = try await read("Show \(label)") }
+        }
+        CopyButton(label: label) {
+            let text = if let value { value } else { try await read("Copy \(label)") }
+            return field == "otp" ? try await vault.core.code(text).code : text
+        }
     }
 
     private func read(_ reason: String) async throws -> String { try await vault.read(entry.id, [field], reason: reason)[field] ?? "" }
@@ -377,16 +382,21 @@ private struct VersionSheet: View {
     @State private var action = Action()
     @State private var value: String?
 
+    /// A sealed field may have open text too, such as a card's last digits.
+    private var isSealed: Bool { version.open == nil || vault.entry(entry)?.fields.contains { $0.name == version.field && $0.isSealed } == true }
+
     var body: some View {
         NavigationStack {
             CardPage {
                 Card {
-                    if let text = version.open ?? value {
+                    if version.field.hasPrefix("file:") {
+                        Line("File", vault.entry(entry)?.files.first { version.field == "file:\($0.id)" }?.name ?? "Removed", icon: "clip")
+                    } else if let text = value ?? (isSealed ? nil : version.open) {
                         Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     } else {
                         Line(label: fieldName(version.field)) {
-                            Text("•••••••••").accessibilityLabel("Hidden")
-                            RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } }
+                            Text(version.open ?? "•••••••••").accessibilityLabel("Hidden")
+                            if vault.keys.isHere { RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } } }
                         }
                     }
                 }

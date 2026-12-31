@@ -30,7 +30,8 @@ struct Keys {
     /// Asks for Face ID. Keys from before another device changed the phrase are renewed on the way.
     func open(_ reason: String) async throws -> String {
         let keys = try await ask(reason)
-        let kept = try Int(String(contentsOf: epochURL, encoding: .utf8)) ?? 0
+        // Without the file, renewing does nothing to keys that are new.
+        let kept = (try? String(contentsOf: epochURL, encoding: .utf8)).flatMap(Int.init) ?? -1
         guard try await core.status().epoch > kept else { return keys }
         let renewed = try await core.renew(keys: keys)
         try await keep(renewed)
@@ -46,6 +47,11 @@ struct Keys {
         #else
         return String(decoding: try await Enclave.open(at: url, reason: reason, context: LAContext()), as: UTF8.self)
         #endif
+    }
+
+    func forget() throws {
+        try Enclave.forget(at: url)
+        try? FileManager.default.removeItem(at: epochURL)
     }
 
     /// Asks once before there is something to keep.
