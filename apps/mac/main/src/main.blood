@@ -1,19 +1,19 @@
-/// The Mac app's program.
+/// The Mac app's program. It is the whole `inkan` command too, and the server that launchd runs.
 namespace main
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, app.Native, app.Wire, app.Station.None, ui.WindowHost, ui.desktop.DesktopSys } {
-        let args = std.os.args()
-        if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("inkan v${app.VERSION}\n") catch { std.sys.IoError { .. } => return 1 }
-            return 0
-        }
+    let args = provide { std.sys.SystemEnv } { std.os.args() }
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } {
+        if !args.is_empty() { return provide { std.sys.Env.Snapshot } { commands.run(app.VERSION, args) } }
         let bundle = app.bundle()
         if bundle.is_empty() {
             std.sys.Stdio.eprintln("Open Inkan.app instead")
             return 1
         }
-        let home = "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/Inkan"
-        provide { app.Enclave.Live("$home/keys"), sync.Folder("$home/files") } { app.run(home, "$bundle/Contents/Resources/assets", app.Driver.of("", "")) }
+        let user = std.sys.Env.var("HOME") ?? ""
+        let home = "$user/Library/Application Support/Inkan"
+        provide { native.Crypto, host.Http, app.Native, sync.Http, sync.Folder("$home/files"), app.Station.Live("$bundle/Contents/MacOS/inkan", user), app.Enclave.Live("$home/keys"), ui.WindowHost, ui.desktop.DesktopSys } {
+            app.run(home, "$bundle/Contents/Resources/assets", app.Driver.of("", ""))
+        }
     }
 }

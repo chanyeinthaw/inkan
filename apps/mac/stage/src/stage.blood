@@ -51,7 +51,8 @@ layer Drawer(home: str): app.Enclave needs { std.sys.Fs } {
 layer Station: app.Station {
     fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { ["vault.example.com", "vault.example.org"] }
     fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
-    fn stop() fails { vault.Problem } {}
+    fn stop(_reach: app.Reach) fails { vault.Problem } {}
+    fn renew() fails { vault.Problem } {}
 }
 
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {

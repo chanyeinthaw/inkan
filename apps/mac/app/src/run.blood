@@ -93,6 +93,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
     s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
     settings_load(mut s, home)
     ask_for(mut s, .Load)
+    ask_for(mut s, .Renew)
 
     Native.listen()
     let r = ui.app.Runner.open<Win, Msg>()

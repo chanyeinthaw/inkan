@@ -11,6 +11,8 @@ pub struct Change { pub name: str, pub value: str }
 pub enum Purpose { Show, Edit }
 
 pub enum Job {
+    /// Has the server on this Mac run this version.
+    Renew
     /// Reads what there is on this Mac.
     Load
     Sync
@@ -118,7 +120,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
+        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
         .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
@@ -171,6 +173,7 @@ priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.L
 
 priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
     match job {
+        .Renew => Station.renew()?,
         .Load => tell_state(d, vault.load()?)?,
         .Sync => {
             let s = vault.load()?
@@ -186,7 +189,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             let keys = vault.phrase_keys(phrase)?
             let started = Station.start(reach)?
             let s = make(started.url, started.code, keys, name) catch { t => {
-                Station.stop()?
+                Station.stop(reach)?
                 fail t
             } }
             tell_state(d, s)?
@@ -434,25 +437,11 @@ priv fn follow_once(d: std.sync.Channel<News>, news: u64) -> u64 needs { Native,
     let .Some(me) = sync.me()? else { return 0 }
     let s = vault.load()?
     if s.id.is_empty() || sync.is_joining()? { return 0 }
-    let at = sync.next_push()?
-    let heard = sync.call<sync.Wait, sync.News>(mut s, me, "wait", sync.Wait { log: at.log.clone(), after: at.after, news })?
+    let (has_changed, heard) = sync.wait_changes(mut s, me, news)?
     tell(d, .Online { is_online: true })
-    if heard.has_items && sync.run(mut s, me)? { tell_state(d, s)? }
-    if heard.news != news { tell_asks(d, mut s, me)? }
-    heard.news
-}
-
-/// The way to a primary, over `fetch.Http`.
-pub layer Wire: sync.Wire needs { fetch.Http } {
-    fn post(url: str, path: str, token: str, body: str) -> sync.Answer fails { sync.Offline } {
-        let headers: Vec<(str, str)> = [("content-type", "application/json")]
-        if !token.is_empty() { headers.push(("authorization", "Bearer $token")) }
-        // A primary holds `wait` back for 25 seconds.
-        let r = fetch.Http.send(fetch.Request { method: "POST", url: "$url$path", headers, body: std.bytes.of_str(body), timeout_ms: 40000, follow: false }) catch {
-            fetch.Failure { .. } => fail sync.Offline { message: "Cannot reach ${host_of(url)}" }
-        }
-        sync.Answer { status: r.status.to_u32(), body: r.text() }
-    }
+    if has_changed { tell_state(d, s)? }
+    if heard != news { tell_asks(d, mut s, me)? }
+    heard
 }
 
 /// An address without its scheme.

@@ -5,6 +5,7 @@ Package {
     entry: "main.main"
     ffi: Ffi {}
     deps: [
+        Dep { name: "commands", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "app", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "native", allow_ffi: true }

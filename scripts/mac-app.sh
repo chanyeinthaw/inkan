@@ -25,19 +25,19 @@ if [ ! -d "$src" ]; then
 fi
 
 stage=.blood/mac-app
-rm -rf "$stage/pkg" "$stage/app" "$stage/entry" "$stage/packages"
+rm -rf "$stage/pkg" "$stage/app" "$stage/main" "$stage/stage" "$stage/packages"
 mkdir -p "$stage/pkg"
 for p in ui abi verify color gpu motion; do cp -r "$src/pkg/$p" "$stage/pkg/"; done
 cp -r apps/mac/app "$stage/app"
 # On Linux the app has a stage in place of a Mac.
 if [ "$(uname -s)" = Linux ]; then entry=stage; else entry=main; fi
-cp -r "apps/mac/$entry" "$stage/entry"
+cp -r apps/mac/main apps/mac/stage "$stage/"
 # Only what the app uses.
 mkdir "$stage/packages"
-for p in approval crypto db fetch host logins native sync updates vault; do cp -r "packages/$p" "$stage/packages/"; done
+for p in approval commands crypto db fetch host logins native sync tunnel updates vault; do cp -r "packages/$p" "$stage/packages/"; done
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" apps/mac/app/src/app.blood >"$stage/app/src/app.blood"
 grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
-printf 'Workspace { members: ["packages/*", "app", "entry", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
+printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
 
 bin=apps/mac/bin
 mkdir -p "$bin/assets" "$stage/app/lib"
@@ -73,8 +73,8 @@ done
 if [ "${1:-}" = check ]; then
   cd "$stage"
   "$blood" pkg lock >/dev/null
-  "$blood" check app entry
-  exec "$blood" lint app/src/*.blood entry/src/*.blood
+  "$blood" check app main stage
+  exec "$blood" lint app/src/*.blood main/src/*.blood stage/src/*.blood
 fi
 
 # The typefaces, which the app loads from beside itself.

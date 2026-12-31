@@ -1,16 +1,15 @@
-/// The server that this Mac runs itself. It is this same program, started by launchd.
+/// The server that this Mac runs itself. It is this same program, started by launchd with `serve`.
 namespace app
 
 /// How the server is reached from outside: by an address that its owner sends to `HERE`, or through a Cloudflare
 /// Tunnel, which `token` sets up.
-@derive(std.Json)
 pub struct Reach { pub address: str, pub token: str = "" }
 
+priv const PORT: u16 = 7900
 /// Where the server listens on this Mac.
 pub const HERE: str = "127.0.0.1:7900"
 
 /// A server that waits for its vault.
-@derive(std.Json)
 pub struct Started { pub url: str, pub code: str }
 
 pub shareable service Station {
@@ -19,12 +18,121 @@ pub shareable service Station {
     /// Has launchd run the server, and returns once `reach` leads to it.
     fn start(reach: Reach) -> Started fails { vault.Problem }
     /// Ends the server and what `start` set up, when the vault could not be made.
-    fn stop() fails { vault.Problem }
+    fn stop(reach: Reach) fails { vault.Problem }
+    /// Has the server run this version, after an update of the app. Does nothing when this Mac runs none.
+    fn renew() fails { vault.Problem }
 }
 
-/// Until `packages/service` and Cloudflare Tunnel support are here.
-pub layer Station.None: Station {
-    fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { fail vault.problem("This build has no server in it") }
-    fn start(_reach: Reach) -> Started fails { vault.Problem } { fail vault.problem("This build has no server in it") }
-    fn stop() fails { vault.Problem } { fail vault.problem("This build has no server in it") }
+priv const LABEL: str = "app.inkan.server"
+
+/// `program` is this one, and `home` the user's folder. The server keeps its vault where the `inkan` command does.
+pub layer Station.Live(program: str, home: str): Station needs { fetch.Http, sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    fn addresses(token: str) -> Vec<str> fails { vault.Problem } {
+        // Nothing in the environment of an app is meant for it, and a task may not read it.
+        provide { std.sys.Env.Empty } { ["vault.${z.name}" for z in tunnel.zones(token) catch { e => fail vault.problem(e.message) }] }
+    }
+    fn start(reach: Reach) -> Started fails { vault.Problem } { start_server(program, home, reach)? }
+    fn stop(reach: Reach) fails { vault.Problem } { stop_server(home, reach)? }
+    fn renew() fails { vault.Problem } {
+        if !(std.sys.Fs.exists(agent_file(home)) ?? false) { return }
+        let running = sync.call_at<sync.Empty, sync.Status>("http://$HERE", "status", "", sync.Empty {}) catch { sync.Trouble { .. } => return }
+        if running.version != VERSION { let _ = launchctl(["kickstart", "-k", "${domain()?}/$LABEL"])? }
+    }
+}
+
+priv fn data_dir(home: str) -> str { "$home/.inkan/data" }
+priv fn agent_file(home: str) -> str { "$home/Library/LaunchAgents/$LABEL.plist" }
+priv fn log_file(home: str) -> str { "${data_dir(home)}/server.log" }
+
+priv fn run_tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { vault.Problem } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = std.sys.Process.run(c) catch {
+        std.sys.IoError { .. } => fail vault.problem("Cannot run $program"),
+        std.sys.Nonzero { .. } => fail vault.problem("macOS did not start the server"),
+    }
+    out.stdout.trim().clone()
+}
+
+priv fn launchctl(args: Vec<str>) -> str needs { std.sys.Process } fails { vault.Problem } { run_tool("launchctl", args)? }
+
+/// The user's own services, for launchd.
+priv fn domain() -> str needs { std.sys.Process } fails { vault.Problem } { "gui/${run_tool("id", ["-u"])?}" }
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn agent(program: str, home: str, url: str) -> str {
+    let args = std.text.join(["<string>${xml(a)}</string>" for a in [program.clone(), "serve", "--url", url.clone()]], "")
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+      <key>Label</key><string>$LABEL</string>
+      <key>ProgramArguments</key><array>$args</array>
+      <key>RunAtLoad</key><true/>
+      <key>KeepAlive</key><true/>
+      <key>StandardErrorPath</key><string>${xml(log_file(home))}</string>
+    </dict></plist>
+    """
+}
+
+priv fn start_server(program: str, home: str, reach: Reach) -> Started needs { fetch.Http, sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { vault.Problem } {
+    let url = sync.clean_url(reach.address) catch { t => fail vault.problem(t.message) }
+    let dir = data_dir(home)
+    if std.sys.Fs.exists(agent_file(home)) ?? false { fail vault.problem("This Mac runs a vault already") }
+    try {
+        if !std.sys.Fs.exists(dir)? {
+            std.sys.Fs.make_dir_all("$home/.inkan")?
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+        }
+        std.sys.Fs.make_dir_all("$home/Library/LaunchAgents")?
+        if std.sys.Fs.exists(log_file(home))? { std.sys.Fs.remove(log_file(home))? }
+    } catch { e => fail vault.problem("Cannot make the server's folder: ${e.kind}") }
+    if !reach.token.is_empty() {
+        provide { std.sys.Env.Empty } { tunnel.create(reach.token, host_of(url), PORT, dir) catch { e => fail vault.problem(e.message) } }
+    }
+    try {
+        std.sys.write_text(agent_file(home), agent(program, home, url)) catch { _ => fail vault.problem("Cannot install the server") }
+        let _ = launchctl(["bootstrap", domain()?, agent_file(home)])?
+        let code = wait_for_code(home)?
+        wait_for_address(url)?
+        Started { url, code }
+    } catch { e => {
+        stop_server(home, reach)?
+        fail e
+    } }
+}
+
+/// The server says its setup code in its log.
+priv fn wait_for_code(home: str) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { vault.Problem } {
+    let mark = "Setup code"
+    for _ in 0..60u64 {
+        let text = std.sys.Fs.read_text(log_file(home)) ?? ""
+        // The last one counts, because each start makes another.
+        let code = ""
+        for l in text.lines() { if l.trim().starts_with(mark) { code = l.trim()[mark.len()..].trim().clone() } }
+        if !code.is_empty() { return code }
+        if text.contains("This is the primary") || text.contains("This is a standby") { fail vault.problem("This Mac has a vault already") }
+        std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled {} => break }
+    }
+    fail vault.problem("The server did not start")
+}
+
+/// A new tunnel's address takes a while until it is known everywhere.
+priv fn wait_for_address(url: str) needs { sync.Wire, std.tasks.Tasks } fails { vault.Problem } {
+    for _ in 0..60u64 {
+        if (try sync.call_at<sync.Empty, sync.Status>(url, "status", "", sync.Empty {})).is_ok() { return }
+        std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => break }
+    }
+    fail vault.problem("${host_of(url)} does not lead to this Mac")
+}
+
+priv fn stop_server(home: str, reach: Reach) needs { fetch.Http, std.sys.Fs, std.sys.Process } fails { vault.Problem } {
+    let file = agent_file(home)
+    if std.sys.Fs.exists(file) ?? false {
+        // It may not have got as far as running.
+        launchctl(["bootout", "${domain()?}/$LABEL"]) ?? ""
+        std.sys.Fs.remove(file) catch { _ => fail vault.problem("Cannot remove $file") }
+    }
+    if !reach.token.is_empty() { provide { std.sys.Env.Empty } { tunnel.remove(reach.token, data_dir(home)) catch { e => fail vault.problem(e.message) } } }
 }
