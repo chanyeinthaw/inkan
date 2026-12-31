@@ -1,7 +1,7 @@
 import type { Html } from 'effect/ui/html'
 import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
-import type { View } from '../wire.ts'
+import { siteOf, type View } from '../wire.ts'
 import { type Draft, Message, type Model, type Page } from './model.ts'
 
 type H = Html.H<Message>
@@ -47,8 +47,9 @@ const LABELS = new Map([
   ['expiry', 'Expires'],
   ['cvv', 'CVV'],
   ['holder', 'Name'],
+  ['username', 'Username'],
 ])
-const labelOf = (name: string) => LABELS.get(name) ?? name.replace(/^part:/, '')
+const labelOf = (name: string) => LABELS.get(name) ?? name.replace(/^(part|x):/, '')
 
 const input = (
   h: H,
@@ -130,8 +131,12 @@ const about = (h: H, entry: Entry) =>
         : h.span.class('s', 'warn').children(`Added by ${entry.added_by}`),
     )
 
-const row = (h: H, entry: Entry, isMatch: boolean) =>
-  h.li
+const isFavourite = ({ fields }: Entry) =>
+  fields.some(({ name, open: value }) => name === 'favourite' && value === '1')
+
+const row = (h: H, model: Model, entry: Entry, isMatch: boolean) => {
+  const icon = entry.kind === 'login' ? model.icons[siteOf(entry.urls) ?? ''] : undefined
+  return h.li
     .key(entry.id)
     .class('row')
     .children(
@@ -143,13 +148,18 @@ const row = (h: H, entry: Entry, isMatch: boolean) =>
           h.span
             .attrs({ 'aria-hidden': 'true' })
             .class('tile')
-            .children(entry.title.slice(0, 1).toUpperCase()),
+            .children(
+              icon === undefined
+                ? entry.title.slice(0, 1).toUpperCase()
+                : h.img.attrs({ src: icon, alt: '' }),
+            ),
           about(h, entry),
         ),
       isMatch
         ? button(h, 'Fill', 'fill', Message.Chose({ what: { id: entry.id, name: '' } }))
         : null,
     )
+}
 
 const listView = (h: H, model: Model, view: View) => {
   const words = model.search.trim().toLowerCase()
@@ -157,7 +167,10 @@ const listView = (h: H, model: Model, view: View) => {
     .filter(({ title, username, urls }) =>
       [title, username, ...urls].some(text => text.toLowerCase().includes(words)),
     )
-    .toSorted((a, b) => a.title.localeCompare(b.title))
+    .toSorted(
+      (a, b) =>
+        Number(isFavourite(b)) - Number(isFavourite(a)) || a.title.localeCompare(b.title),
+    )
   const matching = found.filter(({ id }) => view.matches.includes(id))
   const others = found.filter(({ id }) => !view.matches.includes(id))
   return h.main.children(
@@ -166,9 +179,9 @@ const listView = (h: H, model: Model, view: View) => {
     h.div
       .class('scroll')
       .children(
-        matching.length === 0 ? null : h.ul.children(matching.map(entry => row(h, entry, true))),
+        matching.length === 0 ? null : h.ul.children(matching.map(entry => row(h, model, entry, true))),
         matching.length === 0 || others.length === 0 ? null : h.hr,
-        h.ul.children(others.map(entry => row(h, entry, false))),
+        h.ul.children(others.map(entry => row(h, model, entry, false))),
         found.length > 0
           ? null
           : h.p.class('empty').children(words === '' ? 'No entries yet' : 'Nothing found'),
@@ -208,6 +221,13 @@ const copyLine = (h: H, model: Model, id: string, name: string, label: string, t
       ),
   )
 
+/** What a field of the owner's own says in the open, or nothing when it has a value to copy. */
+function saidOf(value: string | undefined) {
+  if (value?.startsWith('boolean:')) return value.endsWith('true') ? 'Yes' : 'No'
+  if (value?.startsWith('linked:')) return `Linked to ${labelOf(value.slice('linked:'.length))}`
+  return undefined
+}
+
 const entryView = (h: H, model: Model, view: View, entry: Entry) =>
   h.main.children(
     bar(h, entry.title, [h, 'back', 'Back', open('list')]),
@@ -218,10 +238,20 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) =>
           ? null
           : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
         entry.fields
-          .filter(field => !field.name.startsWith('format:'))
-          .map(({ name, open: hint }) =>
-            copyLine(h, model, entry.id, name, labelOf(name), hint ?? '••••••••'),
-          ),
+          .filter(({ name, open: value, is_sealed }) =>
+            name.startsWith('x:') ? is_sealed || saidOf(value) !== undefined : is_sealed,
+          )
+          .map(({ name, open: hint }) => {
+            const said = name.startsWith('x:') ? saidOf(hint) : undefined
+            if (said !== undefined) {
+              return h.li
+                .key(name)
+                .class('line')
+                .children(h.span.children(labelOf(name)), h.span.class('v', 't').children(said))
+            }
+            const shown = name.startsWith('x:') ? undefined : hint
+            return copyLine(h, model, entry.id, name, labelOf(name), shown ?? '••••••••')
+          }),
       ),
       entry.added_by === undefined
         ? null
@@ -282,28 +312,128 @@ const toggle = (h: H, label: string, isOn: boolean, message: Message) =>
     .on('click', message)
     .children(h.span.children(label), h.span.class('switch', isOn && 'on'))
 
-const generatorView = (h: H, model: Model) =>
+const SEPARATORS = [
+  ['-', 'Hyphen'],
+  ['.', 'Dot'],
+  [' ', 'Space'],
+  ['_', 'Line'],
+] as const
+
+/** A choice between a few things. */
+const choice = (h: H, label: string, isOn: boolean, message: Message) =>
+  h.button
+    .attrs({ type: 'button', 'aria-pressed': isOn ? 'true' : 'false' })
+    .class('choice', isOn && 'on')
+    .on('click', message)
+    .children(label)
+
+type Counted = 'min_numbers' | 'min_symbols' | 'words'
+
+const counter = (h: H, model: Model, name: Counted, label: string, least: number, most: number) => {
+  const value = model[name]
+  const step = (to: number, sign: string, what: string) =>
+    h.button
+      .attrs({ type: 'button', 'aria-label': `${what} ${label}` })
+      .class('step')
+      .on('click', Message.Counted({ name, value: Math.min(Math.max(to, least), most) }))
+      .children(sign)
+  return h.div
+    .class('line')
+    .children(
+      h.span.class('grow').children(label),
+      step(value - 1, '−', 'Fewer'),
+      h.span.class('count').children(String(value)),
+      step(value + 1, '+', 'More'),
+    )
+}
+
+const passwordChoices = (h: H, model: Model) =>
+  h.div.class('card').children(
+    h.label.class('line').children(
+      h.span.children('Length'),
+      h.input
+        .attrs({ type: 'range', min: '8', max: '64', step: '1' })
+        .value(String(model.length))
+        .on('input', ({ value }) => Message.ChangedLength({ value: Number(value) })),
+      h.span.class('v', 'count').children(String(model.length)),
+    ),
+    toggle(h, 'Numbers', model.has_numbers, Message.Toggled({ name: 'has_numbers' })),
+    toggle(h, 'Symbols', model.has_symbols, Message.Toggled({ name: 'has_symbols' })),
+    toggle(
+      h,
+      'Avoid look-alikes',
+      model.avoids_lookalikes,
+      Message.Toggled({ name: 'avoids_lookalikes' }),
+    ),
+    model.has_numbers ? counter(h, model, 'min_numbers', 'Minimum numbers', 0, 9) : null,
+    model.has_symbols ? counter(h, model, 'min_symbols', 'Minimum symbols', 0, 9) : null,
+  )
+
+const phraseChoices = (h: H, model: Model) =>
+  h.div
+    .class('card')
+    .children(
+      counter(h, model, 'words', 'Words', 3, 12),
+      h.div
+        .class('choices')
+        .children(
+          SEPARATORS.map(([value, label]) =>
+            choice(h, label, model.separator === value, Message.Separated({ value })),
+          ),
+        ),
+      toggle(h, 'Capitals', model.is_capitalized, Message.Toggled({ name: 'is_capitalized' })),
+      toggle(h, 'Number', model.has_number, Message.Toggled({ name: 'has_number' })),
+    )
+
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+/** What was made and used. Only the PIN opens one, so without a PIN there is nothing to show. */
+const madeView = (h: H, model: Model, view: View) =>
+  view.pin !== 'open' || view.made.length === 0
+    ? null
+    : h.div.class('past').children(
+        h.div
+          .class('past-head')
+          .children(
+            h.h2.class('grow').children('History'),
+            button(h, 'Clear', 'plain', Message.Asked({ what: { ask: 'clear', page: '' } })),
+          ),
+        h.ul.class('card').children(
+          view.made.map(({ id, at }) => {
+            const password = model.shown?.id === id ? model.shown.password : ''
+            return h.li
+              .key(id)
+              .class('line')
+              .children(
+                h.span
+                  .class('grow', 't', password !== '' && 'mono')
+                  .children(password === '' ? WHEN.format(at) : password),
+                password === ''
+                  ? button(h, 'Show', 'plain', Message.Revealed({ id }))
+                  : button(h, 'Hide', 'plain', Message.Hid()),
+                password === ''
+                  ? null
+                  : iconButton(
+                      h,
+                      model.copied === 'shown' ? 'check' : 'copy',
+                      'Copy',
+                      Message.Chose({ what: { id: '', name: 'shown' } }),
+                    ),
+              )
+          }),
+        ),
+      )
+
+const generatorView = (h: H, model: Model, view: View) =>
   h.main.children(
     bar(h, 'Generator', [h, 'back', 'Back', open('list')]),
     problem(h, model),
     h.div.class('scroll', 'pad').children(
       h.output.class('password', 'mono').children(model.generated),
-      h.div.class('card').children(
-        h.label.class('line').children(
-          h.span.children('Length'),
-          h.input
-            .attrs({ type: 'range', min: '8', max: '64', step: '1' })
-            .value(String(model.length))
-            .on('input', ({ value }) => Message.ChangedLength({ value: Number(value) })),
-          h.span.class('v', 'count').children(String(model.length)),
-        ),
-        toggle(h, 'Numbers', model.has_numbers, Message.ToggledNumbers()),
-        toggle(h, 'Symbols', model.has_symbols, Message.ToggledSymbols()),
-      ),
       h.div
         .class('two')
         .children(
-          button(h, 'New', 'no', open('generator')),
+          button(h, 'New', 'no', Message.UsedGenerated()),
           button(
             h,
             model.copied === 'generated' ? 'Copied' : 'Copy',
@@ -311,6 +441,22 @@ const generatorView = (h: H, model: Model) =>
             Message.Chose({ what: { id: '', name: 'generated' } }),
           ),
         ),
+      h.div
+        .class('choices', 'wide')
+        .children(
+          [false, true].map(isPhrase =>
+            choice(
+              h,
+              isPhrase ? 'Passphrase' : 'Password',
+              model.isPhrase === isPhrase,
+              model.isPhrase === isPhrase
+                ? Message.UsedGenerated()
+                : Message.Toggled({ name: 'isPhrase' }),
+            ),
+          ),
+        ),
+      model.isPhrase ? phraseChoices(h, model) : passwordChoices(h, model),
+      madeView(h, model, view),
     ),
   )
 
@@ -467,7 +613,7 @@ export const popupView = (h: H, model: Model) => {
     case 'pin':
       return pinView(h, model)
     case 'generator':
-      return generatorView(h, model)
+      return generatorView(h, model, view)
     case 'form':
       return formView(h, model)
     case 'entry': {

@@ -2,7 +2,7 @@ import { Effect, Layer, Stream } from 'effect'
 import { Subscription } from 'effect/ui'
 import { BrowserHost, Html } from 'effect/ui/html'
 import type { Value } from '../core/core.ts'
-import { Ask, Close, Copy, Fill } from './commands.ts'
+import { Ask, Close, Copy, Fill, Icons } from './commands.ts'
 import { EMPTY, Message, Model, type Pending } from './model.ts'
 import { popupView } from './views.ts'
 
@@ -17,6 +17,17 @@ const START: Model = {
   length: 20,
   has_numbers: true,
   has_symbols: true,
+  avoids_lookalikes: false,
+  min_numbers: 1,
+  min_symbols: 1,
+  isPhrase: false,
+  words: 6,
+  separator: '-',
+  is_capitalized: true,
+  has_number: false,
+  kept: '',
+  shown: null,
+  icons: {},
   generated: '',
   pending: null,
   isApproval: false,
@@ -26,8 +37,27 @@ const START: Model = {
 
 const look = Ask.make({ what: { ask: 'look', page: '' } })
 
-const generate = ({ length, has_numbers, has_symbols }: Model) =>
-  Ask.make({ what: { ask: 'generate', page: '', length, has_numbers, has_symbols } })
+const generate = (model: Model) => {
+  const { length, has_numbers, has_symbols, avoids_lookalikes, min_numbers, min_symbols } = model
+  const { words: count, separator, is_capitalized, has_number } = model
+  // The form of a login always gets a password.
+  return model.isPhrase && model.page === 'generator'
+    ? Ask.make({
+        what: { ask: 'passphrase', page: '', count, separator, is_capitalized, has_number },
+      })
+    : Ask.make({
+        what: {
+          ask: 'generate',
+          page: '',
+          length,
+          has_numbers,
+          has_symbols,
+          avoids_lookalikes,
+          min_numbers,
+          min_symbols,
+        },
+      })
+}
 
 const entryOf = (model: Model, id: string) => model.view?.entries.find(entry => entry.id === id)
 
@@ -36,6 +66,7 @@ function pursue(model: Model, { id, name }: Pending) {
   if (name === '') return Fill.make({ id, is_approval: model.isApproval })
   if (name === 'link') return Copy.make({ name, text: model.view?.joining?.link ?? '' })
   if (name === 'generated') return Copy.make({ name, text: model.generated })
+  if (name === 'shown') return Copy.make({ name, text: model.shown?.password ?? '' })
   const entry = entryOf(model, id)
   if (name === 'username') return Copy.make({ name, text: entry?.username ?? '' })
   const field = entry?.fields.find(kept => kept.name === name)
@@ -68,14 +99,17 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
     Subscription.make('look', Stream.tick('1 second').pipe(Stream.as(Message.Ticked()))),
   ],
   update: {
-    Ticked: $ => $.run(look),
+    Ticked: $ => ($.model.page === 'list' ? $.run(look, Icons.make()) : $.run(look)),
     Asked: ($, { what }) => $.evolve({ error: null }).run(Ask.make({ what })),
     Answered: ($, { ask, view }) => {
       if (view === null) return $.model
       const before = $.model.view?.asking
       const next = { ...$.model, view, error: ask === 'look' ? $.model.error : view.error }
       const { pending } = next
-      if (ask === 'generate' && view.value !== null) {
+      if (ask === 'reveal' && view.value !== null && next.shown !== null) {
+        return $.set({ ...next, shown: { ...next.shown, password: view.value } })
+      }
+      if ((ask === 'generate' || ask === 'passphrase') && view.value !== null) {
         return next.page === 'form'
           ? $.set({ ...next, draft: { ...next.draft, password: view.value } })
           : $.set({ ...next, generated: view.value, copied: '' })
@@ -110,7 +144,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
               password: '',
               url: entry.urls.join('\n'),
             }
-      const next = { ...$.model, page, id, draft, pin: '', copied: '', error: null, pending: null }
+      const next = { ...$.model, page, id, draft, pin: '', copied: '', error: null, pending: null, shown: null }
       return page === 'generator' ? $.set(next).run(generate(next)) : $.set(next)
     },
     Searched: ($, { value }) => $.evolve({ search: value }),
@@ -124,14 +158,25 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
     Drafted: ($, { name, value }) => $.evolve({ draft: { ...$.model.draft, [name]: value } }),
     ChangedLength: ($, { value }) =>
       $.evolve({ length: value }).run(generate({ ...$.model, length: value })),
-    ToggledNumbers: $ => {
-      const has_numbers = !$.model.has_numbers
-      return $.evolve({ has_numbers }).run(generate({ ...$.model, has_numbers }))
+    Toggled: ($, { name }) => {
+      const next = { ...$.model, [name]: !$.model[name] }
+      return $.set(next).run(generate(next))
     },
-    ToggledSymbols: $ => {
-      const has_symbols = !$.model.has_symbols
-      return $.evolve({ has_symbols }).run(generate({ ...$.model, has_symbols }))
+    Counted: ($, { name, value }) => {
+      const next = { ...$.model, [name]: value }
+      return $.set(next).run(generate(next))
     },
+    Separated: ($, { value }) => {
+      const next = { ...$.model, separator: value }
+      return $.set(next).run(generate(next))
+    },
+    Revealed: ($, { id }) =>
+      $.evolve({ shown: { id, password: '' }, error: null }).run(
+        Ask.make({ what: { ask: 'reveal', page: '', id } }),
+      ),
+    Hid: $ => $.evolve({ shown: null }),
+    FoundIcons: ($, { icons }) =>
+      Object.keys(icons).length === Object.keys($.model.icons).length ? $.model : $.evolve({ icons }),
     UsedGenerated: $ => $.run(generate($.model)),
     Submitted: $ => {
       const { model } = $
@@ -159,7 +204,14 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       if (state === 'filled') return $.run(Close.make())
       return state === 'failed' ? $.evolve({ error: message, pending: null }) : $.run(look)
     },
-    Copied: ($, { name }) => $.evolve({ copied: name, pending: null }),
+    Copied: ($, { name }) => {
+      const next = $.evolve({ copied: name, pending: null })
+      const { generated: password, kept } = $.model
+      // Copying is using, and what was used is kept.
+      return name === 'generated' && password !== kept
+        ? next.evolve({ kept: password }).run(Ask.make({ what: { ask: 'keep', page: '', password } }))
+        : next
+    },
   },
   view: (h, model) => popupView(h, model),
 })

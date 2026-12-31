@@ -30,6 +30,9 @@ export const Entry = Schema.Struct({
 })
 export type Entry = typeof Entry.Type
 
+export const Past = Schema.Struct({ id: Schema.String, at: Schema.Finite })
+export type Past = typeof Past.Type
+
 export const Status = Schema.Struct({
   stage: Schema.Literals(['new', 'joining', 'ready', 'removed']),
   name: Schema.optional(Schema.String),
@@ -52,6 +55,11 @@ const replies = {
   'entry.read': Schema.Struct({ values: Schema.Array(Value) }),
   match: Schema.Struct({ entries: Schema.Array(Schema.String) }),
   generate: Schema.Struct({ password: Schema.String }),
+  passphrase: Schema.Struct({ password: Schema.String }),
+  'generator.keep': Nothing,
+  'generator.history': Schema.Struct({ items: Schema.Array(Past) }),
+  'generator.reveal': Schema.Struct({ password: Schema.String }),
+  'generator.clear': Nothing,
   'otp.code': Schema.Struct({ code: Schema.String, seconds_left: Schema.Finite }),
   ask: Asked,
   'ask.write': Asked,

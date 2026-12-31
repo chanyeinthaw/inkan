@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from 'effect'
 import { Command } from 'effect/ui'
-import { type Filling, type PageOrder, PopupAsk, View } from '../wire.ts'
+import { type Filling, iconKey, type PageOrder, PopupAsk, View } from '../wire.ts'
 import { Message } from './model.ts'
 
 const decode = Schema.decodeUnknownOption(View)
@@ -61,6 +61,23 @@ export const Copy = Command.make(
     Effect.promise(() => navigator.clipboard.writeText(text)).pipe(
       Effect.as(Message.Copied({ name })),
     ),
+)
+
+const decodeIcon = Schema.decodeUnknownOption(Schema.Struct({ icon: Schema.String }))
+
+/** Reads the icons that the background found. */
+export const Icons = Command.make('popup/Icons', {}, () =>
+  Effect.promise(() => chrome.storage.local.get(null)).pipe(
+    Effect.map(all => {
+      const icons: Record<string, string> = {}
+      const start = iconKey('')
+      for (const [key, value] of Object.entries(all)) {
+        const icon = key.startsWith(start) ? Option.getOrUndefined(decodeIcon(value))?.icon : ''
+        if (icon) icons[key.slice(start.length)] = icon
+      }
+      return Message.FoundIcons({ icons })
+    }),
+  ),
 )
 
 export const Close = Command.make('popup/Close', {}, () =>

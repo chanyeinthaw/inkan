@@ -2,8 +2,12 @@
 
 export type FieldKind = 'username' | 'password' | 'code'
 
-const CODE = /otp|totp|2fa|mfa|one.?time|(verification|auth|security).?code/i
-const NAME = /user.?name|^user$|login|e.?mail|^account$/i
+const CODE =
+  /otp|otc|2fa|mfa|two.?(factor|step)|one.?time|(verification|auth|security|login|sign.?in).?code/i
+/** What looks like a code and is none: a card's, a voucher's, or one of those kept for a lost phone. */
+const NO_CODE = /card|cvv|cvc|csc|promo|coupon|gift|post|zip|recovery|backup/i
+const NAME = /user.?(name|id)|^user$|login|e.?mail|^account$|(customer|member|client).?(id|number)/i
+const SEARCH = /search|query/i
 
 const isShown = (input: HTMLInputElement) => {
   const { width, height } = input.getBoundingClientRect()
@@ -16,18 +20,28 @@ const isShown = (input: HTMLInputElement) => {
   )
 }
 
-/** The fields that belong together: a form's, or all of the page's when there is no form. */
+/** What holds the fields that belong together: a form, or the page or component without one. */
+function groupOf(input: HTMLInputElement): ParentNode {
+  const root = input.getRootNode()
+  return input.form ?? (root instanceof ShadowRoot ? root : document)
+}
+
 export const together = (input: HTMLInputElement): ReadonlyArray<HTMLInputElement> =>
-  [...(input.form ?? document).querySelectorAll('input')].filter(isShown)
+  [...groupOf(input).querySelectorAll('input')].filter(isShown)
 
 export function kindOf(input: HTMLInputElement): FieldKind | undefined {
   const hints = input.autocomplete.split(' ')
   const words = `${input.name} ${input.id}`
   if (hints.includes('one-time-code')) return 'code'
-  if (input.type === 'password') return CODE.test(words) ? 'code' : 'password'
+  if (hints.some(hint => hint.startsWith('cc-'))) return undefined
+  const isCode = CODE.test(words) && !NO_CODE.test(words)
+  if (input.type === 'password') {
+    if (isCode) return 'code'
+    return NO_CODE.test(words) && !/pass/i.test(words) ? undefined : 'password'
+  }
   if (!['text', 'email', 'tel', 'number'].includes(input.type)) return undefined
-  if (CODE.test(words)) return 'code'
-  if (input.type === 'number') return undefined
+  if (isCode) return 'code'
+  if (input.type === 'number' || SEARCH.test(words) || input.role === 'searchbox') return undefined
   if (hints.includes('username')) return 'username'
   const others = together(input)
   const at = others.indexOf(input)
@@ -67,10 +81,30 @@ export function fillNew(fields: ReadonlyArray<HTMLInputElement>, password: strin
   for (const field of fields) if (isForNew(field)) setValue(field, password)
 }
 
-export const wantsOf = (fields: ReadonlyArray<HTMLInputElement>) => ({
-  password: of(fields, 'password').some(field => !isForNew(field)),
-  code: of(fields, 'code').length > 0,
-})
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+
+/** Everything that the owner's own fields may fill, with what each is called. */
+function controlsOf(input: HTMLInputElement) {
+  const all = groupOf(input).querySelectorAll<Control>('input, select, textarea')
+  return [...all]
+    .filter(control => !control.disabled && !['hidden', 'file'].includes(control.type) && control.checkVisibility())
+    .map(control => ({
+      control,
+      names: [control.name, control.id, control.ariaLabel, control.labels?.[0]?.textContent]
+        .map(name => name?.trim().toLowerCase() ?? '')
+        .filter(name => name !== ''),
+    }))
+}
+
+/** What the form of a field asks for. */
+export function wantsOf(input: HTMLInputElement) {
+  const fields = together(input)
+  return {
+    password: of(fields, 'password').some(field => !isForNew(field)),
+    code: of(fields, 'code').length > 0,
+    names: [...new Set(controlsOf(input).flatMap(({ names }) => names))],
+  }
+}
 
 /** What was typed, once there is a password in it. */
 export function typedIn(fields: ReadonlyArray<HTMLInputElement>) {
@@ -85,22 +119,38 @@ export function typedIn(fields: ReadonlyArray<HTMLInputElement>) {
   }
 }
 
-function setValue(input: HTMLInputElement, value: string) {
+function setValue(input: Control, value: string) {
   input.focus()
+  if (input instanceof HTMLInputElement && ['checkbox', 'radio'].includes(input.type)) {
+    // A click also tells the page, which may only listen for that.
+    if (input.checked !== (value === 'true')) input.click()
+    return
+  }
   input.value = value
   input.dispatchEvent(new Event('input', { bubbles: true }))
   input.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 export function fillIn(
-  fields: ReadonlyArray<HTMLInputElement>,
-  values: Readonly<{ username: string; password?: string; code?: string }>,
+  input: HTMLInputElement,
+  values: Readonly<{
+    username: string
+    password?: string
+    code?: string
+    own: ReadonlyArray<Readonly<{ name: string; value: string }>>
+  }>,
 ) {
+  const fields = together(input)
   const [username] = of(fields, 'username')
   const password = of(fields, 'password').find(field => !isForNew(field))
   const codes = of(fields, 'code')
   if (username !== undefined && values.username !== '') setValue(username, values.username)
   if (password !== undefined && values.password !== undefined) setValue(password, values.password)
+  const controls = values.own.length === 0 ? [] : controlsOf(input)
+  for (const { name, value } of values.own) {
+    const found = controls.find(({ names }) => names.includes(name.trim().toLowerCase()))
+    if (found !== undefined) setValue(found.control, value)
+  }
   if (values.code === undefined) return
   const [first] = codes
   if (first === undefined) return

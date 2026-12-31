@@ -9,6 +9,8 @@ const Target = Schema.Struct({
   document: Schema.String,
   password: Schema.Boolean,
   code: Schema.Boolean,
+  /** Which of the login's own fields the page has. */
+  own: Schema.Array(Schema.String),
 })
 export type Target = typeof Target.Type
 

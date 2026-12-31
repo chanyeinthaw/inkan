@@ -39,6 +39,12 @@ const manifest = {
   minimum_chrome_version: '137',
   icons: { 16: 'icon-16.png', 48: 'icon-48.png', 128: 'icon-128.png' },
   action: { default_popup: 'popup.html' },
+  commands: {
+    fill: {
+      suggested_key: { default: 'Ctrl+Shift+L', mac: 'Command+Shift+L' },
+      description: 'Fill the login for this page',
+    },
+  },
   background: { service_worker: 'background.js', type: 'module' },
   permissions: ['alarms', 'clipboardWrite', 'idle', 'storage', 'unlimitedStorage'],
   host_permissions: websites,
@@ -47,7 +53,7 @@ const manifest = {
   ],
   content_security_policy: {
     extension_pages:
-      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src *; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src *; img-src 'self' data:; frame-ancestors 'none'",
   },
 }
 

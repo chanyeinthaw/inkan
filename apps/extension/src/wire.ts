@@ -1,11 +1,27 @@
 /** What the parts of the extension say to each other. */
 import { Schema } from 'effect'
-import { Entry, Value } from './core/core.ts'
+import { Entry, Past, Value } from './core/core.ts'
 
 /** Which kinds of fields a page shows. */
-const Wants = Schema.Struct({ password: Schema.Boolean, code: Schema.Boolean })
+const Wants = Schema.Struct({
+  password: Schema.Boolean,
+  code: Schema.Boolean,
+  /** What its other fields are called, in small letters. */
+  names: Schema.Array(Schema.String),
+})
 
 // ---- From pages to the background ----
+
+/** A login's website, when it is one on the internet. */
+export function siteOf(urls: ReadonlyArray<string>): string | undefined {
+  const [url = ''] = urls
+  const address = url.includes('://') ? url : `https://${url}`
+  const host = URL.canParse(address) ? new URL(address).hostname : ''
+  return /^[a-z\d.-]+\.[a-z\d-]*[a-z][a-z\d-]*$/.test(host) ? host : undefined
+}
+
+/** Where the icon of a website is on disk. */
+export const iconKey = (site: string) => `icon:${site}`
 
 export const PageAsk = Schema.Union([
   /** The logins for this page, after someone clicked in a login field. */
@@ -34,6 +50,8 @@ export interface Match {
   readonly title: string
   readonly username: string
   readonly added_by?: string | undefined
+  /** The icon of its website, as an address with the picture in it. */
+  readonly icon?: string | undefined
 }
 
 export type Matches = Readonly<{ matches: ReadonlyArray<Match> }>
@@ -51,7 +69,14 @@ export type Filling =
 export type PageOrder =
   /** Fills the login form as if its menu was used. Answers a `Filling`, or nothing without a form. */
   | Readonly<{ order: 'choose'; id: string; is_approval: boolean }>
-  | Readonly<{ order: 'fill'; username: string; password?: string; code?: string }>
+  | Readonly<{
+      order: 'fill'
+      username: string
+      password?: string
+      code?: string
+      /** Fields of the owner's own that the page has, by name. */
+      own: ReadonlyArray<Value>
+    }>
   | Readonly<{ order: 'refused'; message: string }>
   | Readonly<{ order: 'offer'; host: string; username: string; is_change: boolean }>
 
@@ -61,7 +86,7 @@ const plain = Schema.Array(Value)
 
 export const PopupAsk = Schema.Union([
   Schema.Struct({
-    ask: Schema.Literals(['open', 'look', 'forget', 'cancel', 'lock', 'unpin']),
+    ask: Schema.Literals(['open', 'look', 'forget', 'cancel', 'lock', 'unpin', 'clear']),
     page: Schema.String,
   }),
   Schema.Struct({ ask: Schema.Literal('join'), page: Schema.String, url: Schema.String }),
@@ -80,7 +105,22 @@ export const PopupAsk = Schema.Union([
     length: Schema.Finite,
     has_numbers: Schema.Boolean,
     has_symbols: Schema.Boolean,
+    avoids_lookalikes: Schema.Boolean,
+    min_numbers: Schema.Finite,
+    min_symbols: Schema.Finite,
   }),
+  Schema.Struct({
+    ask: Schema.Literal('passphrase'),
+    page: Schema.String,
+    count: Schema.Finite,
+    separator: Schema.String,
+    is_capitalized: Schema.Boolean,
+    has_number: Schema.Boolean,
+  }),
+  /** Remembers a password that was copied from the generator. */
+  Schema.Struct({ ask: Schema.Literal('keep'), page: Schema.String, password: Schema.String }),
+  /** One of those, which takes the PIN. */
+  Schema.Struct({ ask: Schema.Literal('reveal'), page: Schema.String, id: Schema.String }),
   Schema.Struct({ ask: Schema.Literal('add'), page: Schema.String, fields: plain }),
   Schema.Struct({
     ask: Schema.Literal('change'),
@@ -117,6 +157,8 @@ export const View = Schema.Struct({
       state: AskingState,
     }),
   ),
+  /** The passwords that were made and used, the newest first. */
+  made: Schema.Array(Past),
   error: Schema.NullOr(Schema.String),
   /** What was read or generated. */
   value: Schema.NullOr(Schema.String),

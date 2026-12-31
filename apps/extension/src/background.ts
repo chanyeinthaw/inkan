@@ -1,11 +1,12 @@
 import { Effect, Layer, ManagedRuntime, Option, Schema, Context } from 'effect'
 import { Core } from './core/core.ts'
 import { type Hub, makeHub } from './hub.ts'
+import { Icons } from './icons.ts'
 import { Store } from './store.ts'
 import { type Filling, PageAsk, PopupAsk } from './wire.ts'
 
 class Background extends Context.Service<Background, Hub>()('@inkan/extension/background') {
-  static readonly layer = Layer.effect(this, makeHub).pipe(Layer.provide([Core.layer, Store.layer]))
+  static readonly layer = Layer.effect(this, makeHub).pipe(Layer.provide([Core.layer, Icons.layer, Store.layer]))
 }
 
 const runtime = ManagedRuntime.make(Background.layer)
@@ -44,6 +45,24 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 })
 
 chrome.tabs.onRemoved.addListener(id => start(hub => hub.closed(id)))
+chrome.commands.onCommand.addListener((command, tab) => {
+  const { id, url } = tab ?? {}
+  if (command === 'fill' && id !== undefined && url !== undefined) {
+    start(hub => hub.shortcut(id, url))
+  }
+})
+
+void chrome.action.setBadgeBackgroundColor({ color: '#5c5c62' })
+void chrome.action.setBadgeTextColor({ color: '#ffffff' })
+chrome.tabs.onUpdated.addListener((id, { status }, { url }) => {
+  if (status === 'complete' && url !== undefined) start(hub => hub.count(id, url))
+})
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void chrome.tabs.get(tabId).then(({ url }) => {
+    if (url !== undefined) start(hub => hub.count(tabId, url))
+  })
+})
+
 chrome.runtime.onStartup.addListener(() => start(hub => hub.sync))
 
 void chrome.alarms.create('tick', { periodInMinutes: 1 })

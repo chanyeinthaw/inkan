@@ -60,17 +60,27 @@ const line = (title: string, detail?: string, warning?: string) =>
     ...(warning ? [box('s warn', warning)] : []),
   )
 
-const tile = (title: string) => box('tile', title.slice(0, 1).toUpperCase())
+const tile = (title: string, icon?: string) => {
+  const letter = title.slice(0, 1).toUpperCase()
+  if (icon === undefined) return box('tile', letter)
+  const picture = document.createElement('img')
+  picture.src = icon
+  picture.alt = ''
+  const element = box('tile', picture)
+  // Some pages forbid pictures from elsewhere.
+  picture.addEventListener('error', () => element.replaceChildren(letter))
+  return element
+}
 
 const actions = (...buttons: ReadonlyArray<HTMLElement>) => box('acts', ...buttons)
 
 function list(matches: ReadonlyArray<Match>) {
   show(
-    ...matches.map(({ id, title, username, added_by }) =>
+    ...matches.map(({ id, title, username, added_by, icon }) =>
       menu.button(
         'row',
         () => void choose(id),
-        tile(title),
+        tile(title, icon),
         line(title, username, added_by === undefined ? undefined : `Added by ${added_by}`),
       ),
     ),
@@ -100,7 +110,7 @@ async function open(isWanted: boolean) {
 /** Fills a login into the form of the field, or shows what it waits for. */
 async function choose(id: string, is_approval = false): Promise<Filling | undefined> {
   if (field === undefined) return undefined
-  const wants = wantsOf(together(field))
+  const wants = wantsOf(field)
   const filling = await send<Filling>({ page: 'fill', id, wants, is_approval })
   switch (filling?.state) {
     case 'asking':
@@ -284,7 +294,7 @@ chrome.runtime.onMessage.addListener((order: PageOrder, _sender, respond) => {
       return true
     }
     case 'fill':
-      if (field !== undefined) fillIn(together(field), order)
+      if (field !== undefined) fillIn(field, order)
       filled = order.password ?? filled
       close()
       return false

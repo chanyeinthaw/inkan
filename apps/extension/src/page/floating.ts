@@ -11,6 +11,7 @@ button{margin:0;border:0;background:none;color:inherit;cursor:pointer;text-align
 .row{display:flex;align-items:center;gap:10px;width:calc(100% - 10px);margin:0 5px;padding:8px;border-radius:9px}
 button.row:hover,button.row:focus-visible{background:var(--fill)}
 .tile{display:grid;place-items:center;flex:none;width:34px;height:34px;border:1px solid var(--edge);border-radius:10px;background:var(--raise);font-weight:600}
+.tile img{width:22px;height:22px;border-radius:5px;object-fit:contain}
 .grow{flex:1;min-width:0}
 .t,.s{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .t{font-weight:500}.s{color:var(--dim);font-size:12.5px}.warn{color:var(--seal)}

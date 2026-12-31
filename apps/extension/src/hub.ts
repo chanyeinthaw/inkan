@@ -3,9 +3,18 @@
  * A page is told only what belongs to the address that the browser gives for it.
  */
 import { Clock, Effect, Option } from 'effect'
-import { Core, CoreError, type Entry, type Status, type Value } from './core/core.ts'
+import { Core, CoreError, type Entry, type Past, type Status, type Value } from './core/core.ts'
+import { Icons } from './icons.ts'
 import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
-import type { Filling, Matches, PageAsk, PageOrder, PopupAsk, View } from './wire.ts'
+import {
+  type Filling,
+  type Matches,
+  type PageAsk,
+  type PageOrder,
+  type PopupAsk,
+  siteOf,
+  type View,
+} from './wire.ts'
 
 const POLL = '1500 millis'
 /** How long the values of an approval for once wait for their use. */
@@ -44,6 +53,21 @@ const has = (entry: Entry, name: string) => entry.fields.some(field => field.nam
 const valueOf = (values: ReadonlyArray<Value>, name: string) =>
   values.find(value => value.name === name)?.value
 
+/** Before the name of a field of the owner's own. */
+const OWN = 'x:'
+
+/** Whether the value of a field has to be opened. A linked one stands for another field. */
+const isSecret = ({ is_sealed, open }: Entry['fields'][number]) =>
+  is_sealed || open === 'linked:password'
+
+/** What a field of the owner's own puts into a page. */
+function ownValue(entry: Entry, values: ReadonlyArray<Value>, name: string) {
+  const open = entry.fields.find(field => field.name === name)?.open ?? ''
+  if (open === 'linked:username') return entry.username
+  if (open === 'linked:password') return valueOf(values, 'password')
+  return open.startsWith('boolean:') ? open.slice('boolean:'.length) : valueOf(values, name)
+}
+
 /** Tells one document something. It may be gone. */
 const tell = (tab: number, documentId: string, order: PageOrder) =>
   Effect.tryPromise(() => chrome.tabs.sendMessage(tab, order, { documentId })).pipe(Effect.ignore)
@@ -62,12 +86,14 @@ type Found =
 export const makeHub = Effect.gen(function* () {
   const core = yield* Core
   const store = yield* Store
+  const icons = yield* Icons
   const scope = yield* Effect.scope
   let session = yield* store.session
   let status: Status = yield* core
     .call('status')
     .pipe(Effect.orElseSucceed((): Status => ({ stage: 'new' })))
   let entries: ReadonlyArray<Entry> = []
+  let made: ReadonlyArray<Past> = []
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
   let isWatching = false
@@ -85,11 +111,22 @@ export const makeHub = Effect.gen(function* () {
         ? (yield* core.call('entries')).entries.filter(entry => !entry.is_trashed)
         : []
     known = new Map()
+    made = status.stage === 'ready' ? (yield* core.call('generator.history')).items : []
   })
+
+  const findIcons = Effect.suspend(() =>
+    status.stage === 'ready' && status.url !== undefined
+      ? icons.find(
+          status.url,
+          entries.flatMap(entry => siteOf(entry.urls) ?? []),
+        )
+      : Effect.void,
+  )
 
   /** Forgets everything that could open something. */
   const wipe = Effect.gen(function* () {
     yield* store.setPin(null)
+    yield* icons.clear
     yield* keep(EMPTY)
   })
 
@@ -210,9 +247,14 @@ export const makeHub = Effect.gen(function* () {
     const password = target.password ? valueOf(values, 'password') : undefined
     const otp = target.code ? valueOf(values, 'otp') : undefined
     const code = otp === undefined ? undefined : yield* codeOf(otp)
+    const own = target.own.flatMap(name => {
+      const value = ownValue(entry, values, name)
+      return value === undefined ? [] : [{ name: name.slice(OWN.length), value }]
+    })
     yield* tell(target.tab, target.document, {
       order: 'fill',
       username: entry.username,
+      own,
       ...(password === undefined ? undefined : { password }),
       ...(code === undefined ? undefined : { code }),
     })
@@ -301,7 +343,7 @@ export const makeHub = Effect.gen(function* () {
   const fill = Effect.fn('Hub.fill')(function* (
     sender: Sender,
     id: string,
-    wants: Readonly<{ password: boolean; code: boolean }>,
+    wants: Readonly<{ password: boolean; code: boolean; names: ReadonlyArray<string> }>,
     isApproval: boolean,
   ) {
     const entry = yield* loginFor(sender.origin, id)
@@ -310,9 +352,16 @@ export const makeHub = Effect.gen(function* () {
       document: sender.document,
       password: wants.password && has(entry, 'password'),
       code: wants.code && has(entry, 'otp'),
+      own: entry.fields
+        .map(({ name }) => name)
+        .filter(name => name.startsWith(OWN))
+        .filter(name => wants.names.includes(name.slice(OWN.length).trim().toLowerCase())),
     }
+    const needsSecret = entry.fields.some(
+      field => target.own.includes(field.name) && isSecret(field),
+    )
     // The name alone is no secret.
-    if (!target.password && !target.code) {
+    if (!target.password && !target.code && !needsSecret) {
       yield* deliver(entry, [], target)
       return { state: 'filled' } satisfies Filling
     }
@@ -438,7 +487,11 @@ export const makeHub = Effect.gen(function* () {
         const matches = entries
           .filter(entry => ids.has(entry.id))
           .toSorted((one, other) => one.title.localeCompare(other.title))
-          .map(({ id, title, username, added_by }) => ({ id, title, username, added_by }))
+          .map(({ id, title, username, added_by, urls }) => {
+            const site = siteOf(urls)
+            const icon = site === undefined ? undefined : icons.kept(site)
+            return { id, title, username, added_by, icon }
+          })
         return { matches } satisfies Matches
       }
       case 'fill':
@@ -531,6 +584,7 @@ export const makeHub = Effect.gen(function* () {
         if (session.asking !== null && session.asking.state !== 'waiting') yield* cancel
         yield* look
         yield* syncLater
+        yield* findIcons.pipe(Effect.forkIn(scope))
         return null
       case 'look':
         yield* look
@@ -560,8 +614,25 @@ export const makeHub = Effect.gen(function* () {
       case 'read':
         return yield* read(ask.id, ask.name, host, ask.is_approval)
       case 'generate': {
-        const { length, has_numbers, has_symbols } = ask
-        return (yield* core.call('generate', { length, has_numbers, has_symbols })).password
+        const { ask: _, page: _page, ...options } = ask
+        return (yield* core.call('generate', options)).password
+      }
+      case 'passphrase': {
+        const { ask: _, page: _page, ...options } = ask
+        return (yield* core.call('passphrase', options)).password
+      }
+      case 'keep':
+        yield* core.call('generator.keep', { password: ask.password })
+        made = (yield* core.call('generator.history')).items
+        return null
+      case 'clear':
+        yield* core.call('generator.clear')
+        made = []
+        return null
+      case 'reveal': {
+        const { keys } = session
+        if (keys === null) return null
+        return (yield* core.call('generator.reveal', { id: ask.id, keys })).password
       }
       case 'add':
         yield* add(ask.fields)
@@ -598,12 +669,43 @@ export const makeHub = Effect.gen(function* () {
       joining: session.joining,
       entries,
       matches,
+      made,
       pin: !isPinSet ? 'off' : session.keys === null ? 'locked' : 'open',
       asking:
         asking === null
           ? null
           : { want: asking.want, title: asking.title, hours: asking.hours, state: asking.state },
     } satisfies View
+  })
+
+  // ---- The browser ----
+
+  /** Fills the first login for a page, as if its menu was used. */
+  const shortcut = Effect.fn('Hub.shortcut')(function* (tab: number, address: string) {
+    const origin = website(address)
+    if (origin === undefined || status.stage !== 'ready') return
+    const ids = yield* matchesOf(origin)
+    const [first] = entries
+      .filter(entry => ids.includes(entry.id))
+      .toSorted((one, other) => one.title.localeCompare(other.title))
+    if (first === undefined) return
+    yield* Effect.tryPromise(() =>
+      chrome.tabs.sendMessage<PageOrder>(
+        tab,
+        { order: 'choose', id: first.id, is_approval: false },
+        { frameId: 0 },
+      ),
+    )
+  })
+
+  /** Shows on the extension's icon how many logins there are for a page. */
+  const count = Effect.fn('Hub.count')(function* (tabId: number, address: string) {
+    const origin = website(address)
+    const found =
+      origin === undefined || status.stage !== 'ready' ? 0 : (yield* matchesOf(origin)).length
+    yield* Effect.tryPromise(() =>
+      chrome.action.setBadgeText({ tabId, text: found === 0 ? '' : String(found) }),
+    )
   })
 
   // ---- Now and then ----
@@ -617,7 +719,16 @@ export const makeHub = Effect.gen(function* () {
 
   yield* refresh.pipe(Effect.ignore)
   yield* watch
-  return { page, popup, tick, sync: syncLater, lock: keep({ keys: null }), closed: dropOffer }
+  return {
+    page,
+    popup,
+    tick,
+    sync: syncLater,
+    lock: keep({ keys: null }),
+    closed: dropOffer,
+    shortcut,
+    count,
+  }
 })
 
 export type Hub = Effect.Success<typeof makeHub>
