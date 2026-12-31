@@ -40,6 +40,7 @@ grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
 printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/svg", "pkg/xml", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
 
 bin=apps/mac/bin
+rm -rf "$bin/assets"
 mkdir -p "$bin/assets" "$stage/app/lib"
 if [ "$(uname -s)" = Linux ]; then
   # wgpu-native draws the window on Linux. The app loads it from beside itself.
@@ -95,7 +96,7 @@ if [ ! -d "$fonts" ]; then
   mv "$fonts.tmp/out" "$fonts"
   rm -rf "$fonts.tmp"
 fi
-for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg icons/color/laptop.svg icons/color/server.svg; do cmp -s "$f" "$bin/assets/${f##*/}" || cp "$f" "$bin/assets/"; done
+for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg icons/color/laptop.svg icons/color/server.svg; do cp "$f" "$bin/assets/"; done
 (cd "$stage" && "$blood" pkg lock >/dev/null && "$blood" build --release "$entry.main" -o "$root/$bin/inkan-mac")
 
 if [ "$(uname -s)" = Darwin ]; then
