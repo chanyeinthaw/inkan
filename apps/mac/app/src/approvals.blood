@@ -46,7 +46,7 @@ priv fn link_field(s: App, mut v: ui.View<Msg>, h: f32) {
 pub fn ask_list(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     link_field(s, mut v, 30.0)
-    v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let n: u64 = 0
         for part in 0..3u64 {
             let is_first = true

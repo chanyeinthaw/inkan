@@ -50,7 +50,7 @@ pub fn device_list(s: App, mut v: ui.View<Msg>) {
         line_fill(mut v, "t", "Devices", 13.0, SEMIBOLD, k.ink)
         list_add(k, mut v, .Join { m: .Open })
     }
-    v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let n: u64 = 0
         for d in s.state.devices.values() {
             if d.is_removed { continue }

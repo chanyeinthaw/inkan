@@ -92,13 +92,13 @@ priv fn side_item(s: App, mut v: ui.View<Msg>, page: Page, code: u32, name: str,
 pub fn sidebar(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     let st = v.style(ui.Style { bg: .Some(k.bar) })
-    v.col("side", ui.Box { style: st, w: px(158.0), h: .Fill, pad: pad(9.0, 42.0, 9.0, 9.0) }) { mut v =>
+    v.col("side", ui.Box { style: st, w: px(158.0), h: .Fill, gap: 4.0, pad: pad(9.0, 42.0, 9.0, 9.0) }) { mut v =>
         side_item(s, mut v, .All, I_VAULT, "All", count(s, .All))
         side_item(s, mut v, .Logins, I_GLOBE, "Logins", count(s, .Logins))
         side_item(s, mut v, .Cards, I_CARD, "Cards", count(s, .Cards))
         side_item(s, mut v, .Notes, I_NOTE, "Notes", count(s, .Notes))
         side_item(s, mut v, .Secrets, I_SECRETS, "Secrets", count(s, .Secrets))
-        space(mut v, "gap", 1.0, 16.0)
+        space(mut v, "gap", 1.0, 8.0)
         side_item(s, mut v, .Approvals, I_STAMP, "Approvals", waiting(s))
         side_item(s, mut v, .Devices, I_DEVICES, "Devices", 0)
         side_item(s, mut v, .Trash, I_TRASH, "Trash", 0)
@@ -161,7 +161,7 @@ pub fn list_column(s: App, mut v: ui.View<Msg>) {
 
 priv fn entry_rows(s: App, mut v: ui.View<Msg>) {
     let words = std.text.ascii_lower_str(s.search.trim())
-    v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let n: u64 = 0
         for item in s.items {
             if !is_on(s.page, item) || !item.words.contains(words) { continue }
