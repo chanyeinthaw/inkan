@@ -90,38 +90,41 @@ private struct WaitingCard: View {
 
 struct TrashPage: View {
     @Environment(Vault.self) private var vault
-    @Environment(\.editMode) private var editMode
+    @State private var editMode = EditMode.inactive
     @State private var selection = Set<String>()
     /// What is about to be erased for good, until the owner says yes.
     @State private var erasing: [Entry] = []
     @State private var action = Action()
 
     private var entries: [Entry] { vault.entries.filter(\.isTrashed).sorted { $0.changedAt > $1.changedAt } }
-    private var isSelecting: Bool { editMode?.wrappedValue.isEditing == true }
+    private var isSelecting: Bool { editMode.isEditing }
 
     var body: some View {
         List(selection: $selection) {
             ForEach(entries) { entry in
                 NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry) }
                     .buttonStyle(.plain)
+                    // Without the list's own arrow, a row is the same as in the vault.
+                    .navigationLinkIndicatorVisibility(.hidden)
                     .listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     .swipeActions(edge: .leading) { Button("Restore", systemImage: "arrow.uturn.backward") { restore([entry]) }.tint(.green) }
                     .swipeActions(edge: .trailing) { Button("Erase", systemImage: "trash", role: .destructive) { erasing = [entry] } }
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
+        .environment(\.editMode, $editMode)
         .overlay { if entries.isEmpty { Text("Trash Is Empty").foregroundStyle(.secondary) } }
         .onPage()
         .acting(action)
         .navigationTitle("Trash")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    EditButton()
+                if isSelecting { IconButton("Done", "check") { finish() } } else { Menu {
+                    Button("Select", systemImage: "checkmark.circle") { withAnimation { editMode = .active } }
                     Button("Restore All", systemImage: "arrow.uturn.backward") { restore(entries) }
                     Button("Erase All", systemImage: "trash", role: .destructive) { erasing = entries }
                 } label: { IconLabel(name: "Actions", icon: "dots") }
-                .disabled(entries.isEmpty)
+                .disabled(entries.isEmpty) }
             }
             ToolbarItemGroup(placement: .bottomBar) {
                 if isSelecting {
@@ -140,17 +143,22 @@ struct TrashPage: View {
 
     private var chosen: [Entry] { entries.filter { selection.contains($0.id) } }
 
+    private func finish() {
+        selection = []
+        withAnimation { editMode = .inactive }
+    }
+
     private func restore(_ entries: [Entry]) {
         action.run {
             try await vault.change { core in for entry in entries { try await core.untrash(entry.id) } }
-            selection = []
+            finish()
         }
     }
 
     private func erase(_ entries: [Entry]) {
         action.run {
             try await vault.change { core in for entry in entries { try await core.erase(entry.id) } }
-            selection = []
+            finish()
         }
     }
 }
