@@ -182,7 +182,8 @@ struct CardPage<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView { VStack(spacing: 18) { content }.padding(.horizontal, 16).padding(.vertical, 8) }
+        // Full width, so that a page without rows is not a thin column that its empty message is squeezed into.
+        ScrollView { VStack(spacing: 18) { content }.frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.vertical, 8) }
             .scrollDismissesKeyboard(.interactively)
             .background(Color.page.ignoresSafeArea())
     }
