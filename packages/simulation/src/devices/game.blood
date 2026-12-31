@@ -167,7 +167,7 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
                 return judge(outcome.is_some(), false, "agents cannot give themselves more", "allows")?
             }
             let agents = "unattended:$to"
-            let is_so = s.entries.get_view(entry) is .Some(e) && e.open("agents") == agents && e.conflicts().is_empty()
+            let is_so = s.entries.get_view(entry) is .Some(e) && e.open("agents") == agents && !e.conflicts().contains("agents")
             s.set_agents(me, w.current_keys(who, s, me)?, entry, agents)?
             if !is_so { w.note_edit(before, s, entry, "agents", agents, who)? }
             "ok: allows"
@@ -189,11 +189,7 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
             let m = w.people[machine].clone()
             let is_there = s.devices.get_view(m.device) is .Some(d) && !d.is_removed
             if !is_there || s.primary.device == m.device || Net.is_off(m.url) { return "ok: cannot be the primary" }
-            // The owner brings the device up to date first, when the primary still answers.
-            let _ = try sync.run(mut s, me)
-            if s.primary.device == m.device { return "ok: cannot be the primary" }
-            s.promote(w.current_keys(who, s, me)?, m.device, m.url)?
-            sync.hand_over(s)?
+            sync.promote(mut s, me, w.current_keys(who, s, me)?, m.device, m.url)?
             "ok: promotes"
         },
         .Remove { device, .. } => {

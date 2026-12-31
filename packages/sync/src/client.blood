@@ -63,26 +63,45 @@ priv fn try_call<I: std.Json, O: std.Json>(s: vault.State, me: vault.Me, path: s
     call_at<I, O>(url, path, token, input)?
 }
 
-/// Asks the machines that may take over whether one did. Only the owner's signature counts. A primary asks this too
+/// Asks the machines that may take over, and the one before, which is the primary now. Only the owner's signature counts. A primary asks this too
 /// when it starts, because it may have been replaced while it was gone.
 pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let term = s.primary.term
-    for b in s.primary.standbys.clone() {
-        let found = call_at<Empty, Status>(b.url, "status", "", Empty {}) catch { Trouble { .. } => continue }
-        let .Some(signed) = found.primary else { continue }
-        let item = s.check(signed, true) catch { _ => continue }
-        if !(item.body is .Primary { term: t, .. } && t > s.primary.term) { continue }
-        vault.Log.put([vault.Row { seq: 0, id: item.id.clone(), signed }]) catch { e => fail trouble(e) }
-        s.apply(item)
+    let before = s.primary.item.clone()
+    let urls = [b.url.clone() for b in s.primary.standbys]
+    urls.push(s.primary.url.clone())
+    for url in urls {
+        let found = call_at<Empty, Status>(url, "status", "", Empty {}) catch { Trouble { .. } => continue }
+        for signed in found.proof {
+            let id = (vault.read<vault.Item>(signed.text) catch { e => fail trouble(e) }).id
+            if s.known.contains(id) { continue }
+            let item = s.check(signed, false) catch { _ => break }
+            let is_news = match item.body { .Epoch { .. } => true, .Primary { term, .. } => vault.is_newer(item.epoch, term, s.primary), _ => false }
+            if !is_news { break }
+            vault.Log.put([vault.Row { seq: 0, id, signed: signed.clone() }]) catch { e => fail trouble(e) }
+            s.apply(item)
+        }
     }
-    s.primary.term > term
+    s.primary.item != before
 }
 
-/// Tells the machine that the owner just made the primary, when the one before cannot pass that on.
-pub fn hand_over(s: vault.State) needs { vault.Log, Wire } fails { Trouble } {
-    let found = vault.Log.get(s.primary.item) catch { e => fail trouble(e) }
-    let .Some(signed) = found else { fail Trouble { message: "There is no primary" } }
-    let _ = call_at<Carried, Empty>(s.primary.url, "promote", "", Carried { signed })?
+/// Makes `device`, which answers at `url`, the primary. It has to be there to take over, or nothing changes.
+pub fn promote(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, url: str) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    // The old primary passes on what it has, unless it is gone.
+    let _ = run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
+    if s.primary.device == device { return }
+    let before = s.primary.url.clone()
+    s.promote(keys, device, url) catch { e => fail trouble(e) }
+    let items = proof(s) catch { e => fail trouble(e) }
+    let _ = call_at<Proof, Empty>(url, "promote", "", Proof { items: items.clone() }) catch { t => {
+        try {
+            vault.Log.remove([s.primary.item.clone()])?
+            s = vault.load()?
+        } catch { e => fail trouble(e) }
+        fail t
+    } }
+    // The one before learns it now if it is there, and otherwise when it asks.
+    let _ = call_at<Proof, Empty>(before, "promote", "", Proof { items }) catch { Trouble { .. } => Empty {} }
+    let _ = run(mut s, me)?
 }
 
 /// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.

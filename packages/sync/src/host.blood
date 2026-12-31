@@ -97,7 +97,7 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
     match path {
         "status" => return std.json.encode(h.status()?),
         "setup" => return h.setup(vault.read<Setup>(body)?)?,
-        "promote" => return h.promoted(vault.read<Carried>(body)?)?,
+        "promote" => return h.promoted(vault.read<Proof>(body)?)?,
         _ => {},
     }
     if h.state.id.is_empty() { fail fault(409, "This vault is not set up yet") }
@@ -140,11 +140,10 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
 }
 
 priv fn Host.status(h: Host) -> Status needs { vault.Log } fails { vault.Problem } {
-    let primary: Option<vault.Signed> = .None
-    if !h.state.primary.item.is_empty() { primary = vault.Log.get(h.state.primary.item)? }
     Status {
         protocol: PROTOCOL, version: h.version.clone(), vault: h.state.id.clone(), device: h.me.device.clone(),
-        is_primary: !h.state.id.is_empty() && h.is_primary(), primary
+        is_primary: !h.state.id.is_empty() && h.is_primary(),
+        proof: proof(h.state)?
     }
 }
 
@@ -171,11 +170,25 @@ priv fn Host.setup(mut h: Host, s: Setup) -> str needs { crypto.Crypto, vault.Lo
     std.json.encode(Empty {})
 }
 
+/// The items that prove which device is the primary to one that missed them.
+pub fn proof(s: vault.State) -> Vec<vault.Signed> needs { vault.Log } fails { vault.Problem } {
+    let out: Vec<vault.Signed> = []
+    let .Some(last) = vault.Log.get(s.primary.item)? else { return out }
+    // In the order they were signed, so that each is checked with the phrase of its time.
+    let epoch = vault.read<vault.Item>(last.text)?.epoch
+    for at in 0..s.owners.len() {
+        if at > 0 && vault.Log.get(s.owners[at].item)? is .Some(signed) { out.push(signed) }
+        if at == epoch { out.push(last.clone()) }
+    }
+    out
+}
+
 /// The owner tells a standby that it takes over, when the primary cannot.
-priv fn Host.promoted(mut h: Host, c: Carried) -> str needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
+priv fn Host.promoted(mut h: Host, p: Proof) -> str needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
     if h.state.id.is_empty() { fail fault(409, "This vault is not set up yet") }
-    if h.state.known.contains(vault.read<vault.Item>(c.signed.text)?.id) { return std.json.encode(Empty {}) }
-    let _ = h.take(c.signed, false)?
+    for signed in p.items {
+        if !h.state.known.contains(vault.read<vault.Item>(signed.text)?.id) { let _ = h.take(signed, false)? }
+    }
     std.json.encode(Empty {})
 }
 

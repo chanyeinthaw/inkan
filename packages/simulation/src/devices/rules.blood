@@ -22,7 +22,9 @@ priv fn picture(s: vault.State) -> str {
 
 /// Syncs everyone without faults, and checks what they then have.
 pub fn settle(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    for i in 0..w.people.len() { if !w.people[i].url.is_empty() { let _ = act_on(mut w, .Power { who: i, is_off: false }, folder)? } }
+    // The second time, all of them are there to ask.
+    for i in [0u64, 3, 0, 3] { if !w.people[i].url.is_empty() { let _ = act_on(mut w, .Power { who: i, is_off: false }, folder)? } }
+    heal(mut w, folder)?
     for _ in 0..3 {
         for i in 0..w.people.len() {
             if w.people[i].is_removed { continue }
@@ -50,6 +52,24 @@ pub fn settle(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, s
     }
 }
 
+/// A primary made with an old phrase, while nobody could know of the new one, is not accepted by those who do. The
+/// owner sees two primaries then, and makes that one the primary again on the device that has the new phrase.
+priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let seen: Vec<(u64, str)> = []
+    for i in [1u64, 2] {
+        let _ = act_on(mut w, .Sync { who: i, fault: .None, at: 0 }, folder)?
+        try { provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
+            let s = vault.load()?
+            seen.push((s.epoch(), s.primary.device.clone()))
+        } } catch { _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }
+    }
+    if w.people[1].is_removed || w.people[2].is_removed || seen[0].1 == seen[1].1 { return }
+    let (newer, older): (u64, u64) = if seen[0].0 > seen[1].0 { (0, 1) } else { (1, 0) }
+    for m in [0u64, 3] {
+        if w.people[m].device == seen[older].1 { let _ = act_on(mut w, .Promote { who: newer + 1, machine: m }, folder)? }
+    }
+}
+
 priv fn check(w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
     let p = w.people[who].clone()
     for row in vault.Log.rows()? {
@@ -63,7 +83,7 @@ priv fn check(w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.L
         if has { let _ = there.insert(e.id.clone()) }
         if w.erased.contains(e.entry) {
             if has { fail simulation.broken("what is erased is gone", "${e.field} of ${short(e.entry)}") }
-        } else if !has && !w.people[e.by].is_removed { fail simulation.broken("no edit is lost", "${e.field} of ${short(e.entry)}, ${short(e.id)} by ${w.people[e.by].name}") }
+        } else if !has && !w.people[e.by].is_removed { fail simulation.broken("no edit is lost", "${p.name} misses ${e.field} of ${short(e.entry)}, ${short(e.id)} by ${w.people[e.by].name}") }
     }
     for entry in w.entries {
         if w.erased.contains(entry) {

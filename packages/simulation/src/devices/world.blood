@@ -40,7 +40,7 @@ pub fn World.edit(w: World, id: str) -> Option<Edit> {
 /// Versions of a field among `ids` that none of the others there replaced.
 pub fn World.heads(w: World, entry: str, field: str, ids: Set<str>) -> Vec<str> {
     let replaced: Set<str> = Set.new()
-    for e in w.edits { if ids.contains(e.id) { for r in e.replaces { let _ = replaced.insert(r.clone()) } } }
+    for e in w.edits { if e.entry == entry && e.field == field && ids.contains(e.id) { for r in e.replaces { let _ = replaced.insert(r.clone()) } } }
     [e.id.clone() for e in w.edits if e.entry == entry && e.field == field && ids.contains(e.id) && !replaced.contains(e.id)]
 }
 

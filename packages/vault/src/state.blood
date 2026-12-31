@@ -14,10 +14,10 @@ pub struct Device {
 
 /// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one, and
 /// `approvers` this one's secrets for each device that could approve then.
-pub struct Owner { pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "", pub approvers: Vec<Lock> = [] }
+pub struct Owner { pub item: str, pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "", pub approvers: Vec<Lock> = [] }
 
-/// `item` is the one that says so.
-pub struct Primary { pub item: str = "", pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
+/// `item` is the one that says so, signed in `epoch`.
+pub struct Primary { pub item: str = "", pub epoch: u64 = 0, pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
 
 pub struct Version {
     pub id: str
@@ -125,10 +125,10 @@ pub fn State.apply(mut s: State, item: Item) {
     match item.body {
         .Genesis { owner, box } => {
             s.id = item.id.clone()
-            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [] })
+            s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [] })
         },
         .Epoch { owner, box, previous, approvers, .. } =>
-            s.owners.push(Owner { sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
+            s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
         .Device { device, name, kind, sign, box, approver } => {
             s.devices.insert(device.clone(), Device {
                 id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver
@@ -137,8 +137,8 @@ pub fn State.apply(mut s: State, item: Item) {
         .Remove { device } => if s.devices.get_cloned(device) is .Some(known) {
             s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known })
         },
-        .Primary { term, device, url, standbys } => if term > s.primary.term {
-            s.primary = Primary { item: item.id.clone(), term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
+        .Primary { term, device, url, standbys } => if is_newer(item.epoch, term, s.primary) {
+            s.primary = Primary { item: item.id.clone(), epoch: item.epoch, term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
         },
         .Set { entry, field, at, base, value } =>
             s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), value: value.clone(), origin: item.id.clone() }),
@@ -165,6 +165,9 @@ priv fn State.add_version(mut s: State, entry: str, field: str, move version: Ve
     e.fields.insert(field.clone(), f)
     s.entries.insert(entry.clone(), e)
 }
+
+/// Whether an item about the primary counts more than what is known: a newer phrase first, then a higher term.
+pub fn is_newer(epoch: u64, term: u64, than: Primary) -> bool { epoch > than.epoch || (epoch == than.epoch && term > than.term) }
 
 /// The order of versions, which every device works out alike.
 priv fn is_later(a: Version, b: Version) -> bool { a.at > b.at || (a.at == b.at && a.id > b.id) }

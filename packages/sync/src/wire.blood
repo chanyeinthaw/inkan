@@ -30,8 +30,8 @@ pub struct Status {
     pub vault: str
     pub device: str
     pub is_primary: bool
-    /// The item that says which device is the primary, for those that lost it.
-    pub primary: Option<vault.Signed>
+    /// The items that prove which device is the primary, for those that lost it: changes of the phrase, then that one.
+    pub proof: Vec<vault.Signed>
 }
 
 /// The setup code gets the introduction of the machine that will be the primary, and with `items` starts the vault.
@@ -71,6 +71,10 @@ pub struct News { pub has_items: bool, pub news: u64 }
 
 @derive(std.Json)
 pub struct Id { pub id: str }
+
+/// See `Status.proof`.
+@derive(std.Json)
+pub struct Proof { pub items: Vec<vault.Signed> }
 
 @derive(std.Json)
 pub struct Carried { pub signed: vault.Signed }
