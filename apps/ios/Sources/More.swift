@@ -74,7 +74,6 @@ struct SettingsPage: View {
             Card {
                 Line("Name", vault.status?.name ?? "")
                 Line("Server", vault.status?.url.flatMap { URL(string: $0)?.host() } ?? "")
-                if vault.status?.isOffline == true { Line("Status", "Offline") }
             }
             if vault.keys.isHere {
                 Card { Button { isChanging = true } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain) }
@@ -86,7 +85,7 @@ struct SettingsPage: View {
         .sheet(isPresented: $isChanging) {
             NavigationStack {
                 PhrasePage { phrase in
-                    try await vault.change("Change Phrase") { core, keys in try vault.keys.keep(await core.changePhrase(phrase, keys: keys)) }
+                    try await vault.change("Change Phrase") { core, keys in try await vault.keys.keep(core.changePhrase(phrase, keys: keys)) }
                     isChanging = false
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { IconButton("Cancel", "x") { isChanging = false } } }

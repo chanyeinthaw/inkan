@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// One of the two values of a secret pair, whose name is part of its field.
+private struct Part {
+    var name = ""
+    var value = ""
+    var format = ""
+}
+
 /// Makes an entry, or changes one.
 struct EntryForm: View {
     let kind: EntryKind
@@ -11,6 +18,7 @@ struct EntryForm: View {
     @Environment(\.dismiss) private var close
     @State private var fields: [String: String]
     @State private var websites: [String]
+    @State private var parts: [Part]
     @State private var isGenerating: Bool
     @State private var action = Action()
     @State private var isScanning = false
@@ -25,6 +33,7 @@ struct EntryForm: View {
         before = [:]
         fields = [:]
         websites = [""]
+        parts = [Part(), Part()]
         isGenerating = kind == .login
     }
 
@@ -32,9 +41,12 @@ struct EntryForm: View {
     init(entry: Entry, values: [String: String]) {
         kind = entry.kind
         id = entry.id
-        before = values.merging(["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n")]) { $1 }
+        let formats = entry.fields.filter { $0.name.hasPrefix("format:") }.map { ($0.name, $0.open ?? "") }
+        before = values.merging(formats) { $1 }.merging(["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n")]) { $1 }
         fields = before.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
         websites = entry.urls + [""]
+        let found = values.keys.filter { $0.hasPrefix("part:") }.sorted().map { Part(name: String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
+        parts = Array((found + [Part(), Part()]).prefix(max(2, found.count)))
         isGenerating = false
     }
 
@@ -49,7 +61,7 @@ struct EntryForm: View {
                             FieldLine(label: "Website", text: website(at), keyboard: .URL)
                         }
                         text("Username", "username", keyboard: .emailAddress)
-                    case .secret: text("Key", "key", prompt: "cloudflare/api-token")
+                    case .secret, .pair: text("Key", "key", prompt: "cloudflare/api-token")
                     case .card:
                         text("Holder", "holder", caps: .words)
                         text("Number", "number", keyboard: .numberPad)
@@ -59,7 +71,19 @@ struct EntryForm: View {
                     }
                 }
                 if kind == .login { secret("Password", "password") }
-                if kind == .secret { secret("Value", "value") }
+                if kind == .secret {
+                    secret("Value", "value")
+                    Card { text("Format", "format:value", prompt: "sk_live_…") }
+                }
+                if kind == .pair {
+                    ForEach(parts.indices, id: \.self) { at in
+                        Card {
+                            FieldLine(label: "Name", text: $parts[at].name, prompt: at == 0 ? "ACCESS_KEY_ID" : "SECRET_ACCESS_KEY", keyboard: .asciiCapable, isMono: true)
+                            FieldLine(label: "Value", text: $parts[at].value, isMono: true)
+                            FieldLine(label: "Format", text: $parts[at].format, prompt: "AKIA…")
+                        }
+                    }
+                }
                 Card { TextField("Note", text: field("note"), axis: .vertical).lineLimit((kind == .note ? 8 : 1)...20).padding(16) }
                 Card {
                     text("Tags", "tags", prompt: "work, home")
@@ -72,7 +96,7 @@ struct EntryForm: View {
             .navigationTitle(id == nil ? "New \(kind.name)" : "Edit \(kind.name)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { IconButton("Cancel", "x") { close() } }
-                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || action.isBusy) }
+                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || !hasParts || action.isBusy) }
             }
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true) { files += (try? $0.get()) ?? [] }
             .sheet(isPresented: $isScanning) {
@@ -87,6 +111,9 @@ struct EntryForm: View {
         }
         .interactiveDismissDisabled(!self["title"].isEmpty)
     }
+
+    /// Whether both values of a pair have a name of their own.
+    private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty } && Set(parts.map(\.name)).count == parts.count }
 
     private subscript(_ name: String) -> String { fields[name] ?? "" }
     private func field(_ name: String) -> Binding<String> { .init { fields[name] ?? "" } set: { fields[name] = $0 } }
@@ -129,6 +156,14 @@ struct EntryForm: View {
         var after = fields
         after["urls"] = websites.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
         after["tags"] = self["tags"].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if kind == .pair {
+            // A renamed value is a new field, and its old one is emptied.
+            for name in before.keys where name.hasPrefix("part:") || name.hasPrefix("format:") { after[name] = "" }
+            for part in parts {
+                after["part:\(part.name)"] = part.value
+                after["format:part:\(part.name)"] = part.format
+            }
+        }
         var changed = after.filter { $0.value != before[$0.key] ?? "" }.map { Value(name: $0.key, value: $0.value) }
         if id == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
         try await vault.change { core in
@@ -187,7 +222,7 @@ struct GeneratorCard<Other: View>: View {
                 .frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 16).padding(.vertical, 8)
             HStack(spacing: 14) {
                 Text("Length").accessibilityHidden(true)
-                Slider(value: $options.length, in: 8...64, step: 1) { Text("Length") }.tint(.primary)
+                Slider(value: .init { options.length } set: { options.length = $0.rounded() }, in: 8...64) { Text("Length") }.tint(.primary)
                 Text(options.length, format: .number).monospacedDigit().frame(width: 26, alignment: .trailing).accessibilityHidden(true)
             }
             .padding(.horizontal, 16).frame(minHeight: 50)

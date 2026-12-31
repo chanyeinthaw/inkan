@@ -8,7 +8,7 @@ struct VaultPlace: View {
 
     var body: some View {
         Pages(place: .vault) {
-            ScrollView { EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind }) }
+            ScrollView { EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair }) }
                 .scrollDismissesKeyboard(.immediately)
                 .safeAreaInset(edge: .top, spacing: 0) { KindTabs(kind: $kind) }
                 .background(Color.page.ignoresSafeArea())
@@ -20,7 +20,7 @@ struct VaultPlace: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
-                            ForEach(EntryKind.allCases, id: \.self) { kind in Button { new = kind } label: { Label { Text(kind.name) } icon: { Icon(name: kind.icon) } } }
+                            ForEach(EntryKind.allCases, id: \.self) { kind in Button(kind.name, image: ImageResource(name: "line-\(kind.icon)", bundle: .main)) { new = kind } }
                         } label: { IconLabel(name: "New", icon: "plus") }
                     }
                 }
@@ -50,7 +50,7 @@ private struct KindTabs: View {
         ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 tab(nil, "All")
-                ForEach(EntryKind.allCases) { tab($0, "\($0.name)s") }
+                ForEach([EntryKind.login, .card, .secret, .note]) { tab($0, "\($0.name)s") }
             }
             .padding(.horizontal, 10)
         }

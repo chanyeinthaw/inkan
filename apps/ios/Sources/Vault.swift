@@ -94,7 +94,8 @@ final class Vault {
 
     /// Clears what a removed device still holds.
     func startAgain() async throws {
-        for item in try FileManager.default.contentsOfDirectory(at: core.dir, includingPropertiesForKeys: nil) { try FileManager.default.removeItem(at: item) }
+        try await core.forget()
+        try keys.forget()
         (entries, devices, requests) = ([], [], Requests())
         await refresh()
     }

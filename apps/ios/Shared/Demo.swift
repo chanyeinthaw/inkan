@@ -53,7 +53,9 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         let id = text("id")
         switch name {
-        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, isOffline: false))
+        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, epoch: 0))
+        case "forget": stage = .new
+        case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])
         case "phrase.words": return try json(["words": Self.words])
         case "phrase.check": try check(text("phrase"))
@@ -125,12 +127,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "request.open":
             guard let request = requests.waiting.first else { throw Refusal(message: "The request is no longer waiting") }
             return try json(request)
+        case "request.values": return try json(["values": [Value(name: "value", value: "postgres://atlas:made-up-2@db.example.com/atlas")]])
         case "request.answer":
             guard let at = requests.waiting.firstIndex(where: { $0.id == id }) else { throw Refusal(message: "The request is no longer waiting") }
             var request = requests.waiting.remove(at: at)
             let hours = input["hours"] as? Int ?? 0
             request.state = input["is_approved"] as? Bool == true ? .approved : .denied
             request.answeredAt = .now
+            if request.want == .write, request.state == .approved, let entry = request.entry {
+                set(Value(name: "value", value: "postgres://atlas:made-up-2@db.example.com/atlas"), in: try index(entry), device: request.device, at: .now)
+            }
             if hours > 0 {
                 request.until = .now.addingTimeInterval(Double(hours) * 3600)
                 requests.cached.insert(request, at: 0)
@@ -208,9 +214,9 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     }
 
     private func set(_ field: Value, in index: Int, device: String, at: Date) {
-        let isOpen = Self.open.contains(field.name)
+        let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:")
         for at in stored[index].versions.indices where stored[index].versions[at].field == field.name { stored[index].versions[at].isCurrent = false }
-        let version = Version(id: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : nil, isCurrent: true, isConflict: false)
+        let version = Version(id: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : field.name == "number" ? "•••• \(field.value.suffix(4))" : nil, isCurrent: true, isConflict: false)
         stored[index].versions.insert(version, at: 0)
         stored[index].values[version.id] = field.value
         var entry = stored[index].entry
@@ -222,7 +228,6 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "hint": entry.hint = field.value
         case "urls": entry.urls = lines
         case "tags": entry.tags = lines
-        case "number": entry.hint = field.value.isEmpty ? "" : "•••• \(field.value.suffix(4))"
         default: break
         }
         entry.fields.removeAll { $0.name == field.name }
@@ -243,7 +248,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         add(.note, ["title": "Router", "note": "Admin page: 192.168.1.1\nGuest network: teahouse\nMade-up password: green-kettle"])
         add(.login, ["title": "Figma", "username": "mika", "urls": "figma.com", "password": "fake-Figma-83!"])
         add(.card, ["title": "Visa", "holder": "Mika Example", "number": "4242424242424242", "expiry": "04/29", "cvv": "123"])
-        add(.secret, ["title": "Cloudflare API token", "key": "cloudflare/api-token", "value": "made-up-token-5f2c9b"])
+        add(.secret, ["title": "Cloudflare API token", "key": "cloudflare/api-token", "value": "made-up-token-5f2c9b", "format:value": "made-up-token-…"])
+        add(.pair, ["title": "AWS", "key": "aws/deploy", "part:AWS_ACCESS_KEY_ID": "AKIAMADEUPEXAMPLE", "format:part:AWS_ACCESS_KEY_ID": "AKIA…", "part:AWS_SECRET_ACCESS_KEY": "made-up/secret+key/example"])
         add(.login, ["title": "Cloudflare", "username": "mika@example.com", "urls": "cloudflare.com", "password": "fake-Cloud-19?"])
         set(Value(name: "password", value: "fake-Cloud-20?"), in: 0, device: "oxygen", at: .now.addingTimeInterval(-7200))
         stored[0].versions[0].isConflict = true
@@ -257,13 +263,13 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         files[file.id] = codes
         stored[0].entry.files = [file]
 
-        func request(_ title: String, _ device: String, _ kind: DeviceKind, minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
-            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: .read, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id,
+        func request(_ title: String, _ device: String, _ kind: DeviceKind, want: Request.Want = .read, minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
+            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: want == .write ? ["value"] : [],
                     command: kind == .cli ? "wrangler deploy" : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
                     until: left.map { .now.addingTimeInterval($0 * 60) }, answeredAt: state == .waiting ? nil : .now.addingTimeInterval(-minutes * 60))
         }
         requests = Requests(
-            waiting: [request("Cloudflare API token", "silicon", .cli, minutes: 0, state: .waiting)],
+            waiting: [request("Cloudflare API token", "silicon", .cli, minutes: 0, state: .waiting), request("Postgres", "silicon", .cli, want: .write, minutes: 2, state: .waiting)],
             cached: [request("Postgres", "silicon", .cli, minutes: 180, hours: 8, left: 300), request("GitHub", "Chrome", .extension, minutes: 20, hours: 1, left: 40)],
             past: [request("Figma", "Chrome", .extension, minutes: 1), request("Postgres", "silicon", .cli, minutes: 2), request("Visa", "Chrome", .extension, minutes: 3, state: .denied)])
         devices = [

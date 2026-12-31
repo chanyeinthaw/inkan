@@ -108,6 +108,8 @@ struct ApproveSheet: View {
     @Environment(\.dismiss) private var close
     @State private var hours: Int
     @State private var action = Action()
+    /// The new values of a `write`, once shown.
+    @State private var values: String?
 
     init(request: Request) {
         self.request = request
@@ -125,6 +127,24 @@ struct ApproveSheet: View {
                 if !request.command.isEmpty { detail("Command", request.command, "terminal", isMono: true) }
                 if !request.folder.isEmpty { detail("Folder", request.folder, "files") }
                 if !request.site.isEmpty { detail("Site", request.site, "browser") }
+                if request.want == .write {
+                    HStack(spacing: 12) {
+                        Text("Changes")
+                        Spacer(minLength: 0)
+                        Text(request.fields.map(fieldName).joined(separator: ", ")).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        if vault.keys.isHere, request.state == .waiting {
+                            RowButton(values == nil ? "Show Changes" : "Hide Changes", "eye") {
+                                guard values == nil else { return values = nil }
+                                action.run {
+                                    let keys = try await vault.keys.open("Show Changes")
+                                    values = try await vault.core.values(request.id, keys: keys).map { "\(fieldName($0.name)): \($0.value)" }.joined(separator: "\n")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
+                }
+                if let values { Text(values).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
             }
             if request.state != .waiting {
                 Text(request.state.rawValue.capitalized).foregroundStyle(.secondary)
@@ -149,6 +169,7 @@ struct ApproveSheet: View {
             }
         }
         .acting(action)
+        .hiding($values)
     }
 
     private func answer(_ work: @escaping (Core) async throws -> Void) {

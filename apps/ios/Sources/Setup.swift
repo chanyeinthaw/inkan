@@ -38,7 +38,7 @@ struct Setup: View {
     /// Asks for Face ID first, so that a vault is only made when its keys can be kept.
     private func start(_ make: () async throws -> String) async throws {
         try await Keys.turnOn()
-        try vault.keys.keep(await make())
+        try await vault.keys.keep(make())
         await vault.refresh()
     }
 }
@@ -310,7 +310,7 @@ private struct JoinPage: View {
     private func finish() async throws {
         guard let keys else { return }
         try await Keys.turnOn()
-        try vault.keys.keep(keys)
+        try await vault.keys.keep(keys)
         await vault.refresh()
     }
 }

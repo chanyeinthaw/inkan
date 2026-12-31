@@ -11,6 +11,8 @@ func fieldName(_ name: String) -> String {
     case "title": "Name"
     case "trashed": "Trash"
     case _ where name.hasPrefix("file:"): "File"
+    case _ where name.hasPrefix("part:"): String(name.dropFirst(5))
+    case _ where name.hasPrefix("format:"): "\(fieldName(String(name.dropFirst(7)))) Format"
     default: name.capitalized
     }
 }
@@ -46,7 +48,10 @@ struct EntryPage: View {
             Card {
                 if !entry.key.isEmpty { open("Key", entry.key) }
                 if !entry.username.isEmpty { open("Username", entry.username) }
-                ForEach(sealed(entry), id: \.self) { SealedLine(entry: entry, field: $0) }
+                ForEach(sealed(entry), id: \.self) { field in
+                    SealedLine(entry: entry, field: field)
+                    if !entry.format(field).isEmpty { Line("Format", entry.format(field)) }
+                }
             }
             if !entry.urls.isEmpty || !entry.files.isEmpty || !entry.tags.isEmpty {
                 Card {
@@ -58,13 +63,14 @@ struct EntryPage: View {
                 }
             }
             Card {
+                if let device = entry.addedBy { Line("Added by", device) }
                 AgentsLine(entry: entry, action: action) { sheet = .devices }
                 link(entry, "History", entry.versions.formatted())
             }
         }
         .acting(action)
         .navigationTitle(entry.title)
-        .toolbar { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } }
+        .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .edit(let values): EntryForm(entry: entry, values: values)
@@ -113,19 +119,18 @@ struct EntryPage: View {
             action.run { file = try await vault.core.openFile(entry.id, item.id, keys: vault.keys.open("Open \(item.name)")) }
         } label: { Line(item.name, item.size.formatted(.byteCount(style: .file)), icon: "clip") }
         .buttonStyle(.plain)
-        .contextMenu { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } }
+        .contextMenu { if vault.keys.isHere { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } } }
     }
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         if entry.isTrashed {
             Button("Restore") { action.run { try await vault.change { try await $0.untrash(entry.id) } } }
-            if vault.keys.isHere { Button("Erase", role: .destructive) { isErasing = true } }
+            Button("Erase", role: .destructive) { isErasing = true }
         } else {
             Button("Edit") {
                 action.run {
                     let names = sealed(entry)
-                    // Without keys, as on a device that cannot approve, sealed fields can only be written.
-                    sheet = .edit(names.isEmpty || !vault.keys.isHere ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
+                    sheet = .edit(names.isEmpty ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
                 }
             }
             Button("Add File") { isImporting = true }
@@ -177,7 +182,7 @@ struct SealedLine: View {
     @State private var value: String?
 
     private var label: String { fieldName(field) }
-    private var isLong: Bool { value.map { $0.count > 24 || $0.contains("\n") } == true && field != "otp" }
+    private var isLong: Bool { value.map { $0.count > 16 || $0.contains("\n") } == true && field != "otp" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -185,14 +190,7 @@ struct SealedLine: View {
                 if field == "otp", let value { CodeText(address: value) } else if !isLong {
                     if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(entry.fields.first { $0.name == field }?.open ?? "•••••••••").accessibilityLabel("Hidden") }
                 }
-                RowButton(value == nil ? "Show \(label)" : "Hide \(label)", "eye") {
-                    guard value == nil else { return value = nil }
-                    action.run { value = try await read("Show \(label)") }
-                }
-                CopyButton(label: label) {
-                    let text = if let value { value } else { try await read("Copy \(label)") }
-                    return field == "otp" ? try await vault.core.code(text).code : text
-                }
+                if vault.keys.isHere { controls }
             }
             if isLong, let value {
                 Text(value).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 14)
@@ -201,6 +199,18 @@ struct SealedLine: View {
         .acting(action)
         .hiding($value)
         .onChange(of: entry.changedAt) { value = nil }
+    }
+
+    /// Only a device that can approve can read.
+    @ViewBuilder private var controls: some View {
+        RowButton(value == nil ? "Show \(label)" : "Hide \(label)", "eye") {
+            guard value == nil else { return value = nil }
+            action.run { value = try await read("Show \(label)") }
+        }
+        CopyButton(label: label) {
+            let text = if let value { value } else { try await read("Copy \(label)") }
+            return field == "otp" ? try await vault.core.code(text).code : text
+        }
     }
 
     private func read(_ reason: String) async throws -> String { try await vault.read(entry.id, [field], reason: reason)[field] ?? "" }
@@ -373,16 +383,21 @@ private struct VersionSheet: View {
     @State private var action = Action()
     @State private var value: String?
 
+    /// A sealed field may have open text too, such as a card's last digits.
+    private var isSealed: Bool { version.open == nil || vault.entry(entry)?.fields.contains { $0.name == version.field && $0.isSealed } == true }
+
     var body: some View {
         NavigationStack {
             CardPage {
                 Card {
-                    if let text = version.open ?? value {
+                    if version.field.hasPrefix("file:") {
+                        Line("File", vault.entry(entry)?.files.first { version.field == "file:\($0.id)" }?.name ?? "Removed", icon: "clip")
+                    } else if let text = value ?? (isSealed ? nil : version.open) {
                         Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     } else {
                         Line(label: fieldName(version.field)) {
-                            Text("•••••••••").accessibilityLabel("Hidden")
-                            RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } }
+                            Text(version.open ?? "•••••••••").accessibilityLabel("Hidden")
+                            if vault.keys.isHere { RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } } }
                         }
                     }
                 }
