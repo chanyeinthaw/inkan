@@ -182,13 +182,13 @@ struct SealedLine: View {
     @State private var value: String?
 
     private var label: String { fieldName(field) }
-    private var isLong: Bool { value.map { $0.count > 16 || $0.contains("\n") } == true && field != "otp" }
+    private var isLong: Bool { value.map { $0.count + label.count > 24 || $0.contains("\n") } == true && field != "otp" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Line(label: label) {
                 if field == "otp", let value { CodeText(address: value) } else if !isLong {
-                    if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(entry.fields.first { $0.name == field }?.open ?? "•••••••••").accessibilityLabel("Hidden") }
+                    if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(entry.fields.first { $0.name == field }?.open ?? (label.count > 16 ? "•••" : "•••••••••")).accessibilityLabel("Hidden") }
                 }
                 if vault.keys.isHere { controls }
             }

@@ -112,8 +112,8 @@ struct EntryForm: View {
         .interactiveDismissDisabled(!self["title"].isEmpty)
     }
 
-    /// Whether both values of a pair have a name of their own.
-    private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty } && Set(parts.map(\.name)).count == parts.count }
+    /// Whether both values of a pair are there, each with a name of its own.
+    private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty || $0.value.isEmpty } && Set(parts.map(\.name)).count == parts.count }
 
     private subscript(_ name: String) -> String { fields[name] ?? "" }
     private func field(_ name: String) -> Binding<String> { .init { fields[name] ?? "" } set: { fields[name] = $0 } }
