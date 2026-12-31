@@ -370,17 +370,20 @@ struct GeneratorPage: View {
             Picker("Type", selection: $isPassphrase) { Text("Password").tag(false); Text("Passphrase").tag(true) }.pickerStyle(.segmented).controlSize(.large)
             if isPassphrase { passphraseChoices } else { passwordChoices }
             Card {
-                NavigationLink(value: Navigator.Page.generatorHistory) { Line("History", icon: "schedules") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                NavigationLink(value: Navigator.Page.generatorHistory) { Line(label: "History", icon: "schedules") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
             }
         }
         .onPage()
         .navigationTitle("Generator")
-        .task(id: choices) {
-            // It only fails without a source of random bytes, and then there is nothing to show.
-            made = (try? await isPassphrase
-                ? vault.core.passphrase(count: words, separator: separator, isCapitalized: isCapitalized, hasNumber: hasWordNumber)
-                : vault.core.generate(length: length, hasNumbers: hasNumbers, hasSymbols: hasSymbols, avoidsLookalikes: avoidsLookalikes, minNumbers: minNumbers, minSymbols: minSymbols)) ?? ""
-        }
+        .task(id: choices) { made = await make() }
+    }
+
+    /// It only fails without a source of random bytes, and then there is nothing to show.
+    private func make() async -> String {
+        do {
+            if isPassphrase { return try await vault.core.passphrase(count: words, separator: separator, isCapitalized: isCapitalized, hasNumber: hasWordNumber) }
+            return try await vault.core.generate(length: length, hasNumbers: hasNumbers, hasSymbols: hasSymbols, avoidsLookalikes: avoidsLookalikes, minNumbers: minNumbers, minSymbols: minSymbols)
+        } catch { return "" }
     }
 
     private var passwordChoices: some View {
