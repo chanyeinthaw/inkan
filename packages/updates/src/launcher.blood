@@ -1,0 +1,125 @@
+/// The installed link always points at the last healthy version. Consume a request
+/// before trying it, so a crash during startup leaves the previous version active.
+namespace updates
+
+@derive(Copy, Eq)
+pub enum Decision { Wait, Activate, RollBack }
+
+@derive(Copy)
+pub struct Health { pub running: bool, pub ready: bool, pub elapsed_ms: u64 }
+
+pub fn startup(health: Health) -> Decision {
+    if !health.running { return .RollBack }
+    if health.ready { return .Activate }
+    if health.elapsed_ms >= 45000 { .RollBack } else { .Wait }
+}
+
+/// Call once the server is listening.
+pub fn ready() needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    if std.sys.Env.var("INKAN_READY_FILE") is .Some(file) { save(file, "ready")? }
+}
+
+priv fn schedule(p: Paths, version: str, launcher_owns: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let file = "${p.dir}/checked"
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let guard = lock("${p.dir}/check.lock")?
+    defer std.sys.Fs.close_quiet(move guard)
+    if !due(version, disabled(), std.num.parse_i64(std.sys.Fs.read_text(file) ?? "") ?? 0, now) { return }
+    if !launcher_owns && managed(p) { return }
+    save(file, "$now")?
+    // The long-lived launcher reaps the shell, which lets the updater be adopted by init.
+    if launcher_owns {
+        let _ = run("sh", ["-c", r#""$1" update --quiet </dev/null >/dev/null 2>&1 &"#, "sh", p.link.clone()])?
+        return
+    }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command(p.link, ["update", "--quiet"]), options) catch { _ => fail problem("Cannot start the updater") }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: held, error: _ } = move e
+            std.sys.IoChild.abort(move held)
+        },
+    }
+}
+
+/// Best effort. Updating must never change a normal command's exit status.
+pub fn background(version: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if version == "0.0.0" || disabled() { return }
+    let p = paths() catch { Failure { .. } => return }
+    if (installed(p) ?? "") == version { schedule(p, version, false) ?? () }
+}
+
+priv fn asked(signals: std.sys.SignalWatcher, ms: u64) -> bool needs { std.sys.Signals } {
+    (std.sys.Signals.wait(signals, .Some(ms * 1000000)) ?? .None).is_some()
+}
+
+@derive(Copy, Eq)
+priv enum End { Stop, Restart, Failed }
+
+priv fn watch(mut child: std.sys.IoChild, p: Paths, version: str, trial: bool, signals: std.sys.SignalWatcher) -> End needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { Failure } {
+    let start = std.sys.Clock.now()
+    loop {
+        let running = child.try_wait() catch { _ => fail problem("Cannot watch the server") }
+        match startup(Health { running: running.is_none(), ready: exists("${p.dir}/ready"), elapsed_ms: (std.sys.Clock.now() - start) / 1000000 }) {
+            .RollBack => return .Failed,
+            .Activate => break,
+            .Wait => if asked(signals, 100) { return .Stop },
+        }
+    }
+    if trial { activate(p, version)? }
+    let ticks: u64 = 0
+    loop {
+        if version != "0.0.0" && !disabled() && exists("${p.dir}/pending") { return .Restart }
+        if ticks % 60 == 0 && exists(p.link) { schedule(p, version, true) ?? () }
+        if asked(signals, 1000) { return .Stop }
+        if (child.try_wait() catch { _ => fail problem("Cannot watch the server") }).is_some() { return .Failed }
+        ticks += 1
+    }
+}
+
+priv fn supervise(p: Paths, version: str, program: str, args: Vec<str>, trial: bool, signals: std.sys.SignalWatcher) -> End needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { Failure } {
+    let file = "${p.dir}/ready"
+    if exists(file) { std.sys.Fs.remove(file) catch { _ => fail problem("Cannot clear the readiness file") } }
+    let line: Vec<str> = ["INKAN_READY_FILE=$file", program.clone()]
+    if args.is_empty() || args[0].starts_with("-") { line.push("serve") }
+    for arg in args { line.push(arg.clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command("/usr/bin/env", line), options) catch { _ => fail problem("Cannot launch Inkan") }
+    let result = try watch(mut child, p, version, trial, signals)
+    let pid = child.pid()
+    if pid > 0 {
+        std.sys.Process.kill(pid.to_u64(), std.sys.Signal.number(.Term)) ?? ()
+        let _ = child.wait_within(10000000000) ?? .None
+    }
+    std.sys.IoChild.abort(move child)
+    result?
+}
+
+/// Run 'serve' by default. An explicit subcommand and its arguments pass through.
+pub fn launcher(version: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Failure } {
+    let p = paths()?
+    std.sys.Fs.make_dir_all(p.dir) catch { _ => fail problem("Cannot create ${p.dir}") }
+    let guard = lock("${p.dir}/launcher.lock")?
+    defer std.sys.Fs.close_quiet(move guard)
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail problem("Cannot watch for shutdown") }
+    defer std.sys.Signals.close(move signals) ?? ()
+    let own = std.sys.Process.self_path() catch { _ => fail problem("Cannot find inkan") }
+    loop {
+        let installed_version = installed(p) ?? ""
+        let available = !installed_version.is_empty() && version != "0.0.0"
+        let trial: Option<str> = if available && !disabled() { take_pending(p)? } else { .None }
+        let next = trial ?? installed_version
+        let selected = if available { next } else { version }
+        let program = binary(p, next)
+        let end = supervise(p, selected, if available { program } else { own }, args, trial.is_some(), signals) catch { e => {
+            std.sys.Stdio.eprintln(e.message)
+            .Failed
+        } }
+        if end == .Stop { return }
+        if end == .Failed {
+            std.sys.Stdio.eprintln("Inkan exited or failed to start. Restarting the last working version.")
+            if asked(signals, 2000) { return }
+        }
+    }
+}

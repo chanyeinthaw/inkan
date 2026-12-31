@@ -2,5 +2,5 @@
 Package {
     name: "sync"
     src: "src"
-    deps: [Dep { name: "approval" }, Dep { name: "crypto" }, Dep { name: "vault" }]
+    deps: [Dep { name: "approval" }, Dep { name: "crypto" }, Dep { name: "fetch" }, Dep { name: "vault" }]
 }

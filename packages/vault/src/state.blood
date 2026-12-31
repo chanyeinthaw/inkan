@@ -42,7 +42,7 @@ pub struct State {
     pub devices: std.OrderedMap<str, Device>
     pub primary: Primary
     pub entries: std.OrderedMap<str, Entry>
-    /// Field keys for one device, by `<item>|<device>`.
+    /// Field keys for one device, by `<item>|<field>|<device>`.
     pub grants: Map<str, str>
     pub erased: Set<str>
     /// Ids of all items that were applied.
@@ -58,9 +58,6 @@ pub fn State.new() -> State {
 /// Why an item is not taken. The one who sent it does not try again.
 @derive(Eq, Show)
 pub enum Refusal { Damaged, OtherVault, UnknownAuthor, BadSignature, NotAllowed, Removed, Replaced, Erased }
-
-/// Field names that agents may not write, because they decide what agents can read.
-priv fn is_owners_field(field: str) -> bool { field == "agents" }
 
 /// Everything that is stored in the open. The rest is encrypted.
 pub fn is_open_field(field: str) -> bool {
@@ -105,9 +102,19 @@ priv fn check_rules(s: State, item: Item) fails { Refusal } {
         .Epoch { next, .. } => if !is_owner || next != s.owners.len() { fail Refusal.NotAllowed },
         .Device { device, .. } => if !is_owner || !is_id(device) { fail Refusal.NotAllowed },
         .Remove { .. } | .Primary { .. } => if !is_owner { fail Refusal.NotAllowed },
+        // The one thing that agents may write by themselves. What decides how agents read it is not theirs to say.
+        .Add { fields, .. } => {
+            if is_owner { fail Refusal.NotAllowed }
+            if fields.is_empty() { fail Refusal.Damaged }
+            if s.erased.contains(item.id) { fail Refusal.Erased }
+            for f in fields {
+                if !is_approver && (f.field == "agents" || f.field == "trashed") { fail Refusal.NotAllowed }
+                if !f.value.is_whole(f.field) { fail Refusal.Damaged }
+            }
+        },
         .Set { entry, field, value, .. } => {
-            if is_owner || (is_owners_field(field) && !is_approver) { fail Refusal.NotAllowed }
-            if !is_id(entry) || field.is_empty() || (value.open.is_none() && value.sealed.is_empty()) { fail Refusal.Damaged }
+            if !is_approver { fail Refusal.NotAllowed }
+            if !value.is_whole(field) { fail Refusal.Damaged }
             if s.erased.contains(entry) { fail Refusal.Erased }
         },
         .Restore { entry, field, version, .. } => {
@@ -118,6 +125,8 @@ priv fn check_rules(s: State, item: Item) fails { Refusal } {
         .Grant { .. } | .Erase { .. } => if !is_approver { fail Refusal.NotAllowed },
     }
 }
+
+priv fn Value.is_whole(v: Value, field: str) -> bool { !field.is_empty() && (v.open.is_some() || !v.sealed.is_empty()) }
 
 /// Adds an item that was checked when it was stored.
 pub fn State.apply(mut s: State, item: Item) {
@@ -137,15 +146,18 @@ pub fn State.apply(mut s: State, item: Item) {
         .Remove { device } => if s.devices.get_cloned(device) is .Some(known) {
             s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known })
         },
-        .Primary { term, device, url, standbys } => if is_newer(item.epoch, term, s.primary) {
+        .Primary { term, device, url, standbys } => if is_newer(item.epoch, term, item.id, s.primary) {
             s.primary = Primary { item: item.id.clone(), epoch: item.epoch, term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
+        },
+        .Add { at, fields } => for f in fields {
+            s.add_version(item.id, f.field, Version { id: item.id.clone(), by: item.by.clone(), at, base: [], value: f.value.clone(), origin: item.id.clone() })
         },
         .Set { entry, field, at, base, value } =>
             s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), value: value.clone(), origin: item.id.clone() }),
         .Restore { entry, field, at, base, version } => if s.version(entry, field, version) is .Some(old) {
             s.add_version(entry, field, Version { id: item.id.clone(), by: item.by.clone(), at, base: base.clone(), ..old })
         },
-        .Grant { change, device, lock } => s.grants.insert("$change|$device", lock.clone()),
+        .Grant { change, field, device, lock } => s.grants.insert("$change|$field|$device", lock.clone()),
         .Erase { entry } => {
             let _ = s.entries.remove(entry)
             let _ = s.erased.insert(entry.clone())
@@ -166,8 +178,12 @@ priv fn State.add_version(mut s: State, entry: str, field: str, move version: Ve
     s.entries.insert(entry.clone(), e)
 }
 
-/// Whether an item about the primary counts more than what is known: a newer phrase first, then a higher term.
-pub fn is_newer(epoch: u64, term: u64, than: Primary) -> bool { epoch > than.epoch || (epoch == than.epoch && term > than.term) }
+/// Whether an item about the primary counts more than what is known: a newer phrase first, then a higher term. The id
+/// decides between two that the owner made on devices that did not know of each other.
+pub fn is_newer(epoch: u64, term: u64, id: str, than: Primary) -> bool {
+    if epoch != than.epoch { return epoch > than.epoch }
+    if term != than.term { term > than.term } else { id > than.item }
+}
 
 /// The order of versions, which every device works out alike.
 priv fn is_later(a: Version, b: Version) -> bool { a.at > b.at || (a.at == b.at && a.id > b.id) }

@@ -30,3 +30,15 @@ pub fn load() -> State needs { Log } fails { Problem } {
     for row in Log.rows()? { s.apply(read<Item>(row.signed.text)?) }
     s
 }
+
+/// The entry whose versions an item holds, or empty.
+pub fn entry_of(item: Item) -> str {
+    match item.body { .Add { .. } => item.id.clone(), .Set { entry, .. } | .Restore { entry, .. } => entry.clone(), _ => "" }
+}
+
+/// The items that hold versions of an entry.
+pub fn items_of(entry: str) -> Vec<str> needs { Log } fails { Problem } {
+    let ids: Vec<str> = []
+    for row in Log.rows()? { if entry_of(read<Item>(row.signed.text)?) == entry { ids.push(row.id.clone()) } }
+    ids
+}

@@ -1,0 +1,73 @@
+/// Power loss discards the process. Only the pending file and installed link survive.
+namespace simulation.updates
+
+@derive(Copy, Show, Eq)
+priv enum Fault { Partial, BeforeStart, DuringStart, Dies, Hangs, BeforeCommit, None }
+
+priv fn attempt(p: updates.Paths, candidate: str, fault: Fault) -> str needs { std.sys.Fs } fails { updates.Failure, std.sys.IoError } {
+    if !updates.newer(candidate, updates.installed(p)?) { return "ignored older release" }
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let name = "inkan-$candidate-linux-x64.tar.gz"
+    let actual = if fault == .Partial { digest.replace("0", "a") } else { digest.clone() }
+    if !updates.verified("$digest  $name\n", name, actual) { return "rejected partial download" }
+    let file = updates.binary(p, candidate)
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    std.sys.write_text(file, if fault == .Dies || fault == .Hangs { "broken" } else { "works" })?
+    updates.request(p, candidate)?
+    if fault == .BeforeStart { return "lost power before startup" }
+    let .Some(next) = updates.take_pending(p)? else { return "missing request" }
+    if fault == .DuringStart { return "lost power during startup" }
+    for ms in [0u64, 1000u64, 45000u64] {
+        let health = updates.Health { running: fault != .Dies, ready: ms >= 1000 && fault != .Hangs, elapsed_ms: ms }
+        match updates.startup(health) {
+            .Wait => continue,
+            .RollBack => return "rolled back",
+            .Activate => {
+                if fault == .BeforeCommit { return "lost power before activation" }
+                updates.activate(p, next)?
+                return "activated"
+            },
+        }
+    }
+    "hung"
+}
+
+priv fn play(run: simulation.Run) -> simulation.Diary needs { std.sys.Fs } {
+    let d = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let p = updates.Paths { dir: "/runtime", link: "/inkan" }
+    let highest: u64 = 1
+    try {
+        std.sys.Fs.make_dir_all("/runtime/versions/1.0.1")?
+        std.sys.write_text(updates.binary(p, "1.0.1"), "works")?
+        updates.activate(p, "1.0.1")?
+        while d.goes_on() {
+            let n = if r.below(5) == 0 { r.below(highest) } else { d.lines.len() + 2 }
+            let fault: Fault = match r.below(9) { 0 => .Partial, 1 => .BeforeStart, 2 => .DuringStart, 3 => .Dies, 4 => .Hangs, 5 => .BeforeCommit, _ => .None }
+            let candidate = "1.0.$n"
+            d.starts(simulation.START + d.lines.len().to_i64() * 86400, simulation.Move { who: "update", does: "$candidate ($fault)" })
+            let outcome = attempt(p, candidate, fault)?
+            // Restart on a fresh process, with no further failures.
+            if updates.take_pending(p)? is .Some(next) { updates.activate(p, next)? }
+            if n > highest && (fault == .None || fault == .BeforeStart) { highest = n }
+            let active = updates.installed(p)?
+            if active != "1.0.$highest" || std.sys.Fs.read_text(updates.binary(p, active))? != "works" || outcome == "hung" {
+                d.breaks(simulation.broken("restart the newest healthy version", "Expected 1.0.$highest, started $active after $outcome"))
+                break
+            }
+            d.ends(outcome)
+        }
+    } catch {
+        updates.Failure { message } => d.breaks(simulation.broken("launcher recovers", message)),
+        std.sys.IoError { .. } | std.Malformed { .. } => d.breaks(simulation.broken("installed executable survives", "Cannot read the installation")),
+    }
+    d
+}
+
+test "updates: restart the newest working version after a crash" {
+    provide { std.sys.Host } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) { provide { std.sys.MemFs } { diaries.push(play(run)) } }
+        assert simulation.report("updates", diaries)
+    }
+}

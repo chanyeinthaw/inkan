@@ -1,0 +1,154 @@
+/// Install releases under ~/.inkan/runtime. Only the link names the active version.
+namespace updates
+
+pub struct Paths { pub dir: str, pub link: str, pub service_file: str = "" }
+
+priv fn paths() -> Paths needs { std.sys.Env } fails { Failure } {
+    let home = std.os.env("HOME") ?? ""
+    if home.is_empty() { fail problem("Set HOME first") }
+    let root = std.os.env("INKAN_HOME") ?? "$home/.inkan"
+    let file = if std.os.target() is .MacOs { "$home/Library/LaunchAgents/$LABEL.plist" } else { "$home/.config/systemd/user/inkan.service" }
+    Paths { dir: "$root/runtime", link: "$home/.local/bin/inkan", service_file: file }
+}
+
+priv fn exists(file: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(file) ?? false }
+
+priv fn lock(file: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { Failure } {
+    let fd = std.sys.Fs.open(file, .ReadWriteCreate) catch { _ => fail problem("Cannot open $file") }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => {
+        std.sys.Fs.close_quiet(move fd)
+        fail problem("Another process holds $file")
+    } }
+    fd
+}
+
+priv fn managed(p: Paths) -> bool needs { std.sys.Fs } {
+    if exists(p.service_file) { return true }
+    if !exists("${p.dir}/launcher.lock") { return false }
+    let guard = lock("${p.dir}/launcher.lock") catch { Failure { .. } => return true }
+    std.sys.Fs.close_quiet(move guard)
+    false
+}
+
+pub fn binary(p: Paths, version: str) -> str { "${p.dir}/versions/$version/inkan" }
+
+pub fn installed(p: Paths) -> str needs { std.sys.Fs } fails { Failure } {
+    let bad = problem("Install Inkan with scripts/install.sh first")
+    let target = std.sys.Fs.read_link(p.link) catch { _ => fail bad }
+    let parts = target.split("/")
+    if parts.len() < 2 { fail bad }
+    let version = parts[parts.len() - 2]
+    if weights(version).is_none() || target != binary(p, version) { fail bad }
+    version.clone()
+}
+
+pub fn activate(p: Paths, version: str) needs { std.sys.Fs } fails { Failure } {
+    let next = "${p.link}.next"
+    let bad = problem("Cannot replace ${p.link}")
+    std.sys.Fs.remove(next) ?? ()
+    std.sys.Fs.symlink(binary(p, version), next) catch { _ => fail bad }
+    std.sys.Fs.rename(next, p.link) catch { _ => fail bad }
+}
+
+priv fn asset(dir: str, version: str, name: str) needs { fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let mirror = std.os.env("INKAN_RELEASE_BASE_URL") ?? ""
+    let base = if mirror.is_empty() { "https://github.com/$REPO/releases/download" } else { mirror }
+    let response = fetch.Http.send(fetch.Request { url: "$base/v$version/$name", timeout_ms: 120000 }) catch { _ => fail problem("Cannot download $name") }
+    if response.status == 200 {
+        std.sys.Fs.write("$dir/$name", response.body) catch { _ => fail problem("Cannot save $name") }
+    } else {
+        if !mirror.is_empty() { fail problem("Missing $name on the mirror") }
+        let _ = github(["release", "download", "v$version", "--repo", REPO.clone(), "--pattern", name.clone(), "--dir", dir.clone()])?
+    }
+}
+
+pub fn verified(sums: str, name: str, digest: str) -> bool {
+    digest.len() == 64 && sums.lines().contains("$digest  $name")
+}
+
+priv fn stage(p: Paths, version: str) needs { fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let mac = std.os.target() is .MacOs
+    let name = "inkan-$version-${if mac { "darwin-arm64" } else { "linux-x64" }}.tar.gz"
+    let work = run("mktemp", ["-d", "${p.dir}/.update.XXXXXX"])?
+    defer std.sys.Fs.remove_tree(work) ?? ()
+    asset(work, version, "SHA256SUMS")?
+    asset(work, version, name)?
+    let sums = std.sys.Fs.read_text("$work/SHA256SUMS") catch { _ => fail problem("Cannot read SHA256SUMS") }
+    let hash = if mac { run("shasum", ["-a", "256", "$work/$name"])? } else { run("sha256sum", ["$work/$name"])? }
+    let digest = hash.split(" ")[0]
+    if !verified(sums, name, digest) { fail problem("Checksum mismatch for $name") }
+    let _ = run("tar", ["-xzf", "$work/$name", "-C", work.clone(), "inkan"])?
+    if run("$work/inkan", ["--version"])? != "inkan v$version" { fail problem("Release version mismatch") }
+    let bad = problem("Cannot install $version")
+    std.sys.Fs.make_dir_all("${p.dir}/versions/$version") catch { _ => fail bad }
+    std.sys.Fs.rename("$work/inkan", binary(p, version)) catch { _ => fail bad }
+}
+
+priv fn disabled() -> bool needs { std.sys.Env } { (std.os.env("INKAN_NO_UPDATE") ?? "") == "1" }
+
+priv fn save(path: str, value: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(value)) catch { _ => fail problem("Cannot write $path") }
+}
+
+/// The arguments after 'update'. An explicit version may also go back.
+pub fn update(version: str, args: Vec<str>) needs { fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let target = ""
+    let channel = ""
+    let quiet = false
+    let i: u64 = 0
+    let usage = problem("usage: inkan update [VERSION] [--channel latest|stable]")
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--quiet" { quiet = true }
+        else if arg == "--channel" {
+            i += 1
+            if i >= args.len() || (args[i] != "stable" && args[i] != "latest") { fail usage }
+            channel = args[i].clone()
+        } else {
+            if !target.is_empty() { fail usage }
+            target = if arg.starts_with("v") { arg[1..].clone() } else { arg.clone() }
+            if weights(target).is_none() { fail usage }
+        }
+        i += 1
+    }
+    if disabled() || version == "0.0.0" {
+        if quiet { return }
+        fail problem("Updates are disabled for this build or environment")
+    }
+    let p = paths()?
+    let guard = lock("${p.dir}/update.lock")?
+    defer std.sys.Fs.close_quiet(move guard)
+    let current = installed(p)?
+    if channel.is_empty() { channel = std.sys.Fs.read_text("${p.dir}/channel") ?? channel_of(current) }
+    let automatic = target.is_empty()
+    if automatic { target = newest(channel)? }
+    else if !args.contains("--channel") { channel = channel_of(target) }
+    save("${p.dir}/channel", channel)?
+    let message = "Already up to date ($current)"
+    if target != current && (!automatic || newer(target, current)) {
+        if exists("${p.dir}/pending") { fail problem("An update is already pending") }
+        stage(p, target)?
+        if managed(p) {
+            request(p, target)?
+            message = "Staged $target for the launcher"
+        } else {
+            activate(p, target)?
+            message = "Updated to $target"
+        }
+    }
+    if !quiet { std.sys.Stdio.write_out("$message\n") catch { _ => fail problem("Cannot write output") } }
+}
+
+pub fn request(p: Paths, target: str) needs { std.sys.Fs } fails { Failure } {
+    save("${p.dir}/pending", target)?
+}
+
+/// The launcher only gets one attempt, even if interrupted.
+pub fn take_pending(p: Paths) -> Option<str> needs { std.sys.Fs } fails { Failure } {
+    let pending = "${p.dir}/pending"
+    if !exists(pending) { return .None }
+    let next = std.sys.Fs.read_text(pending) catch { _ => fail problem("Cannot read pending version") }
+    if weights(next).is_none() { fail problem("Invalid pending version") }
+    std.sys.Fs.remove(pending) catch { _ => fail problem("Cannot consume pending update") }
+    .Some(next)
+}

@@ -57,15 +57,16 @@ Items by `owner`:
 | `epoch` | `next`, `owner`, `box`, `previous`, `approvers` | A changed phrase. Signed by the owner before it. `previous` is the old vault and owner secrets, locked to the new `box` with context `epoch\|<next>`. `approvers` lists `{ to, box }`: the new secrets, locked to the old `box` with context `renew\|<next>`, and that locked to the approver's own `box` with context `renew\|<next>\|<device>` |
 | `device` | `device`, `name`, `kind`, `sign`, `box`, `approver` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension` |
 | `remove` | `device` | Removes a device |
-| `primary` | `term`, `device`, `url`, `standbys` | Which device is the primary. The one signed with the newest phrase counts, and of those the highest `term`. `standbys` lists `{ device, url }` |
+| `primary` | `term`, `device`, `url`, `standbys` | Which device is the primary. The one signed with the newest phrase counts, of those the highest `term`, and of those the highest item `id`. `standbys` lists `{ device, url }` |
 
-Items by a device. Only an approver may write those marked ◆:
+Items by a device. Any device may write `add`, and only an approver those marked ◆:
 
 | Type | Fields | |
 | --- | --- | --- |
-| `set` | `entry`, `field`, `at`, `base`, `value` | A new version of a field |
+| `add` | `at`, `fields` | A new entry. Its id is the item's id. `fields` lists `{ field, value }`, the first versions. Only an approver may add `agents` or `trashed` |
+| `set` ◆ | `entry`, `field`, `at`, `base`, `value` | A new version of a field |
 | `restore` ◆ | `entry`, `field`, `at`, `base`, `version` | Makes an older `version` of the field current again |
-| `grant` ◆ | `change`, `device`, `lock` | Lets a device read one version by itself |
+| `grant` ◆ | `change`, `field`, `device`, `lock` | Lets a device read one version by itself |
 | `erase` ◆ | `entry` | Removes an entry and its history for good |
 
 ### Values
@@ -77,7 +78,7 @@ Items by a device. Only an approver may write those marked ◆:
 context = "<vault>|<item id>|<entry>|<field>"
 ```
 
-Each version has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id. A restored version keeps the context of the item it came from.
+Each version of each field has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id. A restored version keeps the context of the item it came from.
 
 ### Fields
 
@@ -86,7 +87,7 @@ Each version has its own random field key. `to` is `vault:<epoch>` or a device i
 | `kind` | open | `login`, `card`, `note` or `secret` |
 | `title`, `key`, `username`, `hint` | open | `key` is the path that commands use, such as `cloudflare/api-token` |
 | `urls`, `tags` | open | One per line |
-| `agents` ◆ | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
+| `agents` | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
 | `trashed` | open | `1` or empty |
 | `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's key |
 | `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |
@@ -120,8 +121,8 @@ These are signed like items, with another domain, and are not in the log.
 | Domain | Fields | |
 | --- | --- | --- |
 | `session` | `device`, `nonce` | Signs in to the primary. `device` is `owner` during recovery |
-| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `box`, `command`, `folder`, `site` | Asks to read. `box` is a one-time public key. `reads` lists `{ change, entry, field }`. `want` is `read`, or `vault` for the extension's PIN |
-| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks` | `locks` lists `{ change, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<request id>`. For `vault`, `change` is `vault` and the content is the vault secret |
+| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `box`, `command`, `folder`, `site` | Asks for something. `want` is `read`, `write`, or `vault` for the extension's PIN. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
+| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
 | `revoke` | `request`, `device` | Ends the caching of an answer |
 
 A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.

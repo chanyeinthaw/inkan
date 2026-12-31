@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: macos-26
+            platform: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate tag
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          pattern="^v$number\\.$number\\.$number(-latest\\.[0-9]{8}\\.[0-9]{4})?$"
+          [[ "$GITHUB_REF_NAME" =~ $pattern ]] || { echo "Expected vX.Y.Z or vX.Y.Z-latest.YYYYMMDD.HHMM"; exit 1; }
+          echo "INKAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Build CLI
+        run: |
+          scripts/build.sh
+          test "$(apps/cli/bin/inkan --version)" = "inkan v$INKAN_VERSION"
+          mkdir -p dist
+          tar -czf "dist/inkan-$INKAN_VERSION-${{ matrix.platform }}.tar.gz" -C apps/cli/bin inkan
+      - name: Check, lint and test
+        if: runner.os == 'Linux'
+        env:
+          SIM_RUNS: 300
+        run: |
+          scripts/blood.sh check
+          scripts/lint.sh
+          scripts/blood.sh test --release --timeout 3600
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 26
+      - name: Build extension
+        if: runner.os == 'Linux'
+        run: |
+          scripts/extension.sh
+          asset="inkan-extension-$INKAN_VERSION.zip"
+          if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
+      - name: Build Mac app
+        if: runner.os == 'macOS'
+        run: |
+          scripts/mac-app.sh zip
+          cp "apps/mac/bin/Inkan-$INKAN_VERSION-mac-arm64.zip" dist/
+      - name: Build unsigned iPhone app
+        if: runner.os == 'macOS'
+        run: |
+          scripts/ios-app.sh
+          asset="Inkan-$INKAN_VERSION.ipa"
+          if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksum and publish all five assets together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          files=("inkan-$version-linux-x64.tar.gz" "inkan-$version-darwin-arm64.tar.gz"
+                 "Inkan-$version-mac-arm64.zip" "inkan-extension-$version.zip" "Inkan-$version.ipa")
+          sha256sum "${files[@]}" > SHA256SUMS
+          flags=(--latest)
+          if [[ "$version" == *-latest.* ]]; then flags=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}" SHA256SUMS "${files[@]}"

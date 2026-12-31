@@ -1,0 +1,5 @@
+Package {
+    name: "updates"
+    src: "src"
+    deps: [Dep { name: "fetch" }]
+}

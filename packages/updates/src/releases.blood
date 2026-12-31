@@ -1,0 +1,100 @@
+/// Release tags, discovery and the daily check shared by the apps.
+namespace updates
+
+pub struct Failure { pub message: str }
+
+priv fn problem(message: str) -> Failure { Failure { message: message.clone() } }
+
+priv const REPO: str = "chanyeinthaw/inkan"
+priv const ACCESS: str = "Cannot download Inkan from GitHub. Run gh auth login with an account that can read chanyeinthaw/inkan."
+
+/// A stable release follows all the latest builds of its core version.
+priv fn weights(version: str) -> Option<Vec<u64>> {
+    let halves = version.split("-latest.")
+    let parts = halves[0].split(".")
+    if halves.len() > 2 || parts.len() != 3 { return .None }
+    for p in parts { if p.len() > 1 && p.starts_with("0") { return .None } }
+    if halves.len() == 2 {
+        let stamp = halves[1].split(".")
+        if stamp.len() != 2 || stamp[0].len() != 8 || stamp[1].len() != 4 { return .None }
+        for p in stamp { parts.push(p.clone()) }
+    }
+    let out: Vec<u64> = []
+    for p in parts {
+        let bytes: [u8] = p
+        for b in bytes { if b < '0' || b > '9' { return .None } }
+        out.push(std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+    }
+    if out.len() == 3 { out.push(std.u64.MAX) }
+    .Some(out)
+}
+
+pub fn newer(candidate: str, current: str) -> bool {
+    let .Some(a) = weights(candidate) else { return false }
+    let .Some(b) = weights(current) else { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// Times are Unix seconds. Zero means there has been no check.
+pub fn due(version: str, disabled: bool, last: i64, now: i64) -> bool {
+    !disabled && version != "0.0.0" && (last <= 0 || now - last >= 86400)
+}
+
+priv fn channel_of(version: str) -> str { if version.contains("-") { "latest" } else { "stable" } }
+
+@derive(std.Json)
+priv struct Release { priv tag_name: str, priv draft: bool }
+
+priv fn command(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd
+}
+
+priv fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
+    let out = std.sys.Process.run(command(program, args)) catch { _ => fail problem("$program failed") }
+    out.stdout.trim()
+}
+
+/// Finder launches apps with a system-only PATH. Homebrew installs gh outside it.
+priv fn github(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let cmd = if std.os.target() is .MacOs {
+        let line: Vec<str> = ["PATH=${std.os.env("PATH") ?? "/usr/bin:/bin"}:/opt/homebrew/bin:/usr/local/bin", "gh"]
+        for arg in args { line.push(arg.clone()) }
+        command("/usr/bin/env", line)
+    } else { command("gh", args) }
+    let out = std.sys.Process.run(cmd) catch { _ => fail problem(ACCESS) }
+    out.stdout.trim()
+}
+
+/// A mirror serves releases.json alongside vVERSION/. Credentials stay on api.github.com.
+pub fn newest(channel: str) -> str needs { fetch.Http, std.sys.Env, std.sys.Process } fails { Failure } {
+    if disabled() { fail problem("Updates are disabled by INKAN_NO_UPDATE") }
+    if channel != "stable" && channel != "latest" { fail problem("Choose stable or latest") }
+    let mirror = std.os.env("INKAN_RELEASE_BASE_URL") ?? ""
+    let best = ""
+    let headers: Vec<(str, str)> = [("User-Agent", "inkan")]
+    let page: u64 = 1
+    loop {
+        let url = if mirror.is_empty() { "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page" } else { "$mirror/releases.json" }
+        let response = fetch.Http.send(fetch.Request { url, headers: headers.clone(), follow: false, timeout_ms: 15000 }) catch { _ => fail problem("Cannot reach the release server") }
+        if response.status != 200 {
+            if !mirror.is_empty() { fail problem("Cannot read releases.json from the mirror") }
+            if headers.len() > 1 { fail problem(ACCESS) }
+            let token = github(["auth", "token", "--hostname", "github.com"])?
+            headers.push(("Authorization", "Bearer $token"))
+            continue
+        }
+        let releases = std.json.decode<Vec<Release>>(response.text()) catch { _ => fail problem("Invalid release list") }
+        for release in releases {
+            if release.draft || !release.tag_name.starts_with("v") { continue }
+            let v = release.tag_name[1..]
+            if channel_of(v) == channel && weights(v).is_some() && (best.is_empty() || newer(v, best)) { best = v.clone() }
+        }
+        if !mirror.is_empty() || releases.len() < 100 { break }
+        page += 1
+    }
+    if best.is_empty() { fail problem("No $channel release found") }
+    best
+}

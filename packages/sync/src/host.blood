@@ -238,22 +238,10 @@ priv fn Host.take(mut h: Host, signed: vault.Signed, is_vouched: bool) -> Taken 
     let seq = if h.is_primary() { h.last } else { 0 }
     vault.Log.put([vault.Row { seq, id: item.id.clone(), signed: signed.clone() }])?
     h.state.apply(item)
-    if item.body is .Erase { entry } { vault.Log.remove(items_of(entry)?)? }
-    if seq == 0 && h.is_primary() { h.begin()? }
+    if item.body is .Erase { entry } { vault.Log.remove(vault.items_of(entry)?)? }
+    // Commands on this machine may have written what this server has not read.
+    if seq == 0 && h.is_primary() { h.reload()? }
     Taken { id: item.id.clone(), seq }
-}
-
-/// The items that hold versions of an entry.
-pub fn items_of(entry: str) -> Vec<str> needs { vault.Log } fails { vault.Problem } {
-    let ids: Vec<str> = []
-    for row in vault.Log.rows()? {
-        let item = vault.read<vault.Item>(row.signed.text)?
-        match item.body {
-            .Set { entry: of, .. } | .Restore { entry: of, .. } => if of == entry { ids.push(item.id.clone()) },
-            _ => {},
-        }
-    }
-    ids
 }
 
 priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {

@@ -1,0 +1,90 @@
+/// Requests and their answers, through the primary. Everyone checks the signatures again, so it can only withhold.
+namespace sync
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Waiting, Approved, Denied, Revoked, Expired }
+
+/// A request as an approver sees it.
+pub struct Ticket {
+    pub request: approval.Request
+    /// The primary's clock when it came, in milliseconds.
+    pub at: i64
+    pub outcome: Outcome
+    pub answered_at: i64 = 0
+    /// How long it may be cached, or 0 for once.
+    pub hours: u64 = 0
+}
+
+/// When the caching ends, in milliseconds.
+pub fn Ticket.until(t: Ticket) -> i64 { t.answered_at + t.hours.to_i64() * 3_600_000 }
+
+/// Whether the device that asked may still have the keys in memory.
+pub fn Ticket.is_cached(t: Ticket, now: i64) -> bool { t.outcome == .Approved && t.hours > 0 && now < t.until() }
+
+priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
+    let request = approval.read_request(s, a.request)?
+    let t = Ticket { request, at: a.at, outcome: if a.at + approval.WAIT_MS < now { .Expired } else { .Waiting } }
+    if a.answer is .Some(signed) {
+        let answer = approval.read_answer(s, t.request.id, signed)?
+        t.outcome = if answer.approved { .Approved } else { .Denied }
+        t.answered_at = answer.at
+        t.hours = answer.hours
+    }
+    if a.revoke is .Some(signed) {
+        let _ = approval.read_revoke(s, t.request.id, signed)?
+        t.outcome = .Revoked
+    }
+    t
+}
+
+/// All requests that this device may see, the latest first. One that someone made up or that a removed device signed
+/// is left out.
+pub fn tickets(mut s: vault.State, me: vault.Me) -> Vec<Ticket> needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    let list = call<Empty, AskedList>(mut s, me, "requests", Empty {})?.requests
+    let out: Vec<Ticket> = []
+    for a in list { out.push(read_ticket(s, a, vault.now()) catch { vault.Problem { .. } => continue }) }
+    out
+}
+
+/// Sends a request, and answers the link for the owner.
+pub fn send_request(mut s: vault.State, me: vault.Me, p: approval.Pending) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let _ = call<Carried, Empty>(mut s, me, "ask", Carried { signed: p.signed.clone() })?
+    let mark = approval.link_mark(p.signed) catch { e => fail trouble(e) }
+    "${s.primary.url}/r/${p.request.id}#$mark"
+}
+
+/// The answer to a request, once there is one.
+pub fn answer_to(mut s: vault.State, me: vault.Me, request: str) -> Option<approval.Answer> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let a = call<Id, Asked>(mut s, me, "request", Id { id: request.clone() })?
+    let .Some(signed) = a.answer else { return .None }
+    .Some(approval.read_answer(s, request, signed) catch { e => fail trouble(e) })
+}
+
+/// The request behind a link that someone scanned or pasted.
+pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    if link.kind != "r" { fail Trouble { message: "This link does not ask for approval" } }
+    let a = call<Id, Asked>(mut s, me, "request", Id { id: link.id.clone() })?
+    try {
+        if approval.link_mark(a.request)? != link.mark { fail vault.problem("This link is for another request") }
+        read_ticket(s, a, vault.now())?
+    } catch { e => fail trouble(e) }
+}
+
+/// Approves a request. What it writes reaches the primary before the answer does.
+pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, hours: u64) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    let _ = run(mut s, me)?
+    let signed = approval.approve(mut s, me, keys, r, hours) catch { e => fail trouble(e) }
+    if !r.writes.is_empty() { let _ = run(mut s, me)? }
+    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+}
+
+pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    let signed = approval.deny(me, r) catch { e => fail trouble(e) }
+    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+}
+
+/// Ends the caching of an answer.
+pub fn revoke_request(mut s: vault.State, me: vault.Me, request: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let signed = approval.revoke(me, request) catch { e => fail trouble(e) }
+    let _ = call<Carried, Empty>(mut s, me, "revoke", Carried { signed })?
+}

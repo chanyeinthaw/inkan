@@ -1,0 +1,33 @@
+/// Entries as an app edits and shows them.
+namespace vault
+
+/// One field's text, open or decrypted.
+@derive(std.Json)
+pub struct Plain { pub name: str, pub value: str }
+
+/// What to write into `field`. A card keeps its last digits in the open, to tell it from others.
+pub fn text_of(field: str, value: str) -> Text {
+    Text { field: field.clone(), text: value.clone(), open: if field == "number" { .Some(card_end(value)) } else { .None } }
+}
+
+priv fn card_end(number: str) -> str {
+    let digits = number.replace(" ", "").replace("-", "")
+    if digits.len() < 8 || !digits.is_char_boundary(digits.len() - 4) { return "••••" }
+    "•••• ${digits[digits.len() - 4..]}"
+}
+
+/// Writes a field as an approver typed it. An empty one has nothing left to hide, so it is stored in the open.
+pub fn State.edit(mut s: State, me: Me, entry: str, field: str, value: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if value.is_empty() { s.set_value(me, new_id()?, entry, field, Value { open: .Some("") })? } else { s.set(me, entry, text_of(field, value))? }
+}
+
+/// The text of the current version of a field, or of `version`. Only an encrypted one needs `keys`.
+pub fn State.reveal(s: State, keys: Option<Keys>, entry: str, field: str, version: Option<str>) -> str needs { crypto.Crypto } fails { Problem } {
+    let .Some(e) = s.entries.get_view(entry) else { fail problem("It does not exist") }
+    let .Some(f) = e.fields.get_view(field) else { fail problem("It does not have this field") }
+    let found = match version { .Some(id) => s.version(entry, field, id), .None => f.current() }
+    let .Some(v) = found else { fail problem("This version does not exist") }
+    if v.value.sealed.is_empty() { return v.value.open ?? "" }
+    let .Some(k) = keys else { fail problem("This needs the vault's keys") }
+    s.open(entry, field, v, s.field_key(k, entry, field, v)?)?
+}

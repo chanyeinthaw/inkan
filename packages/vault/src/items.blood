@@ -22,9 +22,10 @@ pub enum Body {
     Device { device: str, name: str, kind: str, sign: str, box: str, approver: bool }
     Remove { device: str }
     Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }
+    Add { at: i64, fields: Vec<FirstValue> }
     Set { entry: str, field: str, at: i64, base: Vec<str>, value: Value }
     Restore { entry: str, field: str, at: i64, base: Vec<str>, version: str }
-    Grant { change: str, device: str, lock: str }
+    Grant { change: str, field: str, device: str, lock: str }
     Erase { entry: str }
 }
 
@@ -35,6 +36,9 @@ pub struct Value {
     @std.Json(omit_empty) pub sealed: str = ""
     @std.Json(omit_empty) pub locks: Vec<Lock> = []
 }
+
+@derive(std.Json)
+pub struct FirstValue { pub field: str, pub value: Value }
 
 /// A field key for one recipient: `vault:<epoch>` or a device.
 @derive(std.Json)

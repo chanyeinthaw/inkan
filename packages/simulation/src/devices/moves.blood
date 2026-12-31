@@ -4,6 +4,8 @@ namespace simulation.devices
 pub enum Act {
     Add { who: u64 },
     Edit { who: u64, entry: str, field: str },
+    /// An agent asks the owner, who says yes or no on another device.
+    Ask { who: u64, entry: str, field: str, owner: u64, is_write: bool, is_yes: bool },
     Trash { who: u64, entry: str, is_in: bool },
     Restore { who: u64, edit: u64 },
     Erase { who: u64, entry: str },
@@ -33,7 +35,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
     let has: u64 = if w.entries.is_empty() { 0 } else { 1 }
     let entry = if has == 1 { w.entries[r.below(w.entries.len())].clone() } else { "" }
     let machine = pick(mut r, machines)
-    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 3, 2, 1, 1, 1, 3]) {
+    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 3, 2, 1, 1, 1, 3, 8 * has]) {
         0 => .Add { who },
         1 => .Edit { who, entry, field: FIELDS[r.below(FIELDS.len())].clone() },
         2 => .Trash { who, entry, is_in: r.below(3) > 0 },
@@ -54,7 +56,11 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
         10 => .Promote { who: owner, machine },
         11 => .Remove { who: owner, device: who },
         12 => .ChangePhrase { who: owner },
-        _ => .Wait { seconds: 1 + r.below(100000).to_i64() },
+        13 => .Wait { seconds: 1 + r.below(100000).to_i64() },
+        _ => {
+            let agents: Vec<u64> = [i for i in 0..n if !w.people[i].is_approver]
+            .Ask { who: pick(mut r, agents), entry, field: FIELDS[r.below(FIELDS.len())].clone(), owner, is_write: r.below(2) == 0, is_yes: r.below(4) > 0 }
+        },
     }
 }
 
@@ -62,6 +68,7 @@ pub fn describe(a: Act, w: World) -> simulation.Move {
     match a {
         .Add { who } => said(w, who, "adds an entry"),
         .Edit { who, entry, field } => said(w, who, "changes $field of ${short(entry)}"),
+        .Ask { who, entry, field, owner, is_write, is_yes } => said(w, who, "asks ${w.people[owner].name} to ${if is_write { "change" } else { "read" }} $field of ${short(entry)}, who says ${if is_yes { "yes" } else { "no" }}"),
         .Trash { who, entry, is_in } => said(w, who, if is_in { "puts ${short(entry)} in the trash" } else { "takes ${short(entry)} out of the trash" }),
         .Restore { who, edit } => said(w, who, "rolls back to ${short(w.edits[edit].id)}, ${w.edits[edit].field} of ${short(w.edits[edit].entry)}"),
         .Erase { who, entry } => said(w, who, "erases ${short(entry)}"),

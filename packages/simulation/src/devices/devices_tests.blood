@@ -8,7 +8,7 @@ priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { host.
             Person { name: "silicon", url: "https://silicon" }, Person { name: "mac", is_approver: true },
             Person { name: "phone", is_approver: true }, Person { name: "box", url: "https://box" }, Person { name: "laptop" },
         ],
-        erased: Set.new()
+        erased: Map.new()
     }
     try {
         begin(mut w, folder)?

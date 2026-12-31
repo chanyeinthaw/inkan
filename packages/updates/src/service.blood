@@ -1,0 +1,74 @@
+namespace updates
+priv const LABEL: str = "com.chanyeinthaw.inkan"
+
+priv fn quote(s: str) -> str {
+    "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$", r"$$").replace("\n", "\\n").replace("\r", "\\r")}\""
+}
+
+pub fn unit(line: Vec<str>, path: str) -> str {
+    let start = std.text.join([quote(arg) for arg in line], " ")
+    "[Unit]\nDescription=Inkan\nAfter=network-online.target\n[Service]\nExecStart=$start\nEnvironment=${quote("PATH=$path")}\nRestart=on-failure\nRestartSec=2\n[Install]\nWantedBy=default.target\n"
+}
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+pub fn plist(line: Vec<str>, path: str) -> str {
+    let args = std.text.join(["<string>${xml(arg)}</string>" for arg in line], "")
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>$LABEL</string><key>ProgramArguments</key><array>$args</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(path)}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>"
+}
+
+priv fn linux(action: str) needs { std.sys.Process } fails { Failure } {
+    if action == "install" {
+        let _ = run("loginctl", ["enable-linger", run("id", ["-un"])?]) catch { _ => fail problem("Cannot enable linger. Ask your administrator to enable it for your account.") }
+        let _ = run("systemctl", ["--user", "daemon-reload"])?
+        let _ = run("systemctl", ["--user", "enable", "inkan.service"])?
+    }
+    let _ = if action == "uninstall" { run("systemctl", ["--user", "disable", "--now", "inkan.service"])? }
+        else { run("systemctl", ["--user", "restart", "inkan.service"])? }
+}
+
+priv fn mac(action: str, file: str) needs { std.sys.Process } fails { Failure } {
+    let domain = "gui/${run("id", ["-u"])?}"
+    let name = "$domain/$LABEL"
+    if action == "install" {
+        if (try run("launchctl", ["print", name.clone()])).is_ok() { let _ = run("launchctl", ["bootout", name.clone()])? }
+        let _ = run("launchctl", ["bootstrap", domain.clone(), file.clone()])?
+    } else if action == "restart" {
+        let _ = run("launchctl", ["kickstart", "-k", name.clone()])?
+    } else {
+        let _ = run("launchctl", ["bootout", name.clone()])?
+    }
+}
+
+/// The arguments after 'service'. Keep status output free of logs, arguments and environment.
+pub fn manage(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let action = args.get_cloned(0) ?? ""
+    if action != "install" && (args.len() != 1 || (action != "status" && action != "restart" && action != "uninstall")) {
+        fail problem("usage: inkan service install [ARGS...] | status | restart | uninstall")
+    }
+    let p = paths()?
+    let file = p.service_file
+    let apple = std.os.target() is .MacOs
+    if action == "status" {
+        let state = if !exists(file) { "not installed" }
+            else if apple {
+                let output = run("launchctl", ["print", "gui/${run("id", ["-u"])?}/$LABEL"]) ?? ""
+                if output.contains("state = running") { "running" } else { "stopped" }
+            } else { run("systemctl", ["--user", "is-active", "inkan.service"]) ?? "inactive" }
+        std.sys.Stdio.write_out("$state\n") catch { _ => fail problem("Cannot write status") }
+        return
+    }
+    if action == "install" {
+        let _ = installed(p)?
+        let line: Vec<str> = [p.link.clone(), "launcher"]
+        for i in 1..args.len() { line.push(args[i].clone()) }
+        let path = std.os.env("PATH") ?? "/usr/bin:/bin"
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".") catch { _ => fail problem("Cannot create service directory") }
+        save(file, if apple { plist(line, path) } else { unit(line, path) })?
+    }
+    if apple { mac(action, file)? } else { linux(action)? }
+    if action == "uninstall" {
+        std.sys.Fs.remove(file) catch { _ => fail problem("Cannot remove $file") }
+        if !apple { let _ = run("systemctl", ["--user", "daemon-reload"])? }
+    }
+}

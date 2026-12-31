@@ -141,22 +141,18 @@ priv fn State.heads(s: State, entry: str, field: str) -> Vec<str> {
     match e.fields.get_view(field) { .Some(f) => f.heads.clone(), .None => [] }
 }
 
-/// A new version of an open field, unless it says that already.
-pub fn State.set_open(mut s: State, me: Me, entry: str, field: str, text: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    let base = s.heads(entry, field)
-    if base.len() == 1 && s.version(entry, field, base[0]) is .Some(v) && v.value.open == .Some(text.clone()) { return }
-    s.write_mine(me, .Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base, value: Value { open: .Some(text.clone()) } })?
-}
+/// What someone writes into a field: `text`, and for an encrypted field what may be read beside it.
+pub struct Text { pub field: str, pub text: str, pub open: Option<str> = .None }
 
-/// A new version of an encrypted field, with `open` beside it for everyone to read. Needs nobody's approval: it is
-/// locked with public keys, for the vault and for devices that may read the entry by themselves.
-pub fn State.set_sealed(mut s: State, me: Me, entry: str, field: str, text: str, open: Option<str>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    let id = new_id()?
-    let context = std.bytes.of_str("${s.id}|$id|$entry|$field")
-    let value = Value { open: open.clone() }
+/// A value for the item `id`, encrypted unless the field is an open one. Needs nobody's approval: it is locked with
+/// public keys, for the vault and for devices that may read the entry by themselves.
+pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypto.Crypto } fails { Problem } {
+    if is_open_field(t.field) { return Value { open: .Some(t.text.clone()) } }
+    let context = std.bytes.of_str("${s.id}|$id|$entry|${t.field}")
+    let value = Value { open: t.open.clone() }
     try {
         let key = crypto.Crypto.random(32)?
-        value.sealed = base64(crypto.Crypto.seal(key, std.bytes.of_str(text), context)?)
+        value.sealed = base64(crypto.Crypto.seal(key, std.bytes.of_str(t.text), context)?)
         value.locks.push(Lock { to: "vault:${s.epoch()}", box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
         let agents = match s.entries.get_view(entry) { .Some(e) => e.open("agents"), .None => "" }
         for device in unattended(agents) {
@@ -165,18 +161,44 @@ pub fn State.set_sealed(mut s: State, me: Me, entry: str, field: str, text: str,
             }
         }
     } catch { crypto.Failure { message } => fail Problem { message } }
-    let body = Body.Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base: s.heads(entry, field), value }
-    s.write(id, me.device, unbase64(me.sign)?, body)?
+    value
+}
+
+/// Makes an entry and answers its id. Any device may do this.
+pub fn State.add(mut s: State, me: Me, texts: Vec<Text>) -> str needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let id = new_id()?
+    let fields: Vec<FirstValue> = []
+    for t in texts { fields.push(FirstValue { field: t.field.clone(), value: s.seal(id, id, t)? }) }
+    s.write(id, me.device, unbase64(me.sign)?, .Add { at: s.next_time(), fields })?
+    id
+}
+
+/// A new version of a field. Only approvers may write one.
+pub fn State.set(mut s: State, me: Me, entry: str, t: Text) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let id = new_id()?
+    s.set_value(me, id, entry, t.field, s.seal(id, entry, t)?)?
+}
+
+/// Writes a version that is encrypted already, as an agent asked for it. `id` is what it was encrypted for.
+pub fn State.set_value(mut s: State, me: Me, id: str, entry: str, field: str, value: Value) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if !s.entries.contains(entry) { fail problem("It does not exist") }
+    if !is_id(id) || s.known.contains(id) { fail problem("This was written already") }
+    // The trash has to know of everything in the entry.
+    let base = if field == "trashed" { s.all_heads(entry) } else { s.heads(entry, field) }
+    s.write(id, me.device, unbase64(me.sign)?, .Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base, value: value.clone() })?
+}
+
+priv fn State.all_heads(s: State, entry: str) -> Vec<str> {
+    let base: Vec<str> = []
+    if s.entries.get_view(entry) is .Some(e) { e.fields.for_each { _, f => for id in f.heads { if !base.contains(id) { base.push(id.clone()) } } } }
+    base
 }
 
 /// Puts an entry in the trash, or takes it out.
 pub fn State.set_trashed(mut s: State, me: Me, entry: str, is_trashed: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let .Some(e) = s.entries.get_view(entry) else { fail problem("It does not exist") }
     if e.is_trashed() == is_trashed { return }
-    let base: Vec<str> = []
-    e.fields.for_each { _, f => for id in f.heads { base.push(id.clone()) } }
-    let value = Value { open: .Some(if is_trashed { "1" } else { "" }) }
-    s.write_mine(me, .Set { entry: entry.clone(), field: "trashed", at: s.next_time(), base, value })?
+    s.set(me, entry, Text { field: "trashed", text: if is_trashed { "1" } else { "" } })?
 }
 
 /// Makes an older version current again. Needs no key, because the encrypted text is not opened.
@@ -187,6 +209,7 @@ pub fn State.restore(mut s: State, me: Me, entry: str, field: str, version: str)
 /// Removes an entry and its history for good, on every device.
 pub fn State.erase(mut s: State, me: Me, entry: str) needs { crypto.Crypto, Log } fails { Problem } {
     s.write_mine(me, .Erase { entry: entry.clone() })?
+    Log.remove(items_of(entry)?)?
 }
 
 /// Says how agents may read an entry. Devices that may read it by themselves get the keys of what it holds now.
@@ -197,11 +220,11 @@ pub fn State.set_agents(mut s: State, me: Me, keys: Keys, entry: str, agents: st
         for name in e.fields.keys() {
             let .Some(f) = e.fields.get_view(name) else { continue }
             let .Some(v) = f.current() else { continue }
-            if v.value.sealed.is_empty() || s.device_lock(v, device).is_some() { continue }
+            if v.value.sealed.is_empty() || s.device_lock(name, v, device).is_some() { continue }
             let key = s.field_key(keys, entry, name, v)?
             let lock = crypto.Crypto.lock(d.box, key, s.context(entry, name, v)) catch { x => fail broken(x) }
-            s.write_mine(me, .Grant { change: v.origin.clone(), device: device.clone(), lock: base64(lock) })?
+            s.write_mine(me, .Grant { change: v.origin.clone(), field: name.clone(), device: device.clone(), lock: base64(lock) })?
         }
     }
-    s.set_open(me, entry, "agents", agents)?
+    if e.open("agents") != agents || e.conflicts().contains("agents") { s.set(me, entry, Text { field: "agents", text: agents.clone() })? }
 }

@@ -54,16 +54,16 @@ pub fn State.field_key(s: State, keys: Keys, entry: str, field: str, v: Version)
 }
 
 /// The lock that lets `device` read a version by itself.
-pub fn State.device_lock(s: State, v: Version, device: str) -> Option<str> {
+pub fn State.device_lock(s: State, field: str, v: Version, device: str) -> Option<str> {
     for lock in v.value.locks { if lock.to == device { return .Some(lock.box.clone()) } }
-    s.grants.get_cloned("${v.origin}|$device")
+    s.grants.get_cloned("${v.origin}|$field|$device")
 }
 
 /// The key of one version for this device, when the entry is unattended for it.
 pub fn State.unattended_key(s: State, me: Me, entry: str, field: str, v: Version) -> Option<Vec<u8>> needs { crypto.Crypto } fails { Problem } {
     let .Some(e) = s.entries.get_view(entry) else { return .None }
     if !unattended(e.open("agents")).contains(me.device) { return .None }
-    let .Some(lock) = s.device_lock(v, me.device) else { return .None }
+    let .Some(lock) = s.device_lock(field, v, me.device) else { return .None }
     let secret = unbase64(me.box)?
     let box = unbase64(lock)?
     .Some(crypto.Crypto.unlock(secret, box, s.context(entry, field, v)) catch { e => fail broken(e) })

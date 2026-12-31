@@ -41,7 +41,7 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 | `sync` ⇅ | | `{ has_changed }` |
 | `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too |
 | `entries` | | `{ entries: [Entry] }`, with trash |
-| `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title` |
+| `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
 | `entry.trash`, `entry.untrash`, `entry.erase` | `id` | `{}` |
 | `entry.agents` | `id`, `agents`, `keys` | `{}` |
@@ -73,17 +73,18 @@ Entry = {
 | --- | --- | --- |
 | `requests` ⇅ | | `{ waiting: [Request], cached: [Request], past: [Request] }` |
 | `request.open` ⇅ | `link` | `Request`, from a scanned or pasted link |
-| `request.answer` ⇅ | `id`, `is_approved`, `hours`, `keys?` | `{}`. 0 hours is once |
+| `request.values` ⇅ | `id`, `keys` | `{ values: [{ name, value }] }`, what a `write` request would write |
+| `request.answer` ⇅ | `id`, `is_approved`, `hours`, `keys?` | `{}`. 0 hours is once. Approving needs `keys` |
 | `request.revoke` ⇅ | `id` | `{}` |
 
 ```
 Request = {
-  id, device, device_kind, at, want, titles: [str], entry?, command, folder, site, hours,
+  id, device, device_kind, at, want, titles: [str], entry?, fields: [str], command, folder, site, hours,
   state, until?, answered_at?               state is waiting, approved, denied, revoked or expired
 }
 ```
 
-`hours` suggests how long to cache it, from the entry's `agents`. `want` is `read`, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
+`hours` suggests how long to cache it, from the entry's `agents`. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. Only `read` has a duration to choose. The device is verified. `command`, `folder` and `site` are what that device says.
 
 ### Devices
 
@@ -103,5 +104,6 @@ Request = {
 | --- | --- | --- |
 | `ask` ⇅ | `id`, `names`, `site`, `hours` | `{ request, link }` |
 | `ask.poll` ⇅ | `request` | `{ state, values?, hours }` |
+| `ask.write` ⇅ | `id`, `fields: [{ name, value }]`, `site` | `{ request, link }`. `ask.poll` tells when it is done |
 | `ask.vault` ⇅ | | `{ request, link }`, for the PIN |
 | `ask.vault.poll` ⇅ | `request` | `{ state, keys? }`, the vault secret only |

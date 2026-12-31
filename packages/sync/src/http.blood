@@ -1,0 +1,16 @@
+/// The way to a primary, over HTTP.
+namespace sync
+
+pub layer Http: Wire needs { fetch.Http } {
+    fn post(url: str, path: str, token: str, body: str) -> Answer fails { Offline } {
+        let headers: Vec<(str, str)> = [("content-type", "application/json")]
+        if !token.is_empty() { headers.push(("authorization", "Bearer $token")) }
+        // A primary holds `wait` back for 25 seconds.
+        let r = fetch.Http.send(fetch.Request { method: "POST", url: "$url$path", headers, body: std.bytes.of_str(body), timeout_ms: 40_000, follow: false }) catch {
+            fetch.Failure { .. } => fail unreachable(url)
+        }
+        Answer { status: r.status.to_u32(), body: r.text() }
+    }
+}
+
+priv fn unreachable(url: str) -> Offline { Offline { message: "Cannot reach ${url.replace("https://", "").replace("http://", "")}" } }

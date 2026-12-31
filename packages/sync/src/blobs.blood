@@ -1,0 +1,131 @@
+/// Files of an entry. The vault holds a file's name and key, and a blob its encrypted content, named by its hash.
+namespace sync
+
+/// This device's copies of blobs.
+pub shareable service Blobs {
+    fn get(id: str) -> Option<Vec<u8>> fails { vault.Problem }
+    fn put(id: str, bytes: [u8]) fails { vault.Problem }
+}
+
+/// Blobs as files named by their ids.
+pub layer Folder(path: str): Blobs needs { std.sys.Fs } {
+    fn get(id: str) -> Option<Vec<u8>> fails { vault.Problem } {
+        if !is_blob(id) { return .None }
+        let bytes = std.sys.Fs.read(std.path.join(path, id)) catch { e => {
+            if e.kind == .NotFound { return .None }
+            fail vault.problem("Cannot read a file: ${e.kind}")
+        } }
+        .Some(bytes)
+    }
+    fn put(id: str, bytes: [u8]) fails { vault.Problem } {
+        if !is_blob(id) { fail damaged() }
+        try {
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.write(std.path.join(path, id), bytes.to_vec())?
+        } catch { e => fail vault.problem("Cannot store a file: ${e.kind}") }
+    }
+}
+
+/// The most a primary takes, encrypted.
+pub const MAX_BLOB: u64 = 26_214_400
+priv const BLOB_WAIT_MS: u64 = 300_000
+
+/// Whether this is a SHA-256 in hex. Ids become paths, and other devices choose them.
+pub fn is_blob(id: str) -> bool { id.len() == 64 && vault.is_id(id[0..32]) && vault.is_id(id[32..]) }
+
+priv fn damaged() -> vault.Problem { vault.problem("The file is damaged") }
+
+/// What a field `file:<id>` says in the open.
+@derive(std.Json)
+pub struct FileNote { pub name: str, pub size: u64, pub blob: str }
+
+/// What the current version of a file's field says, or none when the file was removed.
+pub fn file_note(e: vault.Entry, field: str) -> Option<FileNote> {
+    if !field.starts_with("file:") { return .None }
+    let text = e.open(field)
+    if text.is_empty() { return .None }
+    (try vault.read<FileNote>(text)).ok()
+}
+
+/// Encrypts `content`, stores it here to be sent, and adds it to an entry. Answers the file's id.
+pub fn add_file(mut s: vault.State, me: vault.Me, entry: str, name: str, content: [u8]) -> str needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (key, sealed) = try {
+        let key = crypto.Crypto.random(32)?
+        let sealed = crypto.Crypto.seal(key, content, std.bytes.of_str("blob"))?
+        (key, sealed)
+    } catch { crypto.Failure { message } => fail vault.Problem { message } }
+    if sealed.len() > MAX_BLOB { fail vault.problem("Files can be up to 25 MB") }
+    let blob = blob_id(sealed)?
+    Blobs.put(blob, sealed)?
+    vault.Log.set_note(unsent_note(blob), "1")?
+    let file = vault.new_id()?
+    let open = std.json.encode(FileNote { name: name.clone(), size: content.len(), blob })
+    s.set(me, entry, vault.Text { field: "file:$file", text: vault.base64(key), open: .Some(open) })?
+    file
+}
+
+/// The decrypted content of a file, from here or from the primary.
+pub fn read_file(mut s: vault.State, me: vault.Me, keys: vault.Keys, entry: str, file: str) -> Vec<u8> needs { Blobs, crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble, vault.Problem } {
+    let field = "file:$file"
+    let found: Option<FileNote> = match s.entries.get_view(entry) { .Some(e) => file_note(e, field), .None => .None }
+    let .Some(about) = found else { fail vault.problem("It does not exist") }
+    let key = vault.unbase64(s.reveal(.Some(keys.clone()), entry, field, .None)?)?
+    let kept = Blobs.get(about.blob)?
+    // A copy that was only half written is fetched again.
+    let sealed = if kept is .Some(bytes) && blob_id(bytes)? == about.blob { bytes } else {
+        let fetched = fetch_blob(mut s, me, about.blob)?
+        Blobs.put(about.blob, fetched)?
+        fetched
+    }
+    crypto.Crypto.open(key, sealed, std.bytes.of_str("blob")) catch { crypto.Failure { .. } => fail damaged() }
+}
+
+priv fn blob_id(sealed: [u8]) -> str needs { crypto.Crypto } fails { vault.Problem } {
+    std.enc.hex_str(crypto.Crypto.sha256(sealed) catch { crypto.Failure { message } => fail vault.Problem { message } })
+}
+
+/// The note that a blob was not sent yet.
+priv fn unsent_note(blob: str) -> str { "unsent $blob" }
+
+/// Sends the files that the primary does not have. What does not work now is tried again after the next sync.
+pub fn send_files(mut s: vault.State, me: vault.Me) needs { Blobs, crypto.Crypto, fetch.Http, vault.Log, Wire } fails { vault.Problem } {
+    let blobs: Vec<str> = []
+    for e in s.entries.values() {
+        for field in e.fields.keys() { if file_note(e, field) is .Some(about) { blobs.push(about.blob.clone()) } }
+    }
+    for blob in blobs {
+        if vault.Log.note(unsent_note(blob))? != .Some("1") { continue }
+        let .Some(bytes) = Blobs.get(blob)? else { continue }
+        send_blob(mut s, me, blob, bytes) catch { Trouble { .. } => continue }
+        vault.Log.set_note(unsent_note(blob), "")?
+    }
+}
+
+pub fn send_blob(mut s: vault.State, me: vault.Me, id: str, bytes: [u8]) needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
+    let _ = exchange_blob(mut s, me, "PUT", id, bytes)?
+}
+
+/// A blob from the primary, which cannot send another in its place.
+pub fn fetch_blob(mut s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
+    let bytes = exchange_blob(mut s, me, "GET", id, []) catch { t => fail if t.status == 404 { Trouble { message: "The file is not on the server yet", status: 404 } } else { t } }
+    let hash = blob_id(bytes) catch { e => fail trouble(e) }
+    if hash != id { fail trouble(damaged()) }
+    bytes
+}
+
+priv fn exchange_blob(mut s: vault.State, me: vault.Me, method: str, id: str, bytes: [u8]) -> Vec<u8> needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
+    if !is_blob(id) { fail trouble(damaged()) }
+    // A sync finds the primary and leaves a token that it takes.
+    let _ = run(mut s, me)?
+    let kept = note("token")?
+    let token = kept[(kept.find(" ") ?? 0) + 1..].clone()
+    let url = s.primary.url.clone()
+    let r = fetch.Http.send(fetch.Request { method: method.clone(), url: "$url/api/blob/$id", headers: [("authorization", "Bearer $token")], body: bytes.to_vec(), timeout_ms: BLOB_WAIT_MS, follow: false }) catch {
+        fetch.Failure { .. } => fail Trouble { message: unreachable(url).message, status: 0 }
+    }
+    if r.status != 200 {
+        let said = std.json.decode<Refused>(r.text()) catch { _ => Refused { error: "The server answered ${r.status}" } }
+        fail Trouble { message: said.error, status: r.status.to_u32() }
+    }
+    r.body.clone()
+}

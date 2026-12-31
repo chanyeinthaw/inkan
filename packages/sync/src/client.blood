@@ -75,7 +75,7 @@ pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log
             let id = (vault.read<vault.Item>(signed.text) catch { e => fail trouble(e) }).id
             if s.known.contains(id) { continue }
             let item = s.check(signed, false) catch { _ => break }
-            let is_news = match item.body { .Epoch { .. } => true, .Primary { term, .. } => vault.is_newer(item.epoch, term, s.primary), _ => false }
+            let is_news = match item.body { .Epoch { .. } => true, .Primary { term, .. } => vault.is_newer(item.epoch, term, item.id, s.primary), _ => false }
             if !is_news { break }
             vault.Log.put([vault.Row { seq: 0, id, signed: signed.clone() }]) catch { e => fail trouble(e) }
             s.apply(item)
@@ -163,8 +163,11 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
             news.push(item)
         }
     }
-    vault.Log.put(rows)?
-    for entry in erased { vault.Log.remove(items_of(entry)?)? }
+    // Of an erased entry nothing is kept, not even what the primary had not removed yet.
+    let kept: Vec<vault.Row> = []
+    for row in rows { if !s.erased.contains(vault.entry_of(vault.read<vault.Item>(row.signed.text)?)) { kept.push(row.clone()) } }
+    vault.Log.put(kept)?
+    for entry in erased { vault.Log.remove(vault.items_of(entry)?)? }
     vault.Log.set_note("after", "$after")?
     (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
 }

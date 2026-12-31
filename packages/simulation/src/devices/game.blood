@@ -40,10 +40,6 @@ priv fn World.note_edit(mut w: World, before: vault.State, after: vault.State, e
     fail unexpected("The change of $field made no version")
 }
 
-priv fn write(mut s: vault.State, me: vault.Me, entry: str, field: str, text: str) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    if vault.is_open_field(field) { s.set_open(me, entry, field, text)? } else { s.set_sealed(me, entry, field, text, .None)? }
-}
-
 /// The start of every run: a vault on silicon, made by the Mac, with the phone, the box and an agent's laptop.
 priv fn begin(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, std.sys.Clock } fails { simulation.Broken } {
     try {
@@ -120,26 +116,28 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
     let is_approver = s.devices.get_view(me.device) is .Some(d) && d.is_approver
     match act {
         .Add { .. } => {
-            let entry = vault.new_id()?
-            let title = w.fresh("title")
-            write(mut s, me, entry, "kind", "login")?
-            write(mut s, me, entry, "title", title)?
+            let (title, password) = (w.fresh("title"), w.fresh("value"))
+            let entry = s.add(me, [vault.Text { field: "kind", text: "login" }, vault.Text { field: "title", text: title.clone() }, vault.Text { field: "password", text: password.clone() }])?
             w.entries.push(entry.clone())
             w.note_edit(before, s, entry, "kind", "login", who)?
             w.note_edit(before, s, entry, "title", title, who)?
+            w.note_edit(before, s, entry, "password", password, who)?
             "ok: adds"
         },
         .Edit { entry, field, .. } => {
             if !s.entries.contains(entry) { return "ok: does not have it yet" }
             let text = w.fresh(if vault.is_open_field(field) { field } else { "value" })
-            write(mut s, me, entry, field, text)?
-            w.note_edit(before, s, entry, field, text, who)?
-            "ok: edits"
+            let outcome: Option<()> = try { s.set(me, entry, vault.Text { field: field.clone(), text: text.clone() })? }
+            let done = judge(outcome.is_some(), is_approver, "only the owner changes an entry", "changes")?
+            if outcome.is_some() { w.note_edit(before, s, entry, field, text, who)? }
+            done
         },
         .Trash { entry, is_in, .. } => {
             let .Some(e) = s.entries.get_cloned(entry) else { return "ok: does not have it yet" }
             if e.is_trashed() == is_in { return "ok: it is so already" }
-            s.set_trashed(me, entry, is_in)?
+            let outcome: Option<()> = try { s.set_trashed(me, entry, is_in)? }
+            let done = judge(outcome.is_some(), is_approver, "only the owner changes an entry", "trashes")?
+            if outcome.is_none() { return done }
             w.note_edit(before, s, entry, "trashed", if is_in { "1" } else { "" }, who)?
             if !(s.entries.get_view(entry) is .Some(now) && now.is_trashed() == is_in) { fail simulation.broken("the trash holds what is put there", short(entry)) }
             "ok: ${if is_in { "trashes" } else { "brings back" }}"
@@ -156,14 +154,14 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
             if !s.entries.contains(entry) { return "ok: does not have it yet" }
             let outcome: Option<()> = try { s.erase(me, entry)? }
             let done = judge(outcome.is_some(), is_approver, "only the owner erases", "erases")?
-            if outcome.is_some() { let _ = w.erased.insert(entry.clone()) }
+            if outcome.is_some() { w.erased.insert(entry.clone(), who) }
             done
         },
         .Allow { entry, reader, .. } => {
             let to = w.people[reader].device.clone()
             if !s.entries.contains(entry) || !(s.devices.get_view(to) is .Some(d) && !d.is_removed) { return "ok: does not have it yet" }
             if !p.is_approver {
-                let outcome: Option<()> = try { s.set_open(me, entry, "agents", "unattended:$to")? }
+                let outcome: Option<()> = try { s.set(me, entry, vault.Text { field: "agents", text: "unattended:$to" })? }
                 return judge(outcome.is_some(), false, "agents cannot give themselves more", "allows")?
             }
             let agents = "unattended:$to"
@@ -224,6 +222,59 @@ pub fn World.current_keys_of(w: World, p: Person, s: vault.State, me: vault.Me) 
     s.renew(me, vault.Keys.from_text(p.keys)?)?
 }
 
+/// An agent asks, the owner answers on another device, and the agent uses the answer.
+priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto.Crypto, Net, std.sys.Clock } fails { simulation.Broken } {
+    let .Ask { who, entry, field, owner, is_write, is_yes } = act else { return "ok" }
+    let (agent, approver) = (w.people[who].clone(), w.people[owner].clone())
+    try {
+        let text = w.fresh(if vault.is_open_field(field) { field } else { "value" })
+        let (pending, link) = provide { host.Sqlite("$folder/${agent.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
+            let s = vault.load()?
+            let .Some(me) = sync.me()? else { return "ok: is out" }
+            if !s.entries.contains(entry) { return "ok: does not have it yet" }
+            let reads = if is_write { [] } else { approval.reads_of(s, entry, [field.clone()])? }
+            let writes = if is_write { approval.writes_of(s, entry, [vault.Text { field: field.clone(), text: text.clone() }])? } else { [] }
+            if reads.is_empty() && writes.is_empty() { return "ok: nothing to ask for" }
+            let pending = approval.ask(s, me, reads, writes, "sim", "/", "")?
+            let link = sync.send_request(mut s, me, pending)?
+            if (try sync.approve_request(mut s, me, vault.Keys { vault: vault.unbase64(me.box)?, owner: vault.unbase64(me.sign)? }, pending.request, 1)).is_ok() {
+                fail simulation.broken("an agent cannot answer itself", agent.name)
+            }
+            (pending, link)
+        }
+        provide { host.Sqlite("$folder/${approver.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
+            let s = vault.load()?
+            let .Some(me) = sync.me()? else { return "ok: is out" }
+            let _ = sync.run(mut s, me)?
+            let before = s.clone()
+            let t = sync.open_request(mut s, me, sync.read_link(link)?)?
+            if t.outcome != .Waiting { return "refused: ${t.outcome}" }
+            if s.erased.contains(entry) || !s.entries.contains(entry) { return "refused: it is gone" }
+            if is_yes { sync.approve_request(mut s, me, w.current_keys(owner, s, me)?, t.request, 2)? } else { sync.deny_request(mut s, me, t.request)? }
+            if is_yes && is_write { w.note_edit(before, s, entry, field, text, owner)? }
+        }
+        provide { host.Sqlite("$folder/${agent.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
+            let s = vault.load()?
+            let .Some(me) = sync.me()? else { return "ok: is out" }
+            let .Some(answer) = sync.answer_to(mut s, me, pending.request.id)? else { fail simulation.broken("an answer arrives", agent.name) }
+            if answer.approved != is_yes { fail simulation.broken("an agent gets what the owner said", agent.name) }
+            if !is_yes && !answer.locks.is_empty() { fail simulation.broken("no gives no key", agent.name) }
+            if is_yes && !is_write {
+                for key in pending.keys(answer)? {
+                    let .Some(e) = w.edit(field, key.read.change) else { fail simulation.broken("an agent reads what it asked for", agent.name) }
+                    if key.open(s)? != e.text { fail simulation.broken("an agent reads what it asked for", "${e.text} on ${agent.name}") }
+                }
+            }
+        }
+        if is_yes { "ok: is approved" } else { "ok: is denied" }
+    } catch {
+        vault.Problem { message } => fail unexpected(message),
+        sync.Trouble { message, status } => if status == 1 { fail unexpected(message) } else { "refused: ${if status == 0 { "nobody answers" } else { message }}" },
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+        _ => fail unexpected("The database does not open"),
+    }
+}
+
 /// Moves that are not a device's own.
 priv fn happen(mut w: World, act: Act, folder: str) -> Option<str> needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     match act {
@@ -269,6 +320,10 @@ priv fn start(w: World, who: u64, folder: str) needs { host.Ffi, crypto.Crypto, 
 
 pub fn act_on(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     if happen(mut w, act, folder)? is .Some(done) { return done }
+    if act is .Ask { who, .. } {
+        let url = w.people[who].url.clone()
+        return if !url.is_empty() && Net.is_off(url) { "ok: is off" } else { ask(mut w, act, folder)? }
+    }
     let who = match act {
         .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Promote { who, .. } | .Remove { who, .. } | .ChangePhrase { who } => who,
         _ => 0,

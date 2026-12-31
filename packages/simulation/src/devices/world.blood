@@ -20,7 +20,8 @@ pub struct World {
     pub people: Vec<Person>
     pub entries: Vec<str> = []
     pub edits: Vec<Edit> = []
-    pub erased: Set<str>
+    /// Entries that were erased, with who did it.
+    pub erased: Map<str, u64>
     pub words: Vec<str> = []
     pub count: u64 = 0
     pub has_skew: bool = false
@@ -32,8 +33,9 @@ pub fn World.fresh(mut w: World, kind: str) -> str {
     "$kind-${w.count}."
 }
 
-pub fn World.edit(w: World, id: str) -> Option<Edit> {
-    for e in w.edits { if e.id == id { return .Some(e.clone()) } }
+/// Fields of one entry that were written together share their id.
+pub fn World.edit(w: World, field: str, id: str) -> Option<Edit> {
+    for e in w.edits { if e.id == id && e.field == field { return .Some(e.clone()) } }
     .None
 }
 
@@ -48,7 +50,7 @@ pub fn World.heads(w: World, entry: str, field: str, ids: Set<str>) -> Vec<str> 
 pub fn World.is_trashed(w: World, entry: str, ids: Set<str>) -> bool {
     let last: Option<Edit> = .None
     for id in w.heads(entry, "trashed", ids) {
-        let .Some(e) = w.edit(id) else { continue }
+        let .Some(e) = w.edit("trashed", id) else { continue }
         let is_later = match last { .Some(l) => e.at > l.at || (e.at == l.at && e.id > l.id), .None => true }
         if is_later { last = .Some(e) }
     }
