@@ -17,7 +17,11 @@ priv fn listed(s: vault.State) -> Vec<vault.Entry> {
 /// The one entry with this key, title or id.
 priv fn find_entry(s: vault.State, name: str) -> Option<vault.Entry> fails { Failure } {
     let all = listed(s)
-    for e in all { if e.id == name || e.open("key") == name { return .Some(e.clone()) } }
+    for e in all { if e.id == name { return .Some(e.clone()) } }
+    // Any agent may add an entry, also one with a name that is taken. Nobody should get the wrong one.
+    let named = [e.clone() for e in all if e.open("key") == name]
+    if named.len() > 1 { fail failure("${named.len()} entries are called $name. Use an id: ${std.text.join([e.id.clone() for e in named], ", ")}") }
+    if named.len() == 1 { return .Some(named[0].clone()) }
     let lower = std.text.ascii_lower_str(name)
     let same = [e.clone() for e in all if std.text.ascii_lower_str(e.open("title")) == lower]
     if same.len() > 1 { fail failure("$name is the title of ${same.len()} entries. Use an id: ${std.text.join([e.id.clone() for e in same], ", ")}") }

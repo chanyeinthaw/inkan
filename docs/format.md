@@ -91,7 +91,7 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 | `trashed` | open | `1` or empty |
 | `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
 | `part:<name>` | sealed | One value of a pair. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID` |
-| `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's key |
+| `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's 32-byte key in base64 |
 | `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |
 
 ### Versions
@@ -129,4 +129,4 @@ These are signed like items, with another domain, and are not in the log.
 
 A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
 
-A link to join is `<primary>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` the vault and owner secrets, locked to the new device's `box` with context `secrets|<device>`, or absent if it cannot approve.
+A link to join is `<primary>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ device, name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` the vault and owner secrets, locked to the new device's `box` with context `secrets|<device>`, or empty if it cannot approve.

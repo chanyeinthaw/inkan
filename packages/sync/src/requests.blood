@@ -23,12 +23,13 @@ pub fn Ticket.is_cached(t: Ticket, now: i64) -> bool { t.outcome == .Approved &&
 
 priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
     let request = approval.read_request(s, a.request)?
+    if !vault.is_time(a.at) { fail vault.problem("The primary's clock is not valid") }
     let t = Ticket { request, at: a.at, outcome: if a.at + approval.WAIT_MS < now { .Expired } else { .Waiting } }
     if a.answer is .Some(signed) {
         let answer = approval.read_answer(s, t.request.id, signed)?
         t.outcome = if answer.approved { .Approved } else { .Denied }
-        t.answered_at = answer.at
-        t.hours = answer.hours
+        t.answered_at = if vault.is_time(answer.at) { answer.at } else { 0 }
+        t.hours = std.num.min(answer.hours, approval.MAX_HOURS)
     }
     if a.revoke is .Some(signed) {
         let _ = approval.read_revoke(s, t.request.id, signed)?

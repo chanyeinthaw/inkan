@@ -31,7 +31,7 @@ pub const MAX_BLOB: u64 = 26_214_400
 priv const BLOB_WAIT_MS: u64 = 300_000
 
 /// Whether this is a SHA-256 in hex. Ids become paths, and other devices choose them.
-pub fn is_blob(id: str) -> bool { id.len() == 64 && vault.is_id(id[0..32]) && vault.is_id(id[32..]) }
+pub fn is_blob(id: str) -> bool { vault.is_hex(id, 64) }
 
 priv fn damaged() -> vault.Problem { vault.problem("The file is damaged") }
 
@@ -57,7 +57,6 @@ pub fn add_file(mut s: vault.State, me: vault.Me, entry: str, name: str, content
     if sealed.len() > MAX_BLOB { fail vault.problem("Files can be up to 25 MB") }
     let blob = blob_id(sealed)?
     Blobs.put(blob, sealed)?
-    vault.Log.set_note(unsent_note(blob), "1")?
     let file = vault.new_id()?
     let open = std.json.encode(FileNote { name: name.clone(), size: content.len(), blob })
     s.set(me, entry, vault.Text { field: "file:$file", text: vault.base64(key), open: .Some(open) })?
@@ -84,20 +83,63 @@ priv fn blob_id(sealed: [u8]) -> str needs { crypto.Crypto } fails { vault.Probl
     std.enc.hex_str(crypto.Crypto.sha256(sealed) catch { crypto.Failure { message } => fail vault.Problem { message } })
 }
 
-/// The note that a blob was not sent yet.
-priv fn unsent_note(blob: str) -> str { "unsent $blob" }
+/// The note of which primary's log a blob was sent to. Another primary may not have it.
+priv fn sent_note(blob: str) -> str { "sent $blob" }
+
+/// Fetches the files that this machine does not have, so that it can take over as the primary.
+pub fn fetch_files(mut s: vault.State, me: vault.Me) needs { Blobs, crypto.Crypto, fetch.Http, vault.Log, Wire } fails { vault.Problem } {
+    for blob in blobs_of(s) {
+        if Blobs.get(blob)?.is_some() { continue }
+        Blobs.put(blob, fetch_blob(mut s, me, blob) catch { Trouble { .. } => continue })?
+    }
+}
+
+/// The blobs of all files that entries have now.
+pub fn blobs_of(s: vault.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.entries.values() {
+        for field in e.fields.keys() { if file_note(e, field) is .Some(about) { out.push(about.blob.clone()) } }
+    }
+    out
+}
+
+/// How long files stay that were replaced or removed.
+priv const KEEP_FILES_MS: i64 = 2_592_000_000
+/// A file may be there before the item that names it.
+priv const NEW_FILE_MS: i64 = 86_400_000
+
+/// Deletes from `folder` what no entry has had for 30 days, and what belonged to erased entries.
+pub fn sweep_files(s: vault.State, folder: str) needs { std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let kept: Set<str> = Set.new()
+    for e in s.entries.values() {
+        for field in e.fields.keys() {
+            if !field.starts_with("file:") { continue }
+            let .Some(f) = e.fields.get_view(field) else { continue }
+            if f.versions.is_empty() { continue }
+            let is_recent = f.versions[f.versions.len() - 1].at + KEEP_FILES_MS > vault.now()
+            for v in f.versions {
+                if (is_recent || f.heads.contains(v.id)) && (try vault.read<FileNote>(v.value.open ?? "")).ok() is .Some(about) { let _ = kept.insert(about.blob.clone()) }
+            }
+        }
+    }
+    if !(std.sys.Fs.exists(folder) ?? false) { return }
+    try {
+        for file in std.sys.Fs.list(folder)? {
+            let path = std.path.join(folder, file.name)
+            if !is_blob(file.name) || kept.contains(file.name) { continue }
+            if std.sys.Fs.stat(path)?.modified.ns / 1_000_000 + NEW_FILE_MS < vault.now() { std.sys.Fs.remove(path)? }
+        }
+    } catch { e => fail vault.problem("Cannot tidy up files: ${e.kind}") }
+}
 
 /// Sends the files that the primary does not have. What does not work now is tried again after the next sync.
 pub fn send_files(mut s: vault.State, me: vault.Me) needs { Blobs, crypto.Crypto, fetch.Http, vault.Log, Wire } fails { vault.Problem } {
-    let blobs: Vec<str> = []
-    for e in s.entries.values() {
-        for field in e.fields.keys() { if file_note(e, field) is .Some(about) { blobs.push(about.blob.clone()) } }
-    }
-    for blob in blobs {
-        if vault.Log.note(unsent_note(blob))? != .Some("1") { continue }
+    let log = vault.Log.note("log")? ?? ""
+    for blob in blobs_of(s) {
+        if vault.Log.note(sent_note(blob))? == .Some(log.clone()) { continue }
         let .Some(bytes) = Blobs.get(blob)? else { continue }
         send_blob(mut s, me, blob, bytes) catch { Trouble { .. } => continue }
-        vault.Log.set_note(unsent_note(blob), "")?
+        vault.Log.set_note(sent_note(blob), log)?
     }
 }
 

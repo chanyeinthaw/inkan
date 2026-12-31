@@ -193,7 +193,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
         },
-        _ => backup(h, w.need(0, "a file to write")?)?,
+        _ => backup(mut h, w.need(0, "a file to write")?)?,
     }
     sync.send_files(mut h.s, h.me)?
     0
@@ -361,29 +361,52 @@ priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.sys.Env, std.sys.
     note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
 }
 
+/// One line of a backup, which is JSON: first the items of the log, then each file that is attached to an entry.
 @derive(std.Json)
-priv struct Backup { priv inkan: u64, priv items: Vec<vault.Signed> }
+priv struct BackupLine { @std.Json(omit_empty) priv items: Vec<vault.Signed> = [], @std.Json(omit_empty) priv blob: str = "", @std.Json(omit_empty) priv base64: str = "" }
 
-/// Writes the log to a file. What is encrypted in the vault is encrypted there too, but names are not. Files are apart.
-priv fn backup(h: Here, file: str) needs { vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+/// Writes the vault to a file. What is encrypted in the vault is encrypted there too, but names are not.
+priv fn backup(mut h: Here, file: str) needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     let items = [r.signed.clone() for r in vault.Log.rows()?]
     if std.sys.Fs.exists(file) ?? false { fail failure("$file exists already") }
-    write_private(file, std.json.encode(Backup { inkan: 1, items }))?
-    note("Wrote ${listed(h.s).len()} entries to $file")
+    sync.fetch_files(mut h.s, h.me)?
+    let bad = failure("Cannot write $file")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600) catch { _ => fail bad }
+    let (count, missing): (u64, u64) = (0, 0)
+    let done = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(BackupLine { items })}\n"))?
+        for blob in sync.blobs_of(h.s) {
+            let bytes = sync.Blobs.get(blob) catch { vault.Problem { .. } => Option<Vec<u8>>.None }
+            let .Some(content) = bytes else { missing += 1; continue }
+            std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(BackupLine { blob: blob.clone(), base64: vault.base64(content) })}\n"))?
+            count += 1
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if done.is_err() { fail bad }
+    note("Wrote ${listed(h.s).len()} entries and $count files to $file")
+    if missing > 0 { fail failure("$missing files are not on this computer and could not be fetched. The backup does not have them") }
 }
 
 /// Fills this computer with a backup, to serve it. The phrase then lets a Mac or iPhone in.
-priv fn restore(file: str) needs { crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+priv fn restore(file: str) needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     if !vault.load()?.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
     let text = std.sys.Fs.read_text(file) catch { _ => fail failure("Cannot read $file") }
-    let b = std.json.decode<Backup>(text) catch { _ => fail failure("$file is not a backup of Inkan") }
+    let lines: Vec<BackupLine> = []
+    for line in text.lines() { if !line.is_empty() { lines.push(std.json.decode<BackupLine>(line) catch { std.json.Bad { .. } => fail failure("$file is not a backup of Inkan") }) } }
+    if lines.is_empty() { fail failure("$file is not a backup of Inkan") }
     let s = vault.State.new()
     let rows: Vec<vault.Row> = []
-    for signed in b.items {
+    for signed in lines[0].items {
         let item = s.check(signed, true) catch { why => fail failure("$file is damaged: $why") }
         s.apply(item)
         rows.push(vault.Row { seq: 0, id: item.id.clone(), signed: signed.clone() })
     }
+    for i in 1..lines.len() {
+        let bytes = vault.unbase64(lines[i].base64)?
+        if !sync.is_blob(lines[i].blob) || std.enc.hex_str(crypto.Crypto.sha256(bytes) catch { e => fail failure(e.message) }) != lines[i].blob { fail failure("A file in $file is damaged") }
+        sync.Blobs.put(lines[i].blob, bytes)?
+    }
     vault.Log.put(rows)?
-    note("Restored ${listed(s).len()} entries")
+    note("Restored ${listed(s).len()} entries and ${lines.len() - 1} files")
 }

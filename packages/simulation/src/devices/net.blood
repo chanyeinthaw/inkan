@@ -3,7 +3,7 @@ namespace simulation.devices
 
 /// What happens to the next call.
 @derive(Copy, Eq, Show)
-pub enum Fault { None, LostRequest, LostReply, Twice, Lie }
+pub enum Fault { None, LostRequest, LostReply, Twice, Lie, Refuse }
 
 pub shareable service Net {
     fn put(url: str, h: sync.Host)
@@ -14,9 +14,11 @@ pub shareable service Net {
     /// The fault happens to call number `at` from now, starting at 1.
     fn plan(fault: Fault, at: u64)
     fn next_fault() -> Fault
+    /// Once after a `Refuse`: the primary now refuses everything that it is offered.
+    fn take_refusal() -> bool
 }
 
-priv struct Wires { priv hosts: Map<str, sync.Host>, priv off: Set<str>, priv fault: Fault = .None, priv at: u64 = 0 }
+priv struct Wires { priv hosts: Map<str, sync.Host>, priv off: Set<str>, priv fault: Fault = .None, priv at: u64 = 0, priv will_refuse: bool = false }
 
 pub layer Net.Live: Net {
     let all: std.sync.Mutex<Wires> = std.sync.Mutex.new(Wires { hosts: Map.new(), off: Set.new() })
@@ -24,14 +26,16 @@ pub layer Net.Live: Net {
     fn take(url: str) -> Option<sync.Host> { all.with { w => w.hosts.remove(url) } }
     fn set_off(url: str, is_off: bool) { all.with { w => { if is_off { let _ = w.off.insert(url.clone()) } else { let _ = w.off.remove(url) } } } }
     fn is_off(url: str) -> bool { all.with { w => w.off.contains(url) } }
-    fn plan(fault: Fault, at: u64) { all.with { w => { w.fault = fault; w.at = at } } }
+    fn plan(fault: Fault, at: u64) { all.with { w => { w.fault = fault; w.at = at; w.will_refuse = false } } }
     fn next_fault() -> Fault {
         all.with { w =>
             if w.at == 0 { return Fault.None }
             w.at -= 1
+            if w.at == 0 && w.fault == .Refuse { w.will_refuse = true }
             if w.at == 0 { w.fault } else { Fault.None }
         }
     }
+    fn take_refusal() -> bool { all.with { w => std.mem.replace<bool>(mut w.will_refuse, false) } }
 }
 
 /// Every machine is a folder's file. The address is the name, as in `https://silicon`.
@@ -43,6 +47,14 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
         if Net.is_off(url) { fail gone }
         let fault = Net.next_fault()
         if fault == .LostRequest { fail gone }
+        // A hacked primary says that its log is another one, so that it is offered everything, and refuses all of it.
+        if path == "/api/sync" && fault == .Refuse { return refuse("evil", []) }
+        if path == "/api/sync" && Net.take_refusal() {
+            let push = std.json.decode<sync.Push>(body) catch { std.json.Bad { .. } => fail gone }
+            let ids: Vec<str> = []
+            for signed in push.items { if (try vault.read<vault.Item>(signed.text)).ok() is .Some(item) { ids.push(item.id.clone()) } }
+            return refuse(push.log, ids)
+        }
         let .Some(h) = Net.take(url) else { fail gone }
         let answer = provide { host.Sqlite(file_of(folder, url), false) } {
             provide { db.Log, db.Desk } {
@@ -60,4 +72,8 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
 /// A hacked primary changes what a login is for, or puts one text in another's place.
 priv fn lie(a: sync.Answer) -> sync.Answer {
     sync.Answer { status: a.status, body: a.body.replace("\\\"title\\\"", "\\\"urls\\\"").replace("title-", "evil-") }
+}
+
+priv fn refuse(log: str, ids: Vec<str>) -> sync.Answer {
+    sync.Answer { status: 200, body: std.json.encode(sync.Pull { log: log.clone(), items: [], taken: [], refused: ids.clone(), more: true }) }
 }

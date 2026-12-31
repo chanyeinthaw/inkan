@@ -65,9 +65,12 @@ pub fn new_id() -> str needs { crypto.Crypto } fails { Problem } {
 }
 
 /// An id made by `new_id`. Ids become paths and keys, so nothing else is let in.
-pub fn is_id(text: str) -> bool {
-    if text.len() != 32 { return false }
-    for i in 0..text.len() {
+pub fn is_id(text: str) -> bool { is_hex(text, 32) }
+
+/// Whether `text` is `len` lowercase hex digits.
+pub fn is_hex(text: str, len: u64) -> bool {
+    if text.len() != len { return false }
+    for i in 0..len {
         let c = text.byte(i)
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
     }

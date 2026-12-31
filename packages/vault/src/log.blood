@@ -19,6 +19,8 @@ pub service Log {
     fn remove(ids: Vec<str>) fails { Problem }
     /// Forgets all numbers, because another primary counts anew.
     fn renumber() fails { Problem }
+    /// Whether a primary ever took this item.
+    fn is_settled(id: str) -> bool fails { Problem }
     /// Small things to remember beside the log.
     fn note(key: str) -> Option<str> fails { Problem }
     fn set_note(key: str, value: str) fails { Problem }

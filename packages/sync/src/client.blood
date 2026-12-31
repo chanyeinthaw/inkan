@@ -120,19 +120,52 @@ pub fn wait_changes(mut s: vault.State, me: vault.Me, news: u64) -> (bool, u64) 
 /// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.
 pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let has_changed = false
-    loop {
+    // Far more than any vault needs. A primary that always says there is more does not hold this up forever.
+    for _ in 0..10_000 {
         let push = next_push()?
         let pull = call<Push, Pull>(mut s, me, "sync", push)?
         let (did, more) = take_pull(mut s, push, pull) catch { e => fail trouble(e) }
         has_changed = has_changed || did
         if !more { return has_changed }
     }
+    fail Trouble { message: "The primary does not come to an end" }
 }
 
 /// The next exchange: the first items without a number, and where this device stands.
 pub fn next_push() -> Push needs { vault.Log } fails { Trouble } {
     let rows = vault.Log.unsent(PAGE) catch { e => fail trouble(e) }
     Push { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, items: [r.signed.clone() for r in rows] }
+}
+
+/// Forgets refused items of the owner that no primary ever took: two devices did the same at once, and one was first.
+/// This comes before the new items, which would not fit to them.
+priv fn drop_owner_items(mut s: vault.State, sent: Push, refused: Vec<str>) needs { vault.Log } fails { vault.Problem } {
+    let dropped: Vec<str> = []
+    for signed in sent.items {
+        let item = vault.read<vault.Item>(signed.text)?
+        if refused.contains(item.id) && item.by == vault.OWNER && !vault.Log.is_settled(item.id)? { dropped.push(item.id.clone()) }
+    }
+    if dropped.is_empty() { return }
+    vault.Log.remove(dropped)?
+    s = vault.load()?
+}
+
+/// Forgets refused items when this device can tell why: their author was removed, or their entry erased. Answers whether
+/// others are left. Those stay, because a hacked primary could empty the vault here otherwise.
+priv fn drop_refused(mut s: vault.State, sent: Push, refused: Vec<str>) -> bool needs { vault.Log } fails { vault.Problem } {
+    let dropped: Vec<str> = []
+    let is_left = false
+    for signed in sent.items {
+        let item = vault.read<vault.Item>(signed.text)?
+        if !refused.contains(item.id) || !s.known.contains(item.id) { continue }
+        let is_out = s.devices.get_view(item.by) is .Some(d) && d.is_removed
+        if is_out || s.erased.contains(vault.entry_of(item)) { dropped.push(item.id.clone()) } else { is_left = true }
+    }
+    if !dropped.is_empty() {
+        vault.Log.remove(dropped)?
+        s = vault.load()?
+    }
+    is_left
 }
 
 /// Stores what an exchange brought. Answers whether the vault changed, and whether there is more to exchange.
@@ -144,10 +177,7 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
         vault.Log.set_note("log", pull.log)?
         return (false, true)
     }
-    if !pull.refused.is_empty() {
-        vault.Log.remove(pull.refused)?
-        s = vault.load()?
-    }
+    drop_owner_items(mut s, sent, pull.refused)?
     let rows: Vec<vault.Row> = []
     for t in pull.taken {
         for signed in sent.items {
@@ -159,6 +189,7 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
     let news: Vec<vault.Item> = []
     let erased: Vec<str> = []
     for n in pull.items {
+        if n.seq > std.u32.MAX.to_u64() { fail vault.problem("The primary's numbers are not valid") }
         after = std.num.max(after, n.seq)
         let id = (vault.read<vault.Item>(n.signed.text)?).id
         if s.known.contains(id) { rows.push(vault.Row { seq: n.seq, id, signed: n.signed.clone() }) } else {
@@ -182,5 +213,7 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
     vault.Log.put(kept)?
     for entry in erased { vault.Log.remove(vault.items_of(entry)?)? }
     vault.Log.set_note("after", "$after")?
+    // What comes later may still explain it.
+    if drop_refused(mut s, sent, pull.refused)? && (!pull.more || pull.items.is_empty()) { fail vault.problem("The primary refuses parts of the vault") }
     (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
 }

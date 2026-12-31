@@ -94,7 +94,7 @@ priv fn answer_requests(mut h: sync.Host) needs { crypto.Crypto, host.Server, sy
 }
 
 /// Follows the primary while this machine is a standby, and as the primary asks now and then whether it was replaced.
-priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Stdio, std.tasks.Tasks } {
+priv fn follow(dir: str) needs { crypto.Crypto, fetch.Http, sync.Blobs, std.sys.Clock, std.sys.Fs, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
     loop {
         let pause: u64 = 30_000
@@ -104,6 +104,7 @@ priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire
                 if sync.me()? is .Some(me) && !s.id.is_empty() {
                     let did_change = if s.primary.device == me.device { sync.find_primary(mut s)? } else {
                         let did_sync = sync.run(mut s, me)?
+                        sync.fetch_files(mut s, me)?
                         // Then it waits for the next change, instead of asking again and again.
                         let (did_wait, now) = sync.wait_changes(mut s, me, news)?
                         news = now
@@ -115,6 +116,7 @@ priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire
                         host.Server.wake("news")
                     }
                     if s.primary.device == me.device { pause = 300_000 }
+                    sync.sweep_files(s, "$dir/blobs")?
                 }
             }
         } catch {

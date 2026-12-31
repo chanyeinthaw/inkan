@@ -123,7 +123,6 @@ pub fn update(version: str, args: Vec<str>) needs { fetch.Http, std.sys.Env, std
     let automatic = target.is_empty()
     if automatic { target = newest(channel)? }
     else if !args.contains("--channel") { channel = channel_of(target) }
-    save("${p.dir}/channel", channel)?
     let message = "Already up to date ($current)"
     if target != current && (!automatic || newer(target, current)) {
         if exists("${p.dir}/pending") { fail problem("An update is already pending") }
@@ -136,6 +135,8 @@ pub fn update(version: str, args: Vec<str>) needs { fetch.Http, std.sys.Env, std
             message = "Updated to $target"
         }
     }
+    // Only now, so that a failed update does not move to another channel.
+    save("${p.dir}/channel", channel)?
     if !quiet { std.sys.Stdio.write_out("$message\n") catch { _ => fail problem("Cannot write output") } }
 }
 

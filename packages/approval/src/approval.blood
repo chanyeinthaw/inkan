@@ -94,8 +94,30 @@ pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, writes: Vec<Write>, c
 pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { crypto.Crypto } fails { vault.Problem } {
     let claimed = vault.read<Request>(signed.text)?
     let .Some(d) = s.devices.get_view(claimed.device) else { fail vault.problem("An unknown device asked") }
-    if d.is_removed || claimed.vault != s.id || !vault.is_id(claimed.id) { fail vault.problem("This device may not ask") }
+    if d.is_removed || claimed.vault != s.id || !claimed.is_plain(d.kind) { fail vault.problem("This device may not ask for that") }
     vault.verify<Request>(d.sign, "request", signed)?
+}
+
+/// Whether a request is what it says it is, so that nobody approves more than an app shows: it reads, or it writes,
+/// or it is an extension's for its PIN. How agents may read an entry is never theirs to change.
+priv fn Request.is_plain(r: Request, kind: str) -> bool {
+    let is_whole = match r.want {
+        "read" => !r.reads.is_empty() && r.writes.is_empty(),
+        "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "kind" }),
+        "vault" => r.reads.is_empty() && r.writes.is_empty() && kind == "extension",
+        _ => false,
+    }
+    is_whole && vault.is_id(r.id) && is_line(r.command) && is_line(r.folder) && is_line(r.site)
+}
+
+/// Text that shows as one line, without anything that could move or hide other text.
+priv fn is_line(text: str) -> bool {
+    if text.len() > 2000 { return false }
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 32 || (u >= 127 && u < 160) || (u >= 0x200b && u <= 0x200f) || (u >= 0x2028 && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069) { return false }
+    }
+    true
 }
 
 /// The end of a request's link, which binds it to this text.
@@ -115,7 +137,10 @@ pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, h
         let lock = crypto.Crypto.lock(box, keys.vault, answer_context(r, VAULT, "")) catch { e => fail broken(e) }
         locks.push(Unlocked { change: VAULT, field: "", box: vault.base64(lock) })
     }
-    for w in r.writes { if !s.known.contains(w.id) { s.set_value(me, w.id, w.entry, w.field, w.value)? } }
+    for w in r.writes {
+        let _ = r.new_text(s, keys, w)?
+        if !s.known.contains(w.id) { s.set_value(me, w.id, w.entry, w.field, w.value)? }
+    }
     for read in r.reads {
         let .Some(v) = s.version(read.entry, read.field, read.change) else { fail vault.problem("It is not in this vault anymore") }
         let key = s.field_key(keys, read.entry, read.field, v)?
@@ -124,6 +149,17 @@ pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, h
     }
     let answer = Answer { request: r.id.clone(), device: me.device.clone(), at: vault.now(), approved: true, hours: std.num.min(hours, MAX_HOURS), locks }
     vault.sign(vault.unbase64(me.sign)?, "answer", answer)?
+}
+
+/// What a request would write into a field. Fails for a value that the owner could not open later.
+pub fn Request.new_text(_r: Request, s: vault.State, keys: vault.Keys, w: Write) -> str needs { crypto.Crypto } fails { vault.Problem } {
+    if vault.is_open_field(w.field) {
+        if !w.value.sealed.is_empty() { fail vault.problem("The new value is damaged") }
+        let .Some(text) = w.value.open else { fail vault.problem("The new value is damaged") }
+        return text.clone()
+    }
+    let v = vault.Version { id: w.id.clone(), by: "", at: 0, base: [], value: w.value.clone(), origin: w.id.clone() }
+    s.open(w.entry, w.field, v, s.field_key(keys, w.entry, w.field, v)?)?
 }
 
 pub fn deny(me: vault.Me, r: Request) -> vault.Signed needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {

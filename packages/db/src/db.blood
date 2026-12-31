@@ -5,7 +5,7 @@ namespace db
 pub fn prepare() needs { sql.Db } fails { vault.Problem } {
     try {
         sql.exec_script("""
-            create table if not exists log (place integer primary key, id text not null unique, seq integer unique, text text not null, sig text not null);
+            create table if not exists log (place integer primary key, id text not null unique, seq integer unique, text text not null, sig text not null, settled integer not null default 0);
             create table if not exists notes (key text primary key, value text not null) without rowid;
             create table if not exists desk (kind text not null, id text not null, at integer not null, text text not null, primary key (kind, id)) without rowid;
         """)?
@@ -44,7 +44,7 @@ pub layer Log: vault.Log needs { sql.Db } {
             sql.tx { tx =>
                 for r in rows {
                     let seq: Option<i64> = if r.seq == 0 { .None } else { .Some(r.seq.to_i64()) }
-                    let _ = tx.exec(sql"insert into log(id,seq,text,sig) values(${r.id},$seq,${r.signed.text},${r.signed.sig}) on conflict(id) do update set seq=coalesce(excluded.seq,seq)")?
+                    let _ = tx.exec(sql"insert into log(id,seq,text,sig,settled) values(${r.id},$seq,${r.signed.text},${r.signed.sig},$seq is not null) on conflict(id) do update set seq=coalesce(excluded.seq,seq),settled=max(settled,excluded.settled)")?
                 }
                 ()
             }?
@@ -60,6 +60,9 @@ pub layer Log: vault.Log needs { sql.Db } {
     }
     fn renumber() fails { vault.Problem } {
         let _ = sql"update log set seq=null".exec() catch { e => fail unable(e) }
+    }
+    fn is_settled(id: str) -> bool fails { vault.Problem } {
+        (sql"select settled from log where id=$id".scalar_opt<i64>() catch { e => fail unable(e) }) == .Some(1i64)
     }
     fn note(key: str) -> Option<str> fails { vault.Problem } {
         sql"select value from notes where key=$key".scalar_opt<str>() catch { e => fail unable(e) }

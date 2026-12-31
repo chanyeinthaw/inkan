@@ -179,7 +179,7 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
                 .Ok(_) => "ok: syncs",
                 .Err(t) => {
                     if t.is_removed() != p.is_removed && !t.is_offline() && fault == .None { fail unexpected("Cannot sync: ${t.message}") }
-                    if t.is_offline() { "refused: nobody answers" } else if p.is_removed { "refused: was removed" } else { "refused: meets $fault" }
+                    if t.is_offline() { "refused: nobody answers" } else if p.is_removed { "refused: was removed" } else if fault == .None { "refused: ${t.message}" } else { "refused: meets $fault" }
                 },
             }
         },

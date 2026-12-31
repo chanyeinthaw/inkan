@@ -43,7 +43,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
         4 => .Erase { who: if r.below(5) == 0 { who } else { owner }, entry },
         5 => .Allow { who: if r.below(5) == 0 { who } else { owner }, entry, reader: machine },
         6 => {
-            let faults: [Fault; 8] = [.None, .None, .None, .None, .LostRequest, .LostReply, .Twice, .Lie]
+            let faults: [Fault; 10] = [.None, .None, .None, .None, .LostRequest, .LostReply, .Twice, .Lie, .Refuse, .Refuse]
             .Sync { who, fault: faults[r.below(faults.len())], at: 1 + r.below(5) }
         },
         7 => {

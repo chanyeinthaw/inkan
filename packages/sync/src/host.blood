@@ -27,7 +27,9 @@ pub struct Host {
     priv log: str
     priv last: u64
     priv news: u64 = 1
-    priv nonces: Map<str, i64>
+    /// Seals the time into nonces, so that strangers who ask for many cost nothing.
+    priv nonce_key: Vec<u8>
+    priv used: Map<str, i64>
     priv sessions: Map<str, Guest>
     priv wrong_codes: u64 = 0
 }
@@ -36,7 +38,6 @@ priv const NONCE_MS: i64 = 120_000
 priv const SESSION_MS: i64 = 86_400_000
 priv const JOIN_MS: i64 = 900_000
 priv const KEEP_MS: i64 = 2_592_000_000
-priv const MAX_NONCES: u64 = 1000
 priv const MAX_WRONG_CODES: u64 = 10
 
 /// Opens this machine's log as a server. The log is the same that the machine's own commands use. A machine that
@@ -44,7 +45,8 @@ priv const MAX_WRONG_CODES: u64 = 10
 pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let h = Host {
         setup_code: setup_code.clone(), state: vault.State.new(), me: who.clone(), version: version.clone(),
-        log: "", last: 0, nonces: Map.new(), sessions: Map.new()
+        log: "", last: 0, used: Map.new(), sessions: Map.new(),
+        nonce_key: crypto.Crypto.random(32) catch { crypto.Failure { message } => fail vault.Problem { message } }
     }
     h.reload()?
     h
@@ -206,25 +208,32 @@ priv fn Host.promoted(mut h: Host, p: Proof) -> str needs { crypto.Crypto, vault
     std.json.encode(Empty {})
 }
 
-priv fn Host.nonce(mut h: Host) -> Nonce needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
-    let now = vault.now()
-    if h.nonces.len() >= MAX_NONCES { h.nonces = Map.new() }
-    let nonce = vault.new_id()?
-    h.nonces.insert(nonce.clone(), now + NONCE_MS)
-    Nonce { nonce }
+priv fn Host.nonce(h: Host) -> Nonce needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let sealed = crypto.Crypto.seal(h.nonce_key, std.bytes.of_str("${vault.now() + NONCE_MS}"), []) catch { crypto.Failure { message } => fail vault.Problem { message } }
+    Nonce { nonce: vault.base64(sealed) }
+}
+
+/// Until when a nonce of this server is good, or 0 for any other text.
+priv fn Host.nonce_end(h: Host, nonce: str) -> i64 needs { crypto.Crypto } {
+    let sealed = vault.unbase64(nonce) catch { vault.Problem { .. } => return 0 }
+    let plain = crypto.Crypto.open(h.nonce_key, sealed, []) catch { crypto.Failure { .. } => return 0 }
+    std.num.parse_i64(std.text.from_utf8_lossy(plain)) ?? 0
 }
 
 priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.Crypto, std.sys.Clock } fails { Fault, vault.Problem } {
     let claimed = vault.read<Login>(signed.text)?
     let now = vault.now()
-    let until = h.nonces.remove(claimed.nonce) ?? 0
-    if until < now { fail fault(401, "Try again") }
+    let until = h.nonce_end(claimed.nonce)
+    if until < now || h.used.contains(claimed.nonce) { fail fault(401, "Try again") }
     let public = if claimed.device == vault.OWNER { h.state.owners[h.state.epoch()].sign.clone() } else {
         let .Some(d) = h.state.devices.get_view(claimed.device) else { fail fault(403, "This device is not in the vault") }
         if d.is_removed { fail fault(403, REMOVED) }
         d.sign.clone()
     }
     let _ = vault.verify<Login>(public, "session", signed)?
+    for nonce in h.used.keys_view().to_vec() { if (h.used.get_cloned(nonce) ?? 0) < now { let _ = h.used.remove(nonce) } }
+    h.used.insert(claimed.nonce.clone(), until)
+    for old in h.sessions.keys_view().to_vec() { if h.sessions.get_cloned(old) is .Some(g) && g.until < now { let _ = h.sessions.remove(old) } }
     let token = std.enc.hex_str(crypto.Crypto.random(32) catch { _ => fail fault(500, "No randomness") })
     h.sessions.insert(token.clone(), Guest { device: claimed.device.clone(), until: now + SESSION_MS })
     Session { token }
@@ -277,7 +286,7 @@ priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.
         }, _ => ? }
         out.taken.push(taken)
     }
-    let rows = vault.Log.after(p.after, PAGE)?
+    let rows = vault.Log.after(std.num.min(p.after, h.last), PAGE)?
     out.items = [Numbered { seq: r.seq, signed: r.signed.clone() } for r in rows]
     out.more = rows.len() == PAGE
     out

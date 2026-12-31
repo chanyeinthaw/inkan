@@ -68,7 +68,8 @@ Entry = {
   id, kind, title, key, username, hint, urls: [str], tags: [str], agents, is_trashed, changed_at,
   fields: [{ name, open?, is_sealed }],      a sealed field may have open text too, such as a card's last digits
   format of a field is in the open field `format:<name>`, and the two values of a pair are the fields `part:<name>`
-  files: [{ id, name, size }], conflicts: [field], versions
+  files: [{ id, name, size }], conflicts: [field], versions,
+  added_by?                                  the device that added it, until one that may approve changes it: it may imitate another entry
 }
 ```
 
