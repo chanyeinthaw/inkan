@@ -130,8 +130,12 @@ pub fn State.change_phrase(mut s: State, keys: Keys, new: Keys) needs { crypto.C
     } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
 }
 
-/// The time for a new version: never before one that this device has seen, whatever its clock says.
-priv fn State.next_time(s: State) -> i64 needs { std.sys.Clock } { std.num.max(now(), s.latest + 1) }
+/// The time for a new version of a field: never before one that this device has seen, whatever its clock says.
+priv fn State.next_time(s: State, entry: str, field: str) -> i64 needs { std.sys.Clock } {
+    let last: i64 = 0
+    if s.entries.get_view(entry) is .Some(e) && e.fields.get_view(field) is .Some(f) && !f.versions.is_empty() { last = f.versions[f.versions.len() - 1].at }
+    std.num.max(now(), last + 1)
+}
 
 /// Milliseconds since 1970.
 pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
@@ -169,7 +173,7 @@ pub fn State.add(mut s: State, me: Me, texts: Vec<Text>) -> str needs { crypto.C
     let id = new_id()?
     let fields: Vec<FirstValue> = []
     for t in texts { fields.push(FirstValue { field: t.field.clone(), value: s.seal(id, id, t)? }) }
-    s.write(id, me.device, unbase64(me.sign)?, .Add { at: s.next_time(), fields })?
+    s.write(id, me.device, unbase64(me.sign)?, .Add { at: now(), fields })?
     id
 }
 
@@ -185,7 +189,7 @@ pub fn State.set_value(mut s: State, me: Me, id: str, entry: str, field: str, va
     if !is_id(id) || s.known.contains(id) { fail problem("This was written already") }
     // The trash has to know of everything in the entry.
     let base = if field == "trashed" { s.all_heads(entry) } else { s.heads(entry, field) }
-    s.write(id, me.device, unbase64(me.sign)?, .Set { entry: entry.clone(), field: field.clone(), at: s.next_time(), base, value: value.clone() })?
+    s.write(id, me.device, unbase64(me.sign)?, .Set { entry: entry.clone(), field: field.clone(), at: s.next_time(entry, field), base, value: value.clone() })?
 }
 
 priv fn State.all_heads(s: State, entry: str) -> Vec<str> {
@@ -203,7 +207,7 @@ pub fn State.set_trashed(mut s: State, me: Me, entry: str, is_trashed: bool) nee
 
 /// Makes an older version current again. Needs no key, because the encrypted text is not opened.
 pub fn State.restore(mut s: State, me: Me, entry: str, field: str, version: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    s.write_mine(me, .Restore { entry: entry.clone(), field: field.clone(), at: s.next_time(), base: s.heads(entry, field), version: version.clone() })?
+    s.write_mine(me, .Restore { entry: entry.clone(), field: field.clone(), at: s.next_time(entry, field), base: s.heads(entry, field), version: version.clone() })?
 }
 
 /// Removes an entry and its history for good, on every device.

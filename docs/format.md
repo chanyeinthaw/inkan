@@ -98,7 +98,7 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 
 `base` lists the versions that the writer saw as current. A version is a head until another names it in `base`. The head with the highest `(at, id)` is the field's value. More than one head means that devices changed it at the same time, and a new version that names all heads settles it.
 
-`at` is the writer's clock, or one more than the highest `at` it has seen when that is later.
+`at` is the writer's clock, or one more than the field's highest `at` when that is later.
 
 The `base` of `trashed` lists the heads of all the entry's fields. An entry is in the trash while `trashed` is `1` and every other head is in that `base`, so an edit made elsewhere at the same time brings it back.
 

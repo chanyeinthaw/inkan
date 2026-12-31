@@ -47,8 +47,6 @@ pub struct State {
     pub erased: Set<str>
     /// Ids of all items that were applied.
     pub known: Set<str>
-    /// The highest time of any version.
-    pub latest: i64 = 0
 }
 
 pub fn State.new() -> State {
@@ -108,7 +106,8 @@ priv fn check_rules(s: State, item: Item) fails { Refusal } {
         .Device { device, .. } => if !is_owner || !is_id(device) { fail Refusal.NotAllowed },
         .Remove { .. } | .Primary { .. } => if !is_owner { fail Refusal.NotAllowed },
         // The one thing that agents may write by themselves. What decides how agents read it is not theirs to say.
-        .Add { fields, .. } => {
+        .Add { at, fields } => {
+            if !is_time(at) { fail Refusal.Damaged }
             if is_owner { fail Refusal.NotAllowed }
             if fields.is_empty() { fail Refusal.Damaged }
             if s.erased.contains(item.id) { fail Refusal.Erased }
@@ -117,12 +116,14 @@ priv fn check_rules(s: State, item: Item) fails { Refusal } {
                 if !f.value.is_whole(f.field) { fail Refusal.Damaged }
             }
         },
-        .Set { entry, field, value, .. } => {
+        .Set { entry, field, value, at, .. } => {
+            if !is_time(at) { fail Refusal.Damaged }
             if !is_approver { fail Refusal.NotAllowed }
             if !value.is_whole(field) { fail Refusal.Damaged }
             if s.erased.contains(entry) { fail Refusal.Erased }
         },
-        .Restore { entry, field, version, .. } => {
+        .Restore { entry, field, version, at, .. } => {
+            if !is_time(at) { fail Refusal.Damaged }
             if !is_approver { fail Refusal.NotAllowed }
             if s.erased.contains(entry) { fail Refusal.Erased }
             if s.version(entry, field, version).is_none() { fail Refusal.Damaged }
@@ -130,6 +131,9 @@ priv fn check_rules(s: State, item: Item) fails { Refusal } {
         .Grant { .. } | .Erase { .. } => if !is_approver { fail Refusal.NotAllowed },
     }
 }
+
+/// Up to the year 5138, so that one can always be added to it.
+priv fn is_time(at: i64) -> bool { at >= 0 && at < 100_000_000_000_000 }
 
 priv fn Value.is_whole(v: Value, field: str) -> bool { !field.is_empty() && (v.open.is_some() || !v.sealed.is_empty()) }
 
@@ -172,7 +176,6 @@ pub fn State.apply(mut s: State, item: Item) {
 
 priv fn State.add_version(mut s: State, entry: str, field: str, move version: Version) {
     if s.erased.contains(entry) { return }
-    s.latest = std.num.max(s.latest, version.at)
     let e = s.entries.remove(entry) ?? Entry { id: entry.clone(), fields: std.OrderedMap.new() }
     let f = e.fields.remove(field) ?? Field {}
     for id in version.base { let _ = f.replaced.insert(id.clone()) }
