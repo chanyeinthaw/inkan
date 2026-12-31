@@ -1,0 +1,83 @@
+namespace logins
+
+priv struct Site {
+    priv name: str
+    priv http: bool
+    priv port: Option<u16>
+}
+
+priv fn site(input: str, allow_bare: bool) -> Option<Site> {
+    let lower = std.text.ascii_lower_str(input)
+    if lower.contains("\\") { return .None }
+    let http = lower.starts_with("http://")
+    let start: u64 = if http { 7 } else if lower.starts_with("https://") { 8 }
+        else if allow_bare { 0 } else { return .None }
+
+    // Check the authority before WHATWG normalization erases userinfo or a default port.
+    let end = start
+    while end < lower.len() {
+        let b = lower.byte(end)
+        if b == '/' || b == '?' || b == '#' { break }
+        if b <= 32 || b == '@' || b == '%' { return .None }
+        end += 1
+    }
+    if end == start { return .None }
+    let authority = lower[start..end].clone()
+    if authority.ends_with(":") { return .None }
+    let scheme = if http { "http" } else { "https" }
+    let url = std.url.parse("$scheme://$authority") catch { std.Malformed { .. } => return .None }
+    let name = url.host.clone()
+    if name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".") || name.contains("..") {
+        return .None
+    }
+    let port = url.port
+    if port.is_none() && authority.contains(":") && !authority.ends_with("]") {
+        port = if http { .Some(80) } else { .Some(443) }
+    }
+    .Some(Site { name, http, port })
+}
+
+/// The normalized hostname, or empty for an invalid address.
+pub fn host(url: str) -> str {
+    let .Some(s) = site(url.trim(), true) else { return "" }
+    s.name
+}
+
+priv fn loopback(name: str) -> bool {
+    if name == "localhost" || name == "[::1]" { return true }
+    name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)).is_ok()
+}
+
+/// Common second-level registries under country codes, plus shared hosting suffixes.
+priv fn suffix(name: str) -> bool {
+    if name == "github.io" || name == "appspot.com" || name == "pages.dev" { return true }
+    let parts = name.split(".")
+    if parts.len() == 1 { return name != "localhost" }
+    if parts.len() != 2 || parts[1].len() != 2 { return false }
+    match parts[0] {
+        "ac" | "co" | "com" | "edu" | "go" | "gov" | "net" | "ne" | "org" | "or" | "mil" => true
+        _ => false
+    }
+}
+
+priv fn accepts(saved: Site, page: Site) -> bool {
+    if page.http && !saved.http && !loopback(page.name) { return false }
+    if saved.port is .Some(port) {
+        let default_port: u16 = if page.http { 80 } else { 443 }
+        if (page.port ?? default_port) != port { return false }
+    }
+    if saved.name == page.name { return true }
+    if saved.name.starts_with("[") || (try std.sys.Ipv4Addr.parse(saved.name)).is_ok() { return false }
+    let name = if saved.name.starts_with("www.") { saved.name[4..].clone() } else { saved.name.clone() }
+    name == page.name || (!suffix(name) && page.name.ends_with(".$name"))
+}
+
+/// Match any line of a login's urls field against an absolute page URL.
+pub fn matches(saved: str, page: str) -> bool {
+    let .Some(target) = site(page, false) else { return false }
+    for line in saved.lines() {
+        if site(line.trim(), true) is .Some(s) && accepts(s, target) { return true }
+    }
+    false
+}

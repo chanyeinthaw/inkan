@@ -1,0 +1,106 @@
+# Core
+
+`apps/core` is the vault as a library, for the iPhone app and the browser extension. The CLI, the server and the Mac app are written in Blood and use the packages directly.
+
+## Calling it
+
+```c
+uint64_t inkan_call(const uint8_t *name, size_t name_len, const uint8_t *input, size_t input_len);
+uint64_t inkan_buf_len(uint64_t handle);
+uint64_t inkan_buf_take(uint64_t handle, uint8_t *out, size_t cap);
+```
+
+`input` is JSON. The handle gives a status byte and then the reply: with status 0 it is JSON, otherwise a message for people. A call blocks, and those marked ⇅ also use the network, so call from a background thread.
+
+The core keeps nothing between calls. Every input has `dir`, a folder for `inkan.db` and files, which the app creates. Calls on one folder may run at the same time.
+
+`keys` is what Touch ID or Face ID protects: the vault and owner secrets, in base64. The app gets them from `vault.create`, `vault.recover`, `join.poll` or `phrase.change`, keeps them only in the Secure Enclave's file (`apple/Enclave.swift`), and passes them to calls that need them. Nothing else in a reply is worth protecting, except `values` and phrases.
+
+## Calls
+
+`?` marks what may be missing. Times are milliseconds since 1970.
+
+### Setup
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `status` | | `{ stage, device?, name?, url?, primary?, is_offline }`. `stage` is `new`, `joining`, `ready` or `removed` |
+| `phrase.new` | | `{ words: [12] }` |
+| `phrase.words` | | `{ words: [2048] }`, for suggestions |
+| `phrase.check` | `phrase` | `{}`, or fails with what is wrong |
+| `vault.create` ⇅ | `url`, `code`, `phrase`, `name`, `kind` | `{ keys }`. `code` is the setup code that `inkan serve` shows |
+| `vault.recover` ⇅ | `url`, `phrase`, `name`, `kind` | `{ keys }` |
+| `join.start` ⇅ | `url`, `name`, `kind` | `{ link, fingerprint }`, to show as a QR code |
+| `join.poll` ⇅ | | `{ is_done, keys? }`. Without `keys` this device cannot approve |
+
+### Vault
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `sync` ⇅ | | `{ has_changed }` |
+| `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too |
+| `entries` | | `{ entries: [Entry] }`, with trash |
+| `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title` |
+| `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
+| `entry.trash`, `entry.untrash`, `entry.erase` | `id` | `{}` |
+| `entry.agents` | `id`, `agents`, `keys` | `{}` |
+| `entry.history` | `id` | `{ versions: [{ id, field, at, device, open?, is_current, is_conflict }] }`, the latest first |
+| `entry.rollback` | `id`, `field`, `version` | `{}`. Also settles a conflict |
+| `file.add` ⇅ | `id`, `path`, `name` | `{ file }` |
+| `file.open` ⇅ | `id`, `file`, `keys` | `{ path }`, decrypted in the app's temporary folder. The app deletes it after showing it |
+| `file.remove` | `id`, `file` | `{}` |
+
+```
+Entry = {
+  id, kind, title, key, username, hint, urls: [str], tags: [str], agents, is_trashed, changed_at,
+  fields: [{ name, open?, is_sealed }],      a sealed field may have open text too, such as a card's last digits
+  files: [{ id, name, size }], conflicts: [field], versions
+}
+```
+
+### Tools
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `generate` | `length`, `has_numbers`, `has_symbols` | `{ password }` |
+| `otp.code` | `address` | `{ code, seconds_left }` |
+| `match` | `page` | `{ entries: [id] }`, logins for a page's address |
+
+### Approvals
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `requests` ⇅ | | `{ waiting: [Request], cached: [Request], past: [Request] }` |
+| `request.open` ⇅ | `link` | `Request`, from a scanned or pasted link |
+| `request.answer` ⇅ | `id`, `is_approved`, `hours`, `keys?` | `{}`. 0 hours is once |
+| `request.revoke` ⇅ | `id` | `{}` |
+
+```
+Request = {
+  id, device, device_kind, at, want, titles: [str], entry?, command, folder, site, hours,
+  state, until?, answered_at?               state is waiting, approved, denied, revoked or expired
+}
+```
+
+`hours` suggests how long to cache it, from the entry's `agents`. `want` is `read`, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
+
+### Devices
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `devices` | | `{ devices: [{ id, name, kind, fingerprint, is_approver, is_this, is_primary, url? }] }` |
+| `join.open` ⇅ | `link` | `{ name, kind, fingerprint }`, from a scanned or pasted link |
+| `join.approve` ⇅ | `link`, `can_approve`, `keys` | `{}` |
+| `device.remove` ⇅ | `id`, `keys` | `{}` |
+| `primary.promote` ⇅ | `id`, `url`, `keys` | `{}` |
+| `standby.set` ⇅ | `id`, `url`, `keys` | `{}`. An empty `url` ends it |
+| `phrase.change` ⇅ | `phrase`, `keys` | `{ keys }` |
+
+### Asking, for the extension
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `ask` ⇅ | `id`, `names`, `site`, `hours` | `{ request, link }` |
+| `ask.poll` ⇅ | `request` | `{ state, values?, hours }` |
+| `ask.vault` ⇅ | | `{ request, link }`, for the PIN |
+| `ask.vault.poll` ⇅ | `request` | `{ state, keys? }`, the vault secret only |

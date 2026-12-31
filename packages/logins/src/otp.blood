@@ -1,0 +1,122 @@
+namespace logins
+
+@derive(Eq, Show, Copy)
+pub enum Algorithm { Sha1, Sha256, Sha512 }
+
+@derive(Eq, Show, Copy)
+pub enum InvalidOtp { Address, Secret, Algorithm, Digits, Period }
+
+pub struct Otp {
+    pub issuer: str = ""
+    pub account: str = ""
+    pub secret: Vec<u8>
+    pub algorithm: Algorithm = .Sha1
+    pub digits: u64 = 6
+    pub period: u64 = 30
+}
+
+pub struct Code { pub code: str, pub seconds_left: u64 }
+
+priv fn decode_secret(raw: str) -> Vec<u8> fails { InvalidOtp } {
+    let s = std.text.ascii_upper_str(raw.replace(" ", ""))
+    if s.is_empty() { fail .Secret }
+    let alphabet: std.enc.Base32 = if s.ends_with("=") { .Standard } else { .StandardNoPad }
+    std.enc.base32_decode_vec(s, alphabet) catch { _ => fail .Secret }
+}
+
+/// Read a provisioning URI or a pasted Base32 key.
+pub fn parse(input: str) -> Otp fails { InvalidOtp } {
+    let s = input.trim()
+    let prefix = "otpauth://totp/"
+    if !s.starts_with(prefix) { return Otp { secret: decode_secret(s)? } }
+    let at = s.find("?") catch { _ => fail .Address }
+    if s.contains("#") { fail .Address }
+    let label = ""
+    std.enc.push_percent_decode(mut label, s[prefix.len()..at]) catch { _ => fail .Address }
+    let otp = Otp { secret: [] }
+    if (try label.find(":")).ok() is .Some(i) {
+        otp.issuer = label[0..i].trim()
+        otp.account = label[i + 1..].trim()
+    } else { otp.account = label.trim() }
+    let query = s[at + 1..].clone()
+    let cursor: u64 = 0
+    let seen: Set<str> = Set.new()
+    loop {
+        let p = std.url.next_param(query, mut cursor) catch {
+            NotFound {} => break
+            _ => fail .Address
+        }
+        if !seen.insert(p.key.clone()) { fail .Address }
+        match p.key {
+            "secret" => otp.secret = decode_secret(p.value)?
+            "issuer" => {
+                if !otp.issuer.is_empty() && otp.issuer != p.value { fail .Address }
+                otp.issuer = p.value.clone()
+            }
+            "algorithm" => otp.algorithm = match std.text.ascii_upper_str(p.value) {
+                "SHA1" => .Sha1
+                "SHA256" => .Sha256
+                "SHA512" => .Sha512
+                _ => fail .Algorithm
+            }
+            "digits" => otp.digits = std.num.parse_u64(p.value) catch { _ => fail .Digits }
+            "period" => otp.period = std.num.parse_u64(p.value) catch { _ => fail .Period }
+            _ => {}
+        }
+    }
+    validate(otp)?
+    otp
+}
+
+priv fn validate(otp: Otp) fails { InvalidOtp } {
+    if otp.secret.is_empty() { fail .Secret }
+    if otp.digits < 6 || otp.digits > 8 { fail .Digits }
+    if otp.period == 0 { fail .Period }
+    if otp.issuer.contains(":") || otp.account.contains(":") { fail .Address }
+}
+
+/// Serialize the sealed otp field.
+pub fn address(otp: Otp) -> str fails { InvalidOtp } {
+    validate(otp)?
+    let out = "otpauth://totp/"
+    if !otp.issuer.is_empty() {
+        std.url.encode_component(mut out, otp.issuer)
+        out.push(":")
+    }
+    std.url.encode_component(mut out, otp.account)
+    out.push("?secret=")
+    out.push(std.enc.base32_str(otp.secret, .StandardNoPad))
+    if !otp.issuer.is_empty() {
+        out.push("&issuer=")
+        std.url.encode_component(mut out, otp.issuer)
+    }
+    let algorithm = match otp.algorithm {
+        .Sha1 => "SHA1"
+        .Sha256 => "SHA256"
+        .Sha512 => "SHA512"
+    }
+    out.push("&algorithm=$algorithm&digits=${otp.digits}&period=${otp.period}")
+    out
+}
+
+/// RFC 6238. At a step boundary the new code has a full period left.
+pub fn code(otp: Otp, unix_ms: u64) -> Code fails { InvalidOtp } {
+    validate(otp)?
+    let seconds = unix_ms / 1000
+    let counter = std.bytes.Bytes.new()
+    counter.push_u64_be(seconds / otp.period)
+    let value = match otp.algorithm {
+        .Sha1 => truncate(std.crypto.hmac_sha1(otp.secret, counter))
+        .Sha256 => truncate(std.crypto.hmac_sha256(otp.secret, counter))
+        .Sha512 => truncate(std.crypto.hmac_sha512(otp.secret, counter))
+    }
+    let modulus: u64 = if otp.digits == 6 { 1000000 } else if otp.digits == 7 { 10000000 } else { 100000000 }
+    let text = ""
+    std.text.push_u64_pad_start(mut text, value % modulus, otp.digits, std.text.Char('0'))
+    Code { code: text, seconds_left: otp.period - seconds % otp.period }
+}
+
+priv fn truncate(tag: [u8]) -> u64 {
+    let offset = tag[tag.len - 1].to_u64() & 15
+    std.bytes.load_u32_be(tag, offset).to_u64() & 0x7fffffff
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "logins"
+    src: "src"
+    caps: [.Random]
+}

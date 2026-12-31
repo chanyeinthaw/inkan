@@ -1,0 +1,39 @@
+namespace logins
+
+@derive(Copy)
+pub struct Options {
+    pub length: u64 = 20
+    pub has_numbers: bool = true
+    pub has_symbols: bool = true
+}
+
+/// Reject incomplete draws so every valid password is equally likely.
+pub fn generate(options: Options) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let length = std.num.clamp(options.length, 8, 128)
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if options.has_numbers { alphabet.push("0123456789") }
+    if options.has_symbols { alphabet.push("!@#$%^&*-_=+?") }
+    let limit = 256 - 256 % alphabet.len()
+    loop {
+        let password = ""
+        let letter = false
+        let number = false
+        let symbol = false
+        while password.len() < length {
+            let bytes = std.sys.Random.bytes(length)?
+            for b in bytes {
+                if b.to_u64() >= limit { continue }
+                let i = b.to_u64() % alphabet.len()
+                let c = alphabet.byte(i)
+                if std.text.is_ascii_alpha(c) { letter = true }
+                else if std.text.is_ascii_digit(c) { number = true }
+                else { symbol = true }
+                password.push(alphabet[i..i + 1])
+                if password.len() == length { break }
+            }
+        }
+        if letter && (!options.has_numbers || number) && (!options.has_symbols || symbol) {
+            return password
+        }
+    }
+}
