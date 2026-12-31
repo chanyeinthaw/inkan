@@ -10,6 +10,14 @@ pub struct Form {
     pub before: Vec<Change> = []
     /// The two values of a pair.
     pub parts: Vec<Part> = []
+    /// A login's websites, and any fields of its own.
+    pub urls: Vec<str> = []
+    pub before_urls: Vec<str> = []
+    pub extras: Vec<Extra> = []
+    /// Names of custom fields that were removed.
+    pub gone: Vec<str> = []
+    pub is_favourite: bool = false
+    pub was_favourite: bool = false
     pub is_generating: bool = false
     pub options: logins.Options = logins.Options {}
     pub is_sliding: bool = false
@@ -19,11 +27,22 @@ pub struct Form {
 /// One value of a pair. `old` is how it was, and has no name when it is new.
 pub struct Part { pub name: str = "", pub value: str = "", pub format: str = "", pub old: Option<(str, str, str)> = .None }
 
+/// A field of the owner's own. `old` is how it was, and none when it is new.
+pub struct Extra { pub name: str = "", pub value: str = "", pub old: Option<(str, str)> = .None }
+
 @derive(Copy)
 pub enum PartField { Name, Value, Format }
 
 pub enum FormMsg {
     Part { at: u64, field: PartField, text: str }
+    Url { at: u64, text: str }
+    AddUrl
+    DropUrl { at: u64 }
+    Extra { at: u64, is_name: bool, text: str }
+    AddExtra
+    DropExtra { at: u64 }
+    Favourite
+    Kind { kind: str }
     New { kind: str }
     Edit
     Type { name: str, text: str }
@@ -40,16 +59,21 @@ pub enum FormMsg {
 /// What a form asks for of a kind.
 priv fn form_fields(kind: str) -> Vec<str> {
     match kind {
-        "card" => ["title", "number", "expiry", "cvv", "holder", "note"],
-        "note" => ["title", "note"],
-        "secret" => ["title", "key", "value", "format:value", "note"],
-        "pair" => ["title", "key", "note"],
-        _ => ["title", "urls", "username", "password", "otp", "note"],
+        "card" => ["title", "holder", "brand", "number", "expiry", "cvv", "note", "tags"],
+        "note" => ["title", "note", "tags"],
+        "secret" => ["title", "key", "value", "format:value", "note", "tags"],
+        "pair" => ["title", "key", "note", "tags"],
+        _ => ["title", "username", "password", "otp", "note", "tags"],
     }
 }
 
 /// The field that the generator fills.
 priv fn made_field(kind: str) -> str { match kind { "login" => "password", "secret" => "value", _ => "" } }
+
+priv fn new_form(kind: str, title: str) -> Form {
+    let fields = [Change { name: n.clone(), value: if n == "title" { title.clone() } else { "" } } for n in form_fields(kind)]
+    Form { kind: kind.clone(), fields, parts: if kind == "pair" { [Part {}, Part {}] } else { [] }, urls: if kind == "login" { [""] } else { [] } }
+}
 
 /// Opens the form with what the entry holds. `values` are its encrypted fields.
 pub fn form_edit(mut s: App, values: Vec<Change>) {
@@ -57,7 +81,12 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     let kind = e.open("kind")
     let names = form_fields(kind)
     let parts: Vec<Part> = []
+    let extras: Vec<Extra> = []
     for c in values {
+        if c.name.starts_with("x:") {
+            extras.push(Extra { name: c.name[2..].clone(), value: c.value.clone(), old: .Some((c.name[2..].clone(), c.value.clone())) })
+            continue
+        }
         if kind == "pair" && c.name.starts_with(vault.PART) {
             let (name, format) = (c.name[vault.PART.len()..].clone(), e.open("${vault.FORMAT}${c.name}"))
             parts.push(Part { name: name.clone(), value: c.value.clone(), format: format.clone(), old: .Some((name, c.value.clone(), format)) })
@@ -67,11 +96,13 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     let fields: Vec<Change> = []
     for n in names {
         let value = value_of(values, n) ?? e.open(n)
-        if n == "urls" { value = std.text.join(value.lines(), ", ") }
+        if n == "tags" { value = std.text.join(value.lines(), ", ") }
         fields.push(Change { name: n.clone(), value })
     }
     s.shown = .None
-    s.form = .Some(Form { id: s.selected.clone(), kind, before: fields.clone(), fields, parts })
+    let urls = [u.trim().clone() for u in e.open("urls").lines() if !u.trim().is_empty()]
+    let is_favourite = e.open("favourite") == "1"
+    s.form = .Some(Form { id: s.selected.clone(), kind: kind.clone(), before: fields.clone(), fields, parts, urls: urls.clone(), before_urls: urls, extras, is_favourite, was_favourite: is_favourite })
 }
 
 pub fn form_failed(mut s: App, message: str) {
@@ -93,7 +124,14 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             if s.page == .Approvals || s.page == .Devices || s.page == .Settings || s.page == .Trash { go(mut s, .All) }
             leave(mut s)
             s.selected = ""
-            s.form = .Some(Form { kind: kind.clone(), fields: [Change { name: n.clone(), value: "" } for n in form_fields(kind)], parts: if kind == "pair" { [Part {}, Part {}] } else { [] } })
+            s.form = .Some(new_form(kind, ""))
+            return
+        },
+        // The kind of a new entry changes, and the name stays.
+        .Kind { kind } => {
+            let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+            if !f.id.is_empty() { return s.form = .Some(f) }
+            s.form = .Some(new_form(kind, value_of(f.fields, "title") ?? ""))
             return
         },
         .Edit => {
@@ -133,6 +171,16 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             }
         },
         .Slid => f.is_sliding = false,
+        .Url { at, text } => f.urls[at] = text.clone(),
+        .AddUrl => f.urls.push(""),
+        .DropUrl { at } => { let _ = f.urls.try_remove(at) },
+        .Extra { at, is_name, text } => if is_name { f.extras[at].name = text.clone() } else { f.extras[at].value = text.clone() },
+        .AddExtra => f.extras.push(Extra {}),
+        .DropExtra { at } => {
+            if f.extras[at].old is .Some(o) { f.gone.push(o.0.clone()) }
+            let _ = f.extras.try_remove(at)
+        },
+        .Favourite => f.is_favourite = !f.is_favourite,
         .Numbers => {
             f.options.has_numbers = !f.options.has_numbers
             make_again(mut f)
@@ -157,18 +205,41 @@ priv fn form_save(mut s: App) {
         if c.value == (value_of(f.before, c.name) ?? "") { continue }
         let value = c.value.clone()
         if c.name != "note" && c.name != "password" && c.name != "value" { value = value.trim().clone() }
-        if c.name == "urls" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
+        if c.name == "tags" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
         if c.name == "otp" && !value.is_empty() {
             value = try { logins.address(logins.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
         }
         changes.push(Change { name: c.name.clone(), value })
     }
+    let urls = [u.trim().clone() for u in f.urls if !u.trim().is_empty()]
+    if urls != f.before_urls { changes.push(Change { name: "urls", value: std.text.join(urls, "\n") }) }
+    if f.is_favourite != f.was_favourite { changes.push(Change { name: "favourite", value: if f.is_favourite { "1" } else { "" } }) }
+    extra_changes(mut f, mut changes)
     part_changes(mut f, mut changes)
     if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
     if !f.error.is_empty() || !changes.is_empty() {
         if f.error.is_empty() { ask_for(mut s, .Save { id: f.id.clone(), changes }) }
         s.form = .Some(f)
     }
+}
+
+/// Fields of the owner's own. One that got another name moves to another field.
+priv fn extra_changes(mut f: Form, mut changes: Vec<Change>) {
+    let names: Vec<str> = []
+    for x in f.extras {
+        let name = x.name.trim().clone()
+        if name.is_empty() && x.value.is_empty() { continue }
+        if name.is_empty() || x.value.is_empty() || names.contains(name) || name.contains(":") { return f.error = "Give each field a name of its own, and a value" }
+        names.push(name)
+    }
+    for x in f.extras {
+        let name = x.name.trim().clone()
+        if name.is_empty() { continue }
+        let is_same = x.old is .Some(o) && o.0 == name
+        if x.old is .Some(o) && !is_same && !names.contains(o.0) { changes.push(Change { name: "x:${o.0}", value: "" }) }
+        if !(is_same && x.old is .Some(o) && o.1 == x.value) { changes.push(Change { name: "x:$name", value: x.value.clone() }) }
+    }
+    for g in f.gone { if !names.contains(g) { changes.push(Change { name: "x:$g", value: "" }) } }
 }
 
 /// A value that got another name moves to another field.
@@ -220,11 +291,12 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
             button(k, mut v, "no", "Cancel", 0, .No, .Hug, true, .Form { m: .Cancel })
             button(k, mut v, "yes", "Save", 0, .Go, .Hug, !is_busy(s), .Form { m: .Save })
         }
+        if f.id.is_empty() { kind_switch(k, mut v, f.kind) }
         if !f.error.is_empty() { paragraph(mut v, "error", f.error, 13.0, SANS, k.seal) }
         card(k, mut v, "fields") { mut v =>
             let n: u64 = 0
             for c in f.fields {
-                if c.name == "note" { continue }
+                if c.name == "note" || c.name == "tags" { continue }
                 row(k, mut v, c.name, n == 0) { mut v =>
                     v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", field_label(c.name), 13.0, SANS, k.ink) }
                     let name = c.name.clone()
@@ -236,12 +308,90 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
         }
         for i in 0..f.parts.len() { part_draw(k, mut v, i, f.parts[i]) }
         if f.is_generating { generator_draw(k, mut v, f) }
+        if f.kind == "login" { urls_draw(k, mut v, f) }
         if value_of(f.fields, "note") is .Some(note) {
             card(k, mut v, "note") { mut v =>
                 v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>
                     area(s, mut v, Area { key: "note", hint: "Note", value: note.clone(), min_lines: if f.kind == "note" { 12 } else { 3 } }, s.width - 158.0 - 212.0 - 2.0 - 40.0 - 28.0, |move t| .Form { m: .Type { name: "note", text: t } })
                 }
             }
+        }
+        if value_of(f.fields, "tags") is .Some(tags) {
+            v.col("tags-s", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                heading(k, mut v, "tags-h", "Tags")
+                card(k, mut v, "tags") { mut v =>
+                    row(k, mut v, "tags", true) { mut v =>
+                        field(k, mut v, "in", "work, personal", tags, SANS, false, |move t| .Form { m: .Type { name: "tags", text: t } })
+                    }
+                }
+            }
+        }
+        extras_draw(k, mut v, f)
+        card(k, mut v, "favourite") { mut v =>
+            row(k, mut v, "fav", true) { mut v =>
+                line_fill(mut v, "n", "Favourite", 13.0, SANS, k.ink)
+                toggle(k, mut v, "on", f.is_favourite, .Form { m: .Favourite })
+            }
+        }
+    }
+}
+
+/// Which kind a new entry is.
+priv fn kind_switch(k: Look, mut v: ui.View<Msg>, kind: str) {
+    let track = v.style(ui.Style { radius: 10.0, bg: .Some(k.fill) })
+    v.row("kinds", ui.Box { style: track, w: .Fill, h: px(34.0), pad: pad_xy(3.0, 3.0), align: .Center }) { mut v =>
+        for n in ["login", "card", "note", "secret", "pair"] {
+            let is_on = n == kind
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(if is_on { k.raise } else { rgba(0x000000, 0.0) }), shadow_blur: if is_on { 2.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: 0.12 })
+            v.row(n, ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.Form { m: .Kind { kind: n.clone() } })
+                line(mut v, "t", match n { "pair" => "Pair", _ => kind_name(n) }, 12.0, if is_on { MEDIUM } else { SANS }, if is_on { k.ink } else { k.dim })
+            }
+        }
+    }
+}
+
+/// A login's websites, with room for more.
+priv fn urls_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
+    v.col("urls-s", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+    heading(k, mut v, "urls-h", "Websites")
+    card(k, mut v, "urls") { mut v =>
+        for i in 0..f.urls.len() {
+            row(k, mut v, "u$i", i == 0) { mut v =>
+                field(k, mut v, "in", "example.com", f.urls[i], SANS, false, |move t| .Form { m: .Url { at: i, text: t } })
+                icon_button(k, mut v, "drop", I_X, 13.0, .Form { m: .DropUrl { at: i } })
+            }
+        }
+        row_button(k, mut v, "add", f.urls.is_empty(), .Form { m: .AddUrl }) { mut v =>
+            icon(mut v, "i", I_PLUS, 14.0, k.blue)
+            line(mut v, "t", "Add website", 13.0, MEDIUM, k.blue)
+        }
+    }
+    }
+}
+
+/// Fields of the owner's own, kept encrypted.
+priv fn extras_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
+    if !f.extras.is_empty() {
+        v.col("extras-s", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+        heading(k, mut v, "extras-h", "Fields")
+        card(k, mut v, "extras") { mut v =>
+            for i in 0..f.extras.len() {
+                row(k, mut v, "x$i", i == 0) { mut v =>
+                    v.row("n", ui.Box { w: px(110.0) }) { mut v =>
+                        field(k, mut v, "name", "Name", f.extras[i].name, SANS, false, |move t| .Form { m: .Extra { at: i, is_name: true, text: t } })
+                    }
+                    field(k, mut v, "value", "Value", f.extras[i].value, MONO, false, |move t| .Form { m: .Extra { at: i, is_name: false, text: t } })
+                    icon_button(k, mut v, "drop", I_X, 13.0, .Form { m: .DropExtra { at: i } })
+                }
+            }
+        }
+        }
+    }
+    card(k, mut v, "add-extra") { mut v =>
+        row_button(k, mut v, "add", true, .Form { m: .AddExtra }) { mut v =>
+            icon(mut v, "i", I_PLUS, 14.0, k.blue)
+            line(mut v, "t", "Add field", 13.0, MEDIUM, k.blue)
         }
     }
 }
@@ -277,6 +427,14 @@ priv fn generator_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
             line_fill(mut v, "n", "Symbols", 13.0, SANS, k.ink)
             toggle(k, mut v, "on", o.has_symbols, .Form { m: .Symbols })
         }
+        row(k, mut v, "strength", false) { mut v =>
+            let (bars, word) = strength_of(f)
+            for i in 0..4 {
+                let st = v.style(ui.Style { radius: 2.0, bg: .Some(if i < bars { k.ok } else { k.fill }) })
+                v.rect("b$i", ui.Box { style: st, w: px(34.0), h: px(4.0) })
+            }
+            line(mut v, "w", word, 12.0, MEDIUM, k.ok)
+        }
         row_button(k, mut v, "again", false, .Form { m: .Again }) { mut v =>
             grow(mut v, "a")
             icon(mut v, "i", I_REFRESH, 15.0, k.blue)
@@ -284,6 +442,14 @@ priv fn generator_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
             grow(mut v, "b")
         }
     }
+}
+
+/// How strong a made password is: bars out of four, and a word.
+priv fn strength_of(f: Form) -> (u64, str) {
+    let o = f.options
+    let classes: u64 = 1 + (if o.has_numbers { 1 } else { 0 }) + (if o.has_symbols { 1 } else { 0 })
+    let score = o.length / 8 + classes
+    if score >= 6 { (4, "Strong") } else if score >= 5 { (3, "Good") } else if score >= 4 { (2, "Fair") } else { (1, "Weak") }
 }
 
 /// A password with its numbers and symbols in colors, 32 to a line.

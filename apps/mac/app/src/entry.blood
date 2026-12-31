@@ -4,6 +4,7 @@ namespace app
 pub fn field_label(name: str) -> str {
     if name.starts_with(vault.PART) { return name[vault.PART.len()..].clone() }
     if name.starts_with(vault.FORMAT) { return "Format" }
+    if name.starts_with("x:") { return name[2..].clone() }
     match name {
         "title" => "Name",
         "urls" => "Website",
@@ -29,7 +30,7 @@ priv fn capital(name: str) -> str {
 pub fn fields_of(kind: str) -> Vec<str> {
     match kind {
         "login" => ["username", "password", "otp", "urls"],
-        "card" => ["number", "expiry", "cvv", "holder"],
+        "card" => ["holder", "brand", "number", "expiry", "cvv"],
         "secret" => ["key", "value", "hint"],
         "pair" => ["key"],
         _ => [],
@@ -37,7 +38,7 @@ pub fn fields_of(kind: str) -> Vec<str> {
 }
 
 /// Fields that have their own place on the page.
-priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "favourite" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
 
 pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
     for c in values { if c.name == name { return .Some(c.value.clone()) } }

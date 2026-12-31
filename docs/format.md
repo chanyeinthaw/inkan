@@ -86,7 +86,9 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 | --- | --- | --- |
 | `kind` | open | `login`, `secret` (one `value`), `pair` (two `part:<name>`), `card` or `note` |
 | `title`, `key`, `username`, `hint` | open | `key` is the path that commands use, such as `cloudflare/api-token` |
-| `urls`, `tags` | open | One per line |
+| `urls`, `tags` | open | One per line. A line of `urls` may start with `host:`, `exact:` or `never:`: how to match it. The default is the host and its subdomains |
+| `brand`, `favourite` | open | A card's brand, such as `Visa`. `favourite` is `1` or empty |
+| `x:<name>` | sealed | A custom field. Its `open` text is `text`, `hidden` or `link`, how to show it. `name` is what people call it |
 | `agents` | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
 | `trashed` | open | `1` or empty |
 | `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
