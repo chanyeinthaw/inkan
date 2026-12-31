@@ -33,6 +33,7 @@ private struct LoginList: View {
     let field: String
     let fill: (any ASAuthorizationCredential) -> Void
     let cancel: () -> Void
+    @State private var vault = Result { try Core.onDisk() }
     @State private var entries: [Entry] = []
     @State private var matches: Set<String> = []
     @State private var search = ""
@@ -62,7 +63,7 @@ private struct LoginList: View {
     private func row(_ entry: Entry) -> some View { Button { action.run { try await choose(entry) } } label: { EntryRow(entry: entry) } }
 
     private func load() async throws {
-        let core = try Core.onDisk()
+        let core = try vault.get()
         let found = try await core.entries().filter { $0.kind == .login && $0.has(field) }
         for page in pages { matches.formUnion(try await core.match(page)) }
         matches.formIntersection(found.map(\.id))
@@ -70,7 +71,7 @@ private struct LoginList: View {
     }
 
     private func choose(_ entry: Entry) async throws {
-        let core = try Core.onDisk()
+        let core = try vault.get()
         let keys = Keys(core)
         guard keys.isHere else { throw CoreError(message: "This iPhone cannot approve") }
         let value = try await core.read(entry.id, [field], keys: keys.open("Fill \(entry.title)")).first?.value ?? ""
