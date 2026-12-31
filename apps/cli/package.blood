@@ -1,6 +1,12 @@
-/// The `inkan` program.
+/// The `inkan` program: the `commands` package with a `main`.
 Package {
     name: "cli"
     src: "src"
     entry: "cli.main"
+    ffi: Ffi { symbols: ["inkan_*"] }
+    deps: [
+        Dep { name: "commands", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+    ]
 }

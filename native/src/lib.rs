@@ -7,6 +7,8 @@ mod http;
 #[cfg(feature = "host")]
 mod job;
 #[cfg(feature = "host")]
+mod qr;
+#[cfg(feature = "host")]
 mod sqlite;
 
 use std::collections::HashMap;
@@ -75,6 +77,18 @@ pub unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 
 pub fn utf8(bytes: &[u8]) -> Result<&str, Failure> {
     std::str::from_utf8(bytes).map_err(|_| Failure::new(ERR_INTERNAL, "text is not UTF-8"))
+}
+
+/// Stores a reply that Blood made, for whoever called it to take: `status`, then `data`.
+///
+/// # Safety
+/// `data` must address `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn inkan_buf_put(status: u32, data: *const u8, len: usize) -> u64 {
+    let data = unsafe { slice(data, len) };
+    let handle = next_handle();
+    buffers().insert(handle, [&[status as u8], data].concat());
+    handle
 }
 
 /// The byte length of a reply, or 0 for an unknown handle.

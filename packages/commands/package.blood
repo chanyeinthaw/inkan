@@ -1,0 +1,21 @@
+/// Everything the `inkan` program does. `apps/cli` and the Mac app are its mains.
+Package {
+    name: "commands"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi { symbols: ["inkan_*"] }
+    deps: [
+        Dep { name: "approval" }
+        Dep { name: "crypto" }
+        Dep { name: "db", caps: [.Clock] }
+        Dep { name: "fetch" }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "logins", caps: [.Random] }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sync" }
+        Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "updates", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "vault" }
+    ]
+}

@@ -1,20 +1,10 @@
-/// The `inkan` program.
+/// The `inkan` program. All it does is in the `commands` package, which the Mac app uses too.
 namespace cli
 
 /// `scripts/build.sh` writes the release's version here.
 pub const VERSION: str = "0.0.0"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() == 1 && args[0] == "--version" {
-            std.sys.Stdio.write_out("inkan v$VERSION\n") catch { e => {
-                std.sys.Stdio.eprintln("Cannot write: $e")
-                return 1
-            } }
-            return 0
-        }
-        std.sys.Stdio.eprintln("usage: inkan --version")
-        2
-    }
+    let args = provide { std.sys.SystemEnv } { std.os.args() }
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } { commands.run(VERSION, args) }
 }

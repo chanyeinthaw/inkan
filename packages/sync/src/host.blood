@@ -74,8 +74,11 @@ priv fn Host.begin(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault
     vault.Log.put(missing)?
 }
 
-/// Whether this machine is the one that numbers items. Before the setup it waits to become that.
-pub fn Host.is_primary(h: Host) -> bool { h.state.id.is_empty() || h.state.primary.device == h.me.device }
+/// Whether this machine is the one that numbers items. Before the setup it waits to become that. One that got the
+/// vault from a backup is not in it, and serves the owner who comes with the phrase to recover.
+pub fn Host.is_primary(h: Host) -> bool {
+    h.state.id.is_empty() || h.state.primary.device == h.me.device || !h.state.devices.contains(h.me.device)
+}
 
 priv struct Fault { priv status: u32, priv message: str }
 
@@ -92,6 +95,15 @@ pub fn Host.handle(mut h: Host, path: str, token: str, body: str) -> Answer need
 
 /// A number that changes with every item, request and join.
 pub fn Host.revision(h: Host) -> u64 { h.last + h.news }
+
+/// Whether a `wait` has nothing to say yet and may be held back.
+pub fn Host.may_hold(h: Host, body: str) -> bool {
+    let w = std.json.decode<Wait>(body) catch { std.json.Bad { .. } => return false }
+    w.log == h.log && w.after >= h.last && w.news == h.news
+}
+
+/// Whether a token is a signed-in device's, for what goes past `handle`, such as files.
+pub fn Host.knows(mut h: Host, token: str) -> bool needs { std.sys.Clock } { (try h.guest(token)).is_ok() }
 
 priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs { crypto.Crypto, vault.Log, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     match path {
@@ -116,6 +128,7 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
             let w = vault.read<Wait>(body)?
             std.json.encode(News { has_items: w.log != h.log || w.after < h.last, news: h.news })
         },
+        "introduction" => std.json.encode(h.me),
         "ask" => h.ask(device, vault.read<Carried>(body)?.signed)?,
         "requests" => std.json.encode(AskedList { requests: h.requests(device)? }),
         "request" => std.json.encode(h.find_request(vault.read<Id>(body)?.id)?),

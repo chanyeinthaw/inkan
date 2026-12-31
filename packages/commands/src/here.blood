@@ -1,0 +1,78 @@
+/// This computer's vault, as commands use it.
+namespace commands
+
+/// Why a command did not work, in words for people and agents.
+@derive(Eq, Show)
+pub struct Failure { pub message: str }
+
+priv fn failure(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// Where the vault is kept: `~/.inkan/data`, or `INKAN_HOME`'s.
+pub fn data_dir() -> str needs { std.sys.Env } fails { Failure } {
+    let home = std.os.env("HOME") ?? ""
+    let root = std.os.env("INKAN_HOME") ?? if home.is_empty() { "" } else { "$home/.inkan" }
+    if !root.starts_with("/") { fail failure("Set INKAN_HOME to a full path") }
+    "$root/data"
+}
+
+/// Makes the folder, which only this user may open.
+priv fn make_dir(dir: str) needs { std.sys.Fs } fails { Failure } {
+    if std.sys.Fs.exists(dir) ?? false { return }
+    let bad = failure("Cannot make $dir")
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/") catch { _ => fail bad }
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch { _ => fail bad }
+}
+
+/// The vault on this computer and who this computer is in it.
+pub struct Here { pub s: vault.State, pub me: vault.Me }
+
+priv fn open_here() -> Here needs { vault.Log } fails { Failure } {
+    let s = vault.load() catch { e => fail failure(e.message) }
+    let mine = sync.me() catch { t => fail failure(t.message) }
+    let .Some(me) = mine else { fail failure("This computer is not in a vault. Run: inkan join https://your-vault") }
+    if s.id.is_empty() { fail failure("This computer is not in a vault yet. Run: inkan join https://your-vault") }
+    Here { s, me }
+}
+
+/// Takes what is new. Without the primary, commands work with what is here.
+priv fn refresh(mut h: Here) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Stdio } fails { Failure } {
+    let _ = sync.run(mut h.s, h.me) catch { t => {
+        if !t.is_offline() { fail failure(t.message) }
+        std.sys.Stdio.eprintln("${t.message}. Using what is on this computer.")
+        false
+    } }
+}
+
+/// What this computer is called.
+priv fn computer_name() -> str needs { std.sys.Env } {
+    let given = std.os.env("INKAN_NAME") ?? ""
+    if !given.is_empty() { return given }
+    let name = (std.sys.Env.hostname() ?? "").split(".")[0].clone()
+    if name.is_empty() { "Computer" } else { name }
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { Failure } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text)) catch { _ => fail failure("Cannot write the output") }
+}
+
+priv fn note(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// A QR code for terminals, two rows in one line. Light modules are drawn, because terminals are mostly dark.
+priv fn draw_qr(link: str) -> str needs { host.Ffi } {
+    let rows = host.qr(link) catch { host.Failure { .. } => return "" }
+    let size = rows.len()
+    let out = ""
+    let y: i64 = -2
+    while y < size.to_i64() + 2 {
+        for x in -2..size.to_i64() + 2 {
+            out.push(match (is_light(rows, y, x), is_light(rows, y + 1, x)) { (true, true) => "█", (true, false) => "▀", (false, true) => "▄", _ => " " })
+        }
+        out.push("\n")
+        y += 2
+    }
+    out
+}
+
+priv fn is_light(rows: Vec<Vec<bool>>, y: i64, x: i64) -> bool {
+    y < 0 || x < 0 || y >= rows.len().to_i64() || x >= rows.len().to_i64() || !rows[y.to_u64()][x.to_u64()]
+}

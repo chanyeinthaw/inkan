@@ -1,0 +1,142 @@
+/// Finding entries, by the names that people and agents use.
+namespace commands
+
+/// What a command calls an entry: its key, or its title when it has none.
+priv fn name_of(e: vault.Entry) -> str {
+    let key = e.open("key")
+    if key.is_empty() { e.open("title") } else { key }
+}
+
+/// The entries that are not in the trash, by name.
+priv fn listed(s: vault.State) -> Vec<vault.Entry> {
+    let out = [e.clone() for e in s.entries.values() if !e.is_trashed()]
+    out.sort_by { a, b => name_of(a).cmp(name_of(b)) }
+    out
+}
+
+/// The one entry with this key, title or id.
+priv fn find_entry(s: vault.State, name: str) -> Option<vault.Entry> fails { Failure } {
+    let all = listed(s)
+    for e in all { if e.id == name || e.open("key") == name { return .Some(e.clone()) } }
+    let lower = std.text.ascii_lower_str(name)
+    let same = [e.clone() for e in all if std.text.ascii_lower_str(e.open("title")) == lower]
+    if same.len() > 1 { fail failure("$name is the title of ${same.len()} entries. Use an id: ${std.text.join([e.id.clone() for e in same], ", ")}") }
+    if same.is_empty() { .None } else { .Some(same[0].clone()) }
+}
+
+priv fn need_entry(s: vault.State, name: str) -> vault.Entry fails { Failure } {
+    find_entry(s, name)? ?? fail failure("There is no $name. Run: inkan find ${name.split("/")[0]}")
+}
+
+/// The field that an entry is mostly about.
+priv fn main_field(kind: str) -> str {
+    match kind { "login" => "password", "card" => "number", "note" => "note", _ => "value" }
+}
+
+/// Encrypted fields that hold text, without files.
+priv fn sealed_fields(e: vault.Entry) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in e.fields.keys() {
+        if name.starts_with("file:") || vault.is_open_field(name) { continue }
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        if f.current() is .Some(v) && !v.value.sealed.is_empty() { out.push(name.clone()) }
+    }
+    out
+}
+
+/// What people call a field: a pair's values go by their own names.
+priv fn short_name(field: str) -> str { if field.starts_with(vault.PART) { field[vault.PART.len()..].clone() } else { field.clone() } }
+
+@derive(std.Json)
+priv struct FieldInfo { priv name: str, @std.Json(omit_empty) priv format: str }
+
+/// What anyone with the vault can see of an entry, for agents that look for one.
+@derive(std.Json)
+priv struct Info {
+    priv id: str
+    priv name: str
+    priv title: str
+    priv kind: str
+    @std.Json(omit_empty) priv username: str
+    @std.Json(omit_empty) priv urls: Vec<str>
+    @std.Json(omit_empty) priv tags: Vec<str>
+    @std.Json(omit_empty) priv hint: str
+    priv agents: str
+    priv fields: Vec<FieldInfo>
+}
+
+priv fn info_of(e: vault.Entry) -> Info {
+    let agents = e.open("agents")
+    Info {
+        id: e.id.clone(), name: name_of(e), title: e.open("title"), kind: e.open("kind"), username: e.open("username"),
+        urls: [l.clone() for l in e.open("urls").lines() if !l.is_empty()], tags: [l.clone() for l in e.open("tags").lines() if !l.is_empty()],
+        hint: e.open("hint"), agents: if agents.starts_with("unattended:") { "unattended" } else if agents.is_empty() { "ask" } else { agents },
+        fields: [FieldInfo { name: short_name(f), format: e.open("${vault.FORMAT}$f") } for f in sealed_fields(e)]
+    }
+}
+
+priv fn Info.has(i: Info, text: str) -> bool {
+    let all = "${i.name}\n${i.title}\n${i.username}\n${i.hint}\n${std.text.join(i.urls, "\n")}\n${std.text.join(i.tags, "\n")}"
+    std.text.ascii_lower_str(all).contains(std.text.ascii_lower_str(text))
+}
+
+priv fn Info.to_line(i: Info) -> str {
+    let more = [t.clone() for t in [i.kind.clone(), i.username.clone(), i.hint.clone(), std.text.join([f.format.clone() for f in i.fields if !f.format.is_empty()], ", ")] if !t.is_empty()]
+    "${i.name}  ${std.text.join(more, "  ")}\n"
+}
+
+/// What `inkan ls` and `inkan find` print.
+priv fn list(h: Here, prefix: str, search: str, is_json: bool) needs { std.sys.Stdio } fails { Failure } {
+    let found: Vec<Info> = []
+    for e in listed(h.s) {
+        let i = info_of(e)
+        if (prefix.is_empty() || i.name == prefix || i.name.starts_with("${prefix}/")) && (search.is_empty() || i.has(search)) { found.push(i) }
+    }
+    if is_json { return print("${std.json.encode(found)}\n")? }
+    if found.is_empty() { note("Nothing found") }
+    print(std.text.join([i.to_line() for i in found], ""))?
+}
+
+/// What `inkan info` prints.
+priv fn describe(h: Here, name: str, is_json: bool) needs { std.sys.Stdio } fails { Failure } {
+    let i = info_of(need_entry(h.s, name)?)
+    if is_json { return print("${std.json.encode(i)}\n")? }
+    let rows: Vec<(str, str)> = [("Name", i.name.clone()), ("Title", i.title.clone()), ("Kind", i.kind.clone()), ("Username", i.username.clone()), ("Website", std.text.join(i.urls, ", ")), ("Tags", std.text.join(i.tags, ", ")), ("Hint", i.hint.clone()), ("Agents", i.agents.clone())]
+    for f in i.fields { rows.push((f.name.clone(), if f.format.is_empty() { "encrypted" } else { "encrypted, ${f.format}" })) }
+    for row in rows { if !row.1.is_empty() { print("${row.0}: ${row.1}\n")? } }
+}
+
+/// `NAME`, `NAME:FIELD` or `VARIABLE=NAME:FIELD`.
+priv struct Ref { priv variable: str = "", priv name: str, priv field: str = "" }
+
+priv fn read_ref(text: str) -> Ref {
+    let (variable, rest) = match (try text.find("=")).ok() { .Some(at) => (text[0..at].clone(), text[at + 1..].clone()), .None => ("", text.clone()) }
+    let parts = rest.split(":")
+    if parts.len() < 2 { return Ref { variable, name: rest } }
+    Ref { variable, name: parts[0].clone(), field: std.text.join(parts.slice(1, parts.len()), ":") }
+}
+
+/// The fields that a reference means. A pair without a field is both its values.
+priv fn fields_of(e: vault.Entry, field: str) -> Vec<str> fails { Failure } {
+    let all = sealed_fields(e)
+    if field.is_empty() {
+        if e.open("kind") == "pair" { return [f.clone() for f in all if f.starts_with(vault.PART)] }
+        let main = main_field(e.open("kind"))
+        if all.contains(main) { return [main] }
+        fail failure("${name_of(e)} has no $main. It has: ${std.text.join([short_name(f) for f in all], ", ")}")
+    }
+    for f in all { if f == field || short_name(f) == field { return [f.clone()] } }
+    fail failure("${name_of(e)} has no $field. It has: ${std.text.join([short_name(f) for f in all], ", ")}")
+}
+
+/// `cloudflare/api-token` as an environment variable: `API_TOKEN`.
+priv fn variable_of(name: str) -> str {
+    let parts = name.split("/")
+    let last = std.text.ascii_upper_str(parts[parts.len() - 1])
+    let out = ""
+    for i in 0..last.len() {
+        let c = last.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(last[i..i + 1]) } else { out.push("_") }
+    }
+    if out.is_empty() || std.text.is_ascii_digit(out.byte(0)) { "_$out" } else { out }
+}

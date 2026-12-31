@@ -67,7 +67,15 @@ pub fn recover(url: str, keys: vault.Keys, name: str, kind: str) -> vault.State 
     try {
         let s = vault.State.new()
         exchange_at(mut s, url, token)?
-        try { s.add_device(keys, vault.introduce(mine, name, kind)?, true)? } catch { e => fail trouble(e) }
+        let machine = call_at<Empty, vault.Introduction>(url, "introduction", token, Empty {})?
+        try {
+            s.add_device(keys, vault.introduce(mine, name, kind)?, true)?
+            // A new machine that was filled from a backup.
+            if !s.devices.contains(machine.device) {
+                s.add_device(keys, machine, false)?
+                s.promote(keys, machine.device, url)?
+            }
+        } catch { e => fail trouble(e) }
         exchange_at(mut s, url, token)?
         s
     } catch { t => {

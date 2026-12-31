@@ -104,6 +104,18 @@ pub fn promote(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, 
     let _ = run(mut s, me)?
 }
 
+/// Waits up to 25 seconds until requests are not as in `news` anymore, and answers what they are as now.
+pub fn wait_news(mut s: vault.State, me: vault.Me, news: u64) -> u64 needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    call<Wait, News>(mut s, me, "wait", Wait { log: note("log")?, after: std.u32.MAX.to_u64(), news })?.news
+}
+
+/// Waits up to 25 seconds for a change of the vault or of requests, and takes it.
+pub fn wait_changes(mut s: vault.State, me: vault.Me, news: u64) -> (bool, u64) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let w = call<Wait, News>(mut s, me, "wait", Wait { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, news })?
+    let has_changed = if w.has_items { run(mut s, me)? } else { false }
+    (has_changed || w.news != news, w.news)
+}
+
 /// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.
 pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let has_changed = false

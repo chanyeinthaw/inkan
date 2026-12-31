@@ -1,0 +1,9 @@
+namespace host
+
+/// The rows of a QR code, `true` for dark, without a border.
+pub fn qr(text: str) -> Vec<Vec<bool>> needs { Ffi } fails { Failure } {
+    let rows = std.text.from_utf8_lossy(take_reply(Ffi.qr(std.bytes.of_str(text)))?).lines()
+    let out: Vec<Vec<bool>> = []
+    for row in rows { out.push([row.byte(i) == '1' for i in 0..row.len()]) }
+    out
+}

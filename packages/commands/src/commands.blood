@@ -1,0 +1,390 @@
+/// The `inkan` command.
+namespace commands
+
+priv const USAGE: str = """
+Usage: inkan COMMAND
+
+Find
+  ls [PREFIX] [--json]              List entries
+  find TEXT [--json]                Search names, websites, tags and hints
+  info NAME [--json]                What is public of an entry, such as its format
+
+Read, which asks the owner unless it is cached or unattended
+  env REF... [--file|--stdin] -- COMMAND
+                                    Run a command with secrets in its environment.
+                                    REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD
+  show NAME[:FIELD]                 Print a secret
+  otp NAME                          Print a one-time code
+
+Write
+  insert NAME [--kind KIND] [--field FIELD] [--format TEXT] [--title TEXT]
+         [--username TEXT] [--url URL] [--hint TEXT] [--tag TEXT]
+         [--pair NAME NAME]         Save a secret from standard input. A pair takes two lines.
+                                    A new entry needs no approval, a change does
+  generate NAME [LENGTH] [--no-symbols] [--no-numbers]
+                                    Save a new password without showing it
+  rm NAME                           Ask to put an entry in the trash
+
+This computer
+  join URL [--name NAME]            Ask to join a vault
+  sync                              Take and send changes
+  status                            Which vault and primary this computer uses
+  devices                           The devices of the vault
+  leave                             Forget the vault on this computer
+
+Server
+  serve [--listen ADDRESS] [--url URL]
+  tunnel HOSTNAME [--port PORT]     Reach the server through Cloudflare. Reads an API token from standard input
+  tunnel --remove
+  service install|status|restart|uninstall
+  backup FILE | restore FILE
+
+  update [VERSION] [--channel stable|latest]
+  --version
+"""
+
+/// The words of a command line. What follows `--` is `rest`.
+priv struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, priv rest: Vec<str> = [] }
+
+/// Options and how many words follow them.
+priv fn option_size(name: str) -> Option<u64> {
+    match name {
+        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" => .Some(0),
+        "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" => .Some(1),
+        "--pair" => .Some(2),
+        _ => .None,
+    }
+}
+
+priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
+    let w = Words { options: Map.new() }
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if word == "--" {
+            w.rest = args.slice(i, args.len())
+            return w
+        }
+        if !word.starts_with("--") { w.plain.push(word); continue }
+        let .Some(size) = option_size(word) else { fail failure("Unknown option $word. Run: inkan help") }
+        if i + size > args.len() { fail failure("$word needs ${if size == 1 { "a value" } else { "two values" }}") }
+        let values = w.options.get_cloned(word) ?? []
+        for _ in 0..size { values.push(args[i].clone()); i += 1 }
+        w.options.insert(word, values)
+    }
+    w
+}
+
+priv fn Words.has(w: Words, name: str) -> bool { w.options.contains(name) }
+priv fn Words.all(w: Words, name: str) -> Vec<str> { w.options.get_cloned(name) ?? [] }
+priv fn Words.one(w: Words, name: str) -> str { match w.options.get_cloned(name) { .Some(v) => if v.is_empty() { "" } else { v[v.len() - 1].clone() }, .None => "" } }
+
+/// The word at `at`, which the command needs.
+priv fn Words.need(w: Words, at: u64, what: str) -> str fails { Failure } { w.plain.get_cloned(at) ?? fail failure("This command needs $what. Run: inkan help") }
+
+/// Everything on standard input, or typed text that does not show.
+priv fn read_secret(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let bad = failure("Cannot read the value")
+    if std.sys.Stdio.is_tty(0) { return std.text.from_utf8_lossy(std.sys.Tty.prompt_no_echo("$prompt: ", 65536) catch { _ => fail bad }) }
+    let text = std.sys.Stdio.read_all_bytes(1_048_576).to_str() catch { _ => fail bad }
+    if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+    if text.ends_with("\r") { text = text[0..text.len() - 1].clone() }
+    text
+}
+
+/// Runs a command and answers the exit code.
+pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
+    let command = args.get_cloned(0) ?? "help"
+    let rest = if args.is_empty() { args.clone() } else { args.slice(1, args.len()) }
+    if command == "serve" || command == "launcher" || command == "keeper" { host.hold_signals() }
+    provide { native.Crypto, host.Http, sync.Http } {
+        try {
+            match command {
+                "help" | "--help" | "-h" => print(USAGE)?,
+                "--version" | "version" => print("inkan v$version\n")?,
+                "update" => updates.update(version, rest)?,
+                "launcher" => updates.launcher(version, rest)?,
+                "service" => updates.manage(rest)?,
+                "keeper" => keep(data_dir()?)?,
+                _ => {
+                    let dir = data_dir()?
+                    make_dir(dir)?
+                    provide { sync.Folder("$dir/blobs") } {
+                        if command == "serve" {
+                            let w = read_words(rest)?
+                            provide { host.Sqlite("$dir/inkan.db", false) } { db.prepare()? }
+                            let listen = w.one("--listen")
+                            serve(dir, version, if listen.is_empty() { ADDRESS } else { listen }, w.one("--url"))?
+                            return 0
+                        }
+                        let code = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+                            db.prepare()?
+                            vault_command(command, args, read_words(rest)?, dir)?
+                        }
+                        updates.background(version)
+                        return code
+                    }
+                },
+            }
+        } catch {
+            Failure { message } => return complain(message),
+            updates.Failure { message } => return complain(message),
+            vault.Problem { message } => return complain(message),
+            sync.Trouble { message, .. } => return complain(message),
+            e => return complain("The database does not work: $e"),
+        }
+    }
+    0
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    note("inkan: $message")
+    1
+}
+
+/// Commands that use this computer's vault.
+priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    match command {
+        "join" => { join(w)?; return 0 },
+        "tunnel" => { set_tunnel(w, dir)?; return 0 },
+        "restore" => { restore(w.need(0, "a backup file")?, dir)?; return 0 },
+        "leave" => {
+            sync.forget()?
+            note("This computer forgot the vault. Remove it from the vault in the app, too")
+            return 0
+        },
+        "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" => {},
+        _ => fail failure("Unknown command $command. Run: inkan help"),
+    }
+    let h = open_here()?
+    if command == "status" { status(h)?; return 0 }
+    refresh(mut h)?
+    match command {
+        "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"))?,
+        "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"))?,
+        "info" => describe(h, w.need(0, "a name")?, w.has("--json"))?,
+        "env" => return run_with(mut h, w, dir)?,
+        "show" => show(mut h, w, args, dir)?,
+        "otp" => {
+            let e = need_entry(h.s, w.need(0, "a name")?)?
+            let texts = read_fields(mut h, dir, approval.reads_of(h.s, e.id, fields_of(e, "otp")?)?, purpose(inkan_line(args)))?
+            let otp = logins.parse(texts[0]) catch { e => fail failure("The code of this entry does not work: $e") }
+            print("${(logins.code(otp, vault.now().to_u64()) catch { e => fail failure("The code of this entry does not work: $e") }).code}\n")?
+        },
+        "insert" => insert(mut h, w, args, dir)?,
+        "generate" => {
+            let length = std.text.parse_u64(w.plain.get_cloned(1) ?? "20") catch { _ => fail failure("The length is a number") }
+            let made = logins.generate(logins.Options { length, has_numbers: !w.has("--no-numbers"), has_symbols: !w.has("--no-symbols") }) catch { _ => fail failure("No randomness") }
+            save(mut h, w, args, dir, [("", made)])?
+        },
+        "rm" => {
+            let e = need_entry(h.s, w.need(0, "a name")?)?
+            change(mut h, e, [vault.Text { field: "trashed", text: "1" }], args, dir)?
+            note("${name_of(e)} is in the trash")
+        },
+        "sync" => note("Up to date with ${h.s.primary.url}"),
+        "devices" => for d in h.s.devices.values() {
+            if d.is_removed { continue }
+            let marks: Vec<str> = [d.kind.clone()]
+            if d.is_approver { marks.push("approves") }
+            if d.id == h.s.primary.device { marks.push("primary") }
+            if h.s.primary.standbys.any({ b => b.device == d.id }) { marks.push("standby") }
+            if d.id == h.me.device { marks.push("this computer") }
+            print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
+        },
+        _ => backup(h, w.need(0, "a file to write")?)?,
+    }
+    sync.send_files(mut h.s, h.me)?
+    0
+}
+
+priv fn inkan_line(args: Vec<str>) -> Vec<str> {
+    let line: Vec<str> = ["inkan"]
+    for a in args { line.push(a.clone()) }
+    line
+}
+
+priv fn status(h: Here) needs { std.sys.Stdio, sync.Wire } fails { Failure } {
+    let name = if h.s.devices.get_view(h.me.device) is .Some(d) { if d.is_removed { "${d.name}, which was removed" } else { d.name.clone() } } else { "waiting for approval" }
+    let reach = match try sync.call_at<sync.Empty, sync.Status>(h.s.primary.url, "status", "", sync.Empty {}) { .Ok(a) => if a.is_primary { "" } else { ", which is a standby now" }, .Err(t) => ", ${t.message}" }
+    print("Computer: $name\nPrimary: ${h.s.primary.url}$reach\nEntries: ${listed(h.s).len()}\n")?
+}
+
+/// `inkan show NAME[:FIELD]`
+priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let r = read_ref(w.need(0, "a name")?)
+    let e = need_entry(h.s, r.name)?
+    let fields = fields_of(e, r.field)?
+    let reads = approval.reads_of(h.s, e.id, fields)?
+    let texts = read_fields(mut h, dir, reads, purpose(inkan_line(args)))?
+    for i in 0..texts.len() { print(if texts.len() == 1 { "${texts[i]}\n" } else { "${short_name(reads[i].field)}=${texts[i]}\n" })? }
+}
+
+/// `inkan env REF... -- COMMAND`: the values never show in the output or in the list of processes.
+priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    if w.plain.is_empty() || w.rest.is_empty() { fail failure("Write: inkan env NAME -- COMMAND") }
+    let reads: Vec<approval.Read> = []
+    let names: Vec<str> = []
+    for text in w.plain {
+        let r = read_ref(text)
+        let e = need_entry(h.s, r.name)?
+        for read in approval.reads_of(h.s, e.id, fields_of(e, r.field)?)? {
+            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else { variable_of(r.name) })
+            reads.push(read.clone())
+        }
+    }
+    for i in 0..names.len() { if names.slice(0, i).contains(names[i]) { fail failure("Two values are called ${names[i]}. Name them: OTHER=NAME") } }
+    let texts = read_fields(mut h, dir, reads, purpose(w.rest))?
+    if w.has("--stdin") {
+        if texts.len() != 1 { fail failure("--stdin passes one value") }
+        return feed(w.rest, texts[0])?
+    }
+    let env: Vec<(str, str)> = []
+    let files: Vec<str> = []
+    for i in 0..texts.len() {
+        if w.has("--file") {
+            let file = "$dir/${vault.new_id()?}"
+            write_private(file, texts[i])?
+            files.push(file.clone())
+            env.push((names[i].clone(), file))
+        } else { env.push((names[i].clone(), texts[i].clone())) }
+    }
+    let ended = try host.run_program(w.rest[0], w.rest.slice(1, w.rest.len()), env)
+    for f in files { std.sys.Fs.remove(f) ?? () }
+    let code = match ended { .Ok(code) => code, .Err(e) => fail failure(e.message) }
+    std.num.clamp(code, 0i64, 255i64).to_u8()
+}
+
+priv fn write_private(file: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    let bad = failure("Cannot write $file")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600) catch { _ => fail bad }
+    let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if done.is_err() { fail bad }
+}
+
+/// Runs a program that reads the value from its standard input.
+priv fn feed(line: Vec<str>, text: str) -> u8 needs { std.sys.Process } fails { Failure } {
+    let bad = failure("Cannot run ${line[0]}")
+    let command = std.sys.command(line[0])
+    command.args = line.slice(1, line.len())
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { _ => fail bad }
+    // A program may end without reading it all.
+    child.write_all(std.bytes.of_str(text)) ?? ()
+    child.close_stdin()
+    match std.sys.IoChild.wait(move child) catch { _ => fail bad } { .Code { code } => std.num.clamp(code.to_i64(), 0i64, 255i64).to_u8(), _ => 1 }
+}
+
+/// `inkan insert NAME`
+priv fn insert(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let pair = w.all("--pair")
+    if pair.is_empty() { return save(mut h, w, args, dir, [("", read_secret("Value")?)])? }
+    let values: Vec<str> = if std.sys.Stdio.is_tty(0) { [read_secret(pair[0])?, read_secret(pair[1])?] } else { [l.clone() for l in read_secret("")?.lines()] }
+    if values.len() != 2 { fail failure("A pair needs two lines") }
+    save(mut h, w, args, dir, [("${vault.PART}${pair[0]}", values[0].clone()), ("${vault.PART}${pair[1]}", values[1].clone())])?
+}
+
+/// Makes the entry, or asks to change it. A value without a field goes into the one that the entry is about.
+priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, str)>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let name = w.need(0, "a name")?
+    let found = find_entry(h.s, name)?
+    let is_login = w.has("--username") || w.has("--url")
+    let kind = match found { .Some(e) => e.open("kind"), .None => if w.has("--kind") { w.one("--kind") } else if w.has("--pair") { "pair" } else if is_login { "login" } else { "secret" } }
+    match kind { "login" | "secret" | "pair" | "card" | "note" => {}, _ => fail failure("The kind is login, secret, pair, card or note") }
+    if kind == "pair" && !w.has("--pair") && !w.has("--field") { fail failure("Name both values: --pair NAME NAME") }
+    let texts: Vec<vault.Text> = []
+    let formats = w.all("--format")
+    for i in 0..values.len() {
+        let v = values[i].clone()
+        if v.1.is_empty() { fail failure("The value is empty") }
+        let field = if !v.0.is_empty() { v.0.clone() } else if w.has("--field") { field_named(found, w.one("--field")) } else { main_field(kind) }
+        if vault.is_open_field(field) || field.starts_with("file:") { fail failure("$field is not a secret field") }
+        if i < formats.len() { texts.push(vault.Text { field: "${vault.FORMAT}$field", text: formats[i].clone() }) }
+        let open: Option<str> = if kind == "card" && field == "number" && v.1.len() > 4 { .Some("•••• ${v.1[v.1.floor_char_boundary(v.1.len() - 4)..]}") } else { .None }
+        texts.push(vault.Text { field, text: v.1.clone(), open })
+    }
+    for pair in [("--title", "title"), ("--username", "username"), ("--hint", "hint")] { if w.has(pair.0) { texts.push(vault.Text { field: pair.1.clone(), text: w.one(pair.0) }) } }
+    for pair in [("--url", "urls"), ("--tag", "tags")] { if w.has(pair.0) { texts.push(vault.Text { field: pair.1.clone(), text: std.text.join(w.all(pair.0), "\n") }) } }
+    if found is .Some(e) {
+        change(mut h, e, texts, args, dir)?
+        note("Changed ${name_of(e)}")
+        return
+    }
+    texts.push(vault.Text { field: "kind", text: kind })
+    texts.push(vault.Text { field: "key", text: name.clone() })
+    if !w.has("--title") { texts.push(vault.Text { field: "title", text: name.clone() }) }
+    let _ = h.s.add(h.me, texts)?
+    let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
+    note("Saved $name${if is_sent { "" } else { ". It is sent when the primary can be reached" }}")
+}
+
+/// A field as people name it: a value of a pair goes by its own name.
+priv fn field_named(found: Option<vault.Entry>, name: str) -> str {
+    let .Some(e) = found else { return name.clone() }
+    for f in sealed_fields(e) { if short_name(f) == name { return f.clone() } }
+    name.clone()
+}
+
+/// Asks the owner to change an entry, and waits until it is changed.
+priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, texts)?, purpose(inkan_line(args)))?
+    let _ = sync.run(mut h.s, h.me)?
+}
+
+/// `inkan join URL`
+priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let s = vault.load()?
+    if !s.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
+    let link = sync.start_joining(sync.clean_url(w.need(0, "the address of your vault")?)?, if w.has("--name") { w.one("--name") } else { computer_name() }, "cli")?
+    note("Scan this with Inkan on your iPhone, or paste the link in Inkan on your Mac:\n\n$link\n")
+    if std.sys.Stdio.is_tty(2) { note(draw_qr(link)) }
+    for _ in 0..450 {
+        let done = sync.finish_joining(mut s) catch { t => if t.is_offline() { Option<sync.Joining.Done>.None } else { fail t } }
+        if done.is_some() { return note("This computer is in the vault") }
+        std.tasks.sleep(std.time.millis(2000)) catch { std.tasks.Cancelled { .. } => return }
+    }
+    fail failure("Nobody approved this computer in 15 minutes")
+}
+
+/// `inkan tunnel HOSTNAME`
+priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let token = read_secret("Cloudflare API token")?
+    if w.has("--remove") {
+        tunnel.remove(token, dir) catch { e => fail failure(e.message) }
+        return note("The tunnel is gone")
+    }
+    let hostname = w.need(0, "a hostname, such as vault.example.com")?
+    let port = std.text.parse_u64(if w.has("--port") { w.one("--port") } else { "7900" }) catch { _ => fail failure("The port is a number") }
+    if port == 0 || port > 65535 { fail failure("The port is a number up to 65535") }
+    tunnel.create(token, hostname, port.to_u16(), dir) catch { e => fail failure(e.message) }
+    note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
+}
+
+@derive(std.Json)
+priv struct Backup { priv inkan: u64, priv items: Vec<vault.Signed> }
+
+/// Writes the log to a file. What is encrypted in the vault is encrypted there too, but names are not. Files are apart.
+priv fn backup(h: Here, file: str) needs { vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+    let items = [r.signed.clone() for r in vault.Log.rows()?]
+    if std.sys.Fs.exists(file) ?? false { fail failure("$file exists already") }
+    write_private(file, std.json.encode(Backup { inkan: 1, items }))?
+    note("Wrote ${listed(h.s).len()} entries to $file")
+}
+
+/// Fills this computer with a backup, to serve it. The phrase then lets a Mac or iPhone in.
+priv fn restore(file: str, dir: str) needs { crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, sync.Trouble, vault.Problem } {
+    let _ = dir
+    if !vault.load()?.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
+    let text = std.sys.Fs.read_text(file) catch { _ => fail failure("Cannot read $file") }
+    let b = std.json.decode<Backup>(text) catch { _ => fail failure("$file is not a backup of Inkan") }
+    let s = vault.State.new()
+    let rows: Vec<vault.Row> = []
+    for signed in b.items {
+        let item = s.check(signed, true) catch { why => fail failure("$file is damaged: $why") }
+        s.apply(item)
+        rows.push(vault.Row { seq: 0, id: item.id.clone(), signed: signed.clone() })
+    }
+    vault.Log.put(rows)?
+    note("Restored ${listed(s).len()} entries")
+}

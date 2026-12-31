@@ -1,0 +1,155 @@
+/// The keeper: a process that holds approved keys in memory for as long as the owner said, and requests that wait for
+/// an answer, so that a command that was stopped finds its answer when it runs again. Nothing of it is on disk.
+namespace commands
+
+/// Calls to the keeper, each a JSON object.
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "lowercase")
+priv enum Order {
+    Keys { reads: Vec<approval.Read> }
+    Keep { request: str, until: i64, keys: Vec<approval.Key> }
+    Pending { reads: Vec<approval.Read>, writes: Vec<str> }
+    Hold { pending: approval.Pending, link: str }
+    Drop { request: str }
+}
+
+@derive(std.Json)
+priv struct KeeperReply { priv keys: Vec<approval.Key> = [], priv pending: Option<approval.Pending> = .None, priv link: str = "" }
+
+priv struct Kept { priv request: str, priv until: i64, priv key: approval.Key }
+
+priv struct Waiting { priv pending: approval.Pending, priv link: str }
+
+priv struct Memory { priv kept: Vec<Kept> = [], priv waiting: Vec<Waiting> = [], priv used_at: i64 = 0 }
+
+/// How long a keeper with nothing to keep stays.
+priv const IDLE_MS: i64 = 600_000
+
+priv fn socket_path(dir: str) -> str { "$dir/keeper.sock" }
+
+/// What a write asks for, to know the same request again. Its encrypted values differ every time.
+priv fn write_marks(r: approval.Request) -> Vec<str> { [ "${w.entry}|${w.field}" for w in r.writes ] }
+
+priv fn Memory.answer(mut m: Memory, order: Order, now: i64) -> KeeperReply {
+    m.used_at = now
+    m.kept.retain { k => k.until > now }
+    m.waiting.retain { w => w.pending.request.at + approval.WAIT_MS > now }
+    let out = KeeperReply {}
+    match order {
+        .Keys { reads } => out.keys = [k.key.clone() for k in m.kept if reads.contains(k.key.read)],
+        .Keep { request, until, keys } => for key in keys { m.kept.push(Kept { request: request.clone(), until, key: key.clone() }) },
+        .Pending { reads, writes } => for w in m.waiting {
+            if w.pending.request.reads == reads && write_marks(w.pending.request) == writes {
+                out.pending = .Some(w.pending.clone())
+                out.link = w.link.clone()
+            }
+        },
+        .Hold { pending, link } => m.waiting.push(Waiting { pending: pending.clone(), link: link.clone() }),
+        .Drop { request } => {
+            m.kept.retain { k => k.request != request }
+            m.waiting.retain { w => w.pending.request.id != request }
+        },
+    }
+    out
+}
+
+/// Asks the keeper, which is not there while it has nothing to keep.
+priv fn ask_keeper(dir: str, order: Order) -> KeeperReply needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let text = host.call_local(socket_path(dir), std.json.encode(order), 3000) catch { host.Failure { .. } => return KeeperReply {} }
+    std.json.decode<KeeperReply>(text) catch { std.json.Bad { .. } => KeeperReply {} }
+}
+
+/// Gives the keeper something to keep, and starts it when it is not there.
+priv fn tell_keeper(dir: str, order: Order) needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let text = std.json.encode(order)
+    let is_started = false
+    for _ in 0..50 {
+        let failed = try host.call_local(socket_path(dir), text, 3000)
+        if failed.is_ok() { return }
+        if !is_started {
+            is_started = true
+            start_keeper() catch { e => return note(e.message) }
+        }
+        std.tasks.sleep(std.time.millis(60)) catch { std.tasks.Cancelled { .. } => return }
+    }
+    note("Cannot keep this approval in memory, so the next command asks again")
+}
+
+priv fn start_keeper() needs { std.sys.Process } fails { Failure } {
+    let program = std.sys.Process.self_path() catch { _ => fail failure("Cannot find inkan itself") }
+    let command = std.sys.command(program)
+    command.args = ["keeper"]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command, options) catch { _ => fail failure("Cannot start the keeper") }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: held, error: _ } = move e
+            std.sys.IoChild.abort(move held)
+        },
+    }
+}
+
+priv service Held {
+    fn answer(order: Order, now: i64) -> KeeperReply
+    /// Requests whose keys are kept.
+    fn requests() -> Vec<str>
+    fn is_idle(now: i64) -> bool
+}
+
+priv layer Held.Live: Held {
+    let memory: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory {})
+    fn answer(order: Order, now: i64) -> KeeperReply { memory.with { m => m.answer(order, now) } }
+    fn requests() -> Vec<str> {
+        memory.with { m =>
+            let out: Vec<str> = []
+            for k in m.kept { if !out.contains(k.request) { out.push(k.request.clone()) } }
+            out
+        }
+    }
+    fn is_idle(now: i64) -> bool { memory.with { m => m.kept.is_empty() && m.waiting.is_empty() && m.used_at + IDLE_MS < now } }
+}
+
+/// `inkan keeper`, which other commands start.
+priv fn keep(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failure } {
+    provide { host.Local.Live, Held.Live } {
+        host.Local.start(socket_path(dir)) catch { e => fail failure(e.message) }
+        race { serve_orders(), { watch_revokes(dir) } }
+    }
+}
+
+priv fn serve_orders() needs { host.Local, Held, std.sys.Clock } {
+    while host.Local.next() is .Some(q) {
+        let reply = match try std.json.decode<Order>(q.text) { .Ok(order) => Held.answer(order, vault.now()), .Err(_) => KeeperReply {} }
+        // The caller may be gone, which leaves the keys where they are.
+        host.Local.answer(q.id, std.json.encode(reply)) catch { host.Failure { .. } => continue }
+    }
+}
+
+/// Drops keys whose approval the owner ended, and ends when nothing is kept. While the primary cannot be reached,
+/// keys stay until their time is over.
+priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.tasks.Tasks } {
+    let news: u64 = 0
+    loop {
+        std.tasks.sleep(std.time.millis(3000)) catch { std.tasks.Cancelled { .. } => return }
+        let now = vault.now()
+        // This also forgets what is over.
+        let _ = Held.answer(.Keys { reads: [] }, now)
+        if Held.is_idle(now) { return }
+        let kept = Held.requests()
+        if kept.is_empty() { continue }
+        let gone: Vec<str> = try {
+            provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+                let h = open_here()?
+                let ended: Vec<str> = []
+                for t in sync.tickets(mut h.s, h.me)? { if t.outcome != .Approved && kept.contains(t.request.id) { ended.push(t.request.id.clone()) } }
+                news = sync.wait_news(mut h.s, h.me, news)?
+                ended
+            }
+        } catch {
+            sync.Trouble { message: _, status } => if status == 403 { kept } else { [] },
+            _ => [],
+        }
+        for request in gone { let _ = Held.answer(.Drop { request: request.clone() }, now) }
+    }
+}

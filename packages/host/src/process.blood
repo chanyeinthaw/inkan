@@ -56,3 +56,13 @@ priv fn command_of(program: str, args: Vec<str>, env: Vec<(str, str)>) -> std.sy
     command.env = .Some(entries)
     command
 }
+
+/// Keeps `SIGINT` and `SIGTERM` for `std.sys.Signals`, on every thread that starts after this. Call it first.
+pub fn hold_signals() needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, std.sys.SIG_IGN)
+    if !std.os.linux() { return }
+    let set = std.sys.SigSet { words: [0; 16] }
+    let old = std.sys.SigSet { words: [0; 16] }
+    for s in [std.sys.Signal.Int, std.sys.Signal.Term] { set.words[0] = set.words[0] | (1u64 << (s.number() - 1).to_u64()) }
+    let _ = std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut set, mut old)
+}

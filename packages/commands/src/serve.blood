@@ -1,0 +1,177 @@
+/// The server: the primary, or a standby that follows it and can take over.
+namespace commands
+
+pub const ADDRESS: str = "127.0.0.1:7900"
+
+/// Letters and digits that are not mistaken for each other. There are 32, so every byte gives one fairly.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+/// A code such as `K7QX-M2PD`.
+priv fn setup_code() -> str needs { crypto.Crypto } fails { Failure } {
+    let raw = crypto.Crypto.random(8) catch { e => fail failure(e.message) }
+    let code = ""
+    for i in 0..raw.len() {
+        let at = raw[i].to_u64() % LETTERS.len()
+        if i == 4 { code.push("-") }
+        code.push(LETTERS[at..at + 1])
+    }
+    code
+}
+
+/// What scans and clicks of a link open: it only passes the link on to the app. It loads nothing and says nothing of
+/// the vault. What follows the `#` never reaches the server.
+priv const DOOR: str = """
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Inkan</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:600 17px system-ui}a{padding:14px 28px;border-radius:99px;background:#141414;color:#fff;text-decoration:none}@media(prefers-color-scheme:dark){a{background:#f4f4f4;color:#141414}}</style><a id="a">Open in Inkan</a><script>a.href="inkan://"+location.host+location.pathname+location.hash;location.href=a.href</script></html>
+"""
+
+priv const DOOR_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+
+priv fn json(status: i64, body: str) -> host.Answer {
+    host.Answer { status, headers: [("content-type", "application/json"), ("cache-control", "no-store")], body: std.bytes.of_str(body) }
+}
+
+priv fn refuse(status: i64, message: str) -> host.Answer { json(status, std.json.encode(sync.Refused { error: message.clone() })) }
+
+priv fn token_of(q: host.Request) -> str {
+    let header = q.header("authorization") ?? ""
+    if header.starts_with("Bearer ") { header[7..].clone() } else { "" }
+}
+
+/// Files are apart from the log: a device sends and takes them by the hash of their encrypted content.
+priv fn serve_blob(mut h: sync.Host, q: host.Request, id: str) -> host.Answer needs { crypto.Crypto, sync.Blobs, std.sys.Clock } {
+    if !h.knows(token_of(q)) { return refuse(401, "Sign in again") }
+    if !sync.is_blob(id) { return refuse(400, "This is not a file") }
+    try {
+        if q.method == "GET" {
+            let .Some(bytes) = sync.Blobs.get(id)? else { return refuse(404, "The file is not here") }
+            return host.Answer { headers: [("content-type", "application/octet-stream"), ("cache-control", "no-store")], body: bytes }
+        }
+        if q.method != "PUT" { return refuse(405, "Unknown call") }
+        if q.body.len() > sync.MAX_BLOB { return refuse(413, "Files can be up to 25 MB") }
+        let hash = crypto.Crypto.sha256(q.body) catch { crypto.Failure { message } => return refuse(500, message) }
+        if std.enc.hex_str(hash) != id { return refuse(400, "The file is damaged") }
+        sync.Blobs.put(id, q.body)?
+    } catch { vault.Problem { message } => return refuse(500, message) }
+    json(200, "{}")
+}
+
+/// Whether the log changed outside of the server's own calls: this machine synced as a standby.
+priv service Stale {
+    fn mark()
+    fn take() -> bool
+}
+
+priv layer Stale.Live: Stale {
+    let is_stale: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    fn mark() { is_stale.store(1, .Release) }
+    fn take() -> bool { is_stale.swap(0, .AcqRel) == 1 }
+}
+
+/// Answers all requests, one after the other. Those that wait for news are put aside.
+priv fn answer_requests(mut h: sync.Host) needs { crypto.Crypto, host.Server, sync.Blobs, sync.Desk, vault.Log, Stale, std.sys.Clock, std.sys.Stdio } {
+    while host.Server.next() is .Some(q) {
+        if Stale.take() { h.reload() catch { e => note(e.message) } }
+        let path = q.url.split("?")[0].clone()
+        let answer = if path.starts_with("/api/blob/") { serve_blob(mut h, q, path["/api/blob/".len()..]) } else if path.starts_with("/api/") && q.method == "POST" {
+            if q.body.len() > host.MAX_JSON { refuse(413, "This is too much at once") } else {
+                let body = std.text.from_utf8_lossy(q.body)
+                let call = path["/api/".len()..].clone()
+                let (before, was_empty) = (h.revision(), h.state.id.is_empty())
+                let a = h.handle(call, token_of(q), body)
+                if call == "wait" && a.status == 200 && !q.is_late && h.may_hold(body) {
+                    host.Server.hold(q, "news", host.LONG_POLL)
+                    continue
+                }
+                if h.revision() != before { host.Server.wake("news") }
+                if was_empty && !h.state.id.is_empty() { note("The vault is set up") }
+                json(a.status.to_i64(), a.body)
+            }
+        } else if q.method == "GET" && (path.starts_with("/r/") || path.starts_with("/j/")) {
+            host.Answer { headers: [("content-type", "text/html; charset=utf-8"), ("content-security-policy", DOOR_POLICY), ("referrer-policy", "no-referrer")], body: std.bytes.of_str(DOOR) }
+        } else if q.method == "GET" && path == "/" { host.Answer { headers: [("content-type", "text/plain")], body: std.bytes.of_str("Inkan\n") } } else { refuse(404, "There is nothing here") }
+        host.Server.answer(q.id, answer)
+    }
+}
+
+/// Follows the primary while this machine is a standby, and as the primary asks now and then whether it was replaced.
+priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let news: u64 = 0
+    loop {
+        let pause: u64 = 30_000
+        try {
+            provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+                let s = vault.load()?
+                if sync.me()? is .Some(me) && !s.id.is_empty() {
+                    let did_change = if s.primary.device == me.device { sync.find_primary(mut s)? } else {
+                        let did_sync = sync.run(mut s, me)?
+                        // Then it waits for the next change, instead of asking again and again.
+                        let (did_wait, now) = sync.wait_changes(mut s, me, news)?
+                        news = now
+                        pause = 2000
+                        did_sync || did_wait
+                    }
+                    if did_change {
+                        Stale.mark()
+                        host.Server.wake("news")
+                    }
+                    if s.primary.device == me.device { pause = 300_000 }
+                }
+            }
+        } catch {
+            sync.Trouble { message, status } => if status != 0 { note("Cannot follow the primary: $message") },
+            vault.Problem { message } => note(message),
+            e => note("The database does not work: $e"),
+        }
+        std.tasks.sleep(std.time.millis(pause.to_i64())) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+/// Keeps the tunnel up, when there is one.
+priv fn run_tunnel(dir: str) needs { crypto.Crypto, fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+    if tunnel.hostname(dir).is_some() { return tunnel.run(dir) catch { e => fail failure(e.message) } }
+    loop { std.tasks.sleep(std.time.millis(86_400_000)) catch { std.tasks.Cancelled { .. } => return } }
+}
+
+/// `inkan serve [--listen ADDRESS] [--url URL]`
+priv fn serve(dir: str, version: str, listen: str, url: str) needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    provide { std.sys.Env.Snapshot, host.Server.Live, Stale.Live } {
+        let who = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+            let mine = sync.me() catch { t => fail failure(t.message) }
+            let me = mine ?? (sync.new_me() catch { t => fail failure(t.message) })
+            let s = vault.load() catch { e => fail failure(e.message) }
+            // It may have been replaced while it was off.
+            if !s.id.is_empty() { let _ = sync.find_primary(mut s) catch { t => { note(t.message); false } } }
+            vault.introduce(me, computer_name(), "cli") catch { e => fail failure(e.message) }
+        } catch { Failure { message } => fail failure(message), e => fail failure("The database does not open: $e") }
+        let port = host.Server.start(listen) catch { e => fail failure(e.message) }
+        note("Listening on ${listen.split(":")[0]}:$port")
+        race {
+            host.Server.run() catch { e => fail failure(e.message) },
+            run_host(dir, who, version, url)?,
+            follow(dir),
+            run_tunnel(dir)?,
+            wait_for_end()?,
+        }
+    }
+}
+
+/// Until someone stops the program.
+priv fn wait_for_end() needs { std.sys.Signals } fails { Failure } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
+    let _ = std.sys.Signals.wait(signals, .None) ?? .None
+    std.sys.Signals.close(move signals) ?? ()
+}
+
+/// Opens the vault as a server, says what it is, and answers requests.
+priv fn run_host(dir: str, who: vault.Introduction, version: str, url: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Blobs, Stale, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    provide { host.Sqlite("$dir/inkan.db", false), db.Log, db.Desk } {
+        let code = setup_code()?
+        let h = sync.Host.open(who, version, code) catch { e => fail failure(e.message) }
+        updates.ready() catch { e => fail failure(e.message) }
+        if h.state.id.is_empty() {
+            let shown = if !url.is_empty() { url } else if tunnel.hostname(dir) is .Some(name) { "https://$name" } else { "where your proxy or tunnel reaches this" }
+            note("\nOpen Inkan on your Mac or iPhone and create your vault:\n\n  Address     $shown\n  Setup code  $code\n")
+        } else { note(if h.is_primary() { "This is the primary" } else { "This is a standby" }) }
+        answer_requests(mut h)
+    } catch { Failure { message } => fail failure(message), e => fail failure("The database does not open: $e") }
+}
