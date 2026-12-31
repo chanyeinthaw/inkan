@@ -1,0 +1,20 @@
+/// The machines that run a server beside the primary. Each says itself where it answers, so that the owner only has to
+/// choose one. What it says counts for nothing until the owner signs it.
+namespace sync
+
+@derive(std.Json)
+pub struct Serving { pub url: str }
+
+@derive(std.Json)
+pub struct Server { pub device: str, pub url: str }
+
+@derive(std.Json)
+pub struct Servers { pub servers: Vec<Server> }
+
+/// Tells the primary that this machine answers at `url`.
+pub fn say_serving(mut s: vault.State, me: vault.Me, url: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let _ = call<Serving, Empty>(mut s, me, "serving", Serving { url: url.clone() })?
+}
+
+/// For approvers.
+pub fn servers(mut s: vault.State, me: vault.Me) -> Vec<Server> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { call<Empty, Servers>(mut s, me, "servers", Empty {})?.servers }

@@ -57,6 +57,7 @@ pub enum Job {
     PastMade
     OpenMade { id: str }
     ClearMade
+    Servers
     Newest { is_stable: bool }
     Update { version: str }
 }
@@ -79,6 +80,7 @@ pub enum News {
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
     MadeOpened { id: str, password: str }
+    Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
     Saved { id: str }
     FileAt { path: str }
@@ -128,7 +130,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
+        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers => .Quiet,
         .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
@@ -236,6 +238,11 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
         .KeepMade { password } => {
             vault.keep_made(vault.load()?, password)?
             tell(d, .PastMade { all: vault.past_made()? })
+        },
+        .Servers => {
+            let s = vault.load()?
+            let me = need_me()?
+            tell(d, .Servers { all: sync.servers(mut s, me)? })
         },
         .PastMade => tell(d, .PastMade { all: vault.past_made()? }),
         .OpenMade { id } => {

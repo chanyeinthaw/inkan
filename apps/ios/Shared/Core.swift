@@ -97,6 +97,11 @@ nonisolated struct Core: Sendable {
         URL(filePath: try await (call("file.open", ["id": id, "file": file, "keys": keys]) as Opened).path)
     }
 
+    /// Where the machines that run a server say they answer, by device.
+    func servers() async throws -> [String: String] {
+        Dictionary(try await (call("servers") as Servers).servers.map { ($0.device, $0.url) }) { $1 }
+    }
+
     /// The icon of a website, kept in this vault's folder, or nil when it has none.
     func siteIcon(_ host: String) async -> URL? {
         guard let path = try? await (call("icon.fetch", ["host": host]) as IconPath).path, !path.isEmpty else { return nil }
@@ -175,6 +180,10 @@ nonisolated struct Core: Sendable {
     private struct Versions: Decodable { let versions: [Version] }
     private struct Opened: Decodable { let path: String }
     private struct Generated: Decodable { let password: String }
+    private struct Servers: Decodable {
+        struct Server: Decodable { let device: String, url: String }
+        let servers: [Server]
+    }
     private struct IconPath: Decodable { let path: String }
     private struct PastPasswords: Decodable { let items: [PastPassword] }
     private struct Devices: Decodable { let devices: [Device] }

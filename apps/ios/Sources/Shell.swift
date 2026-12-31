@@ -147,7 +147,7 @@ private struct TabSpace: View {
 
 extension View {
     /// The page's colour, and room for the tabs, which lie over every page.
-    func onPage() -> some View { background(Color.page.ignoresSafeArea()).dock { EmptyView() } }
+    func onPage() -> some View { background(Color.page.ignoresSafeArea()).modifier(BottomBar()) }
 
     /// Controls above the tabs, which the page fades out behind.
     func dock(@ViewBuilder _ controls: () -> some View) -> some View {
@@ -166,6 +166,23 @@ extension View {
         frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 10, content: buttons).padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10) }
             .background(Color.page.ignoresSafeArea())
+    }
+}
+
+/// The solid end of a page, with room for the tabs. A line marks its top while more of the page is under it.
+private struct BottomBar: ViewModifier {
+    @State private var hasMore = false
+    @Environment(\.displayScale) private var scale
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height + $0.contentInsets.bottom - $0.contentOffset.y - $0.containerSize.height > 1 } action: { _, more in hasMore = more }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                TabSpace()
+                    .frame(maxWidth: .infinity)
+                    .background { Color.page.ignoresSafeArea(edges: .bottom) }
+                    .overlay(alignment: .top) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(hasMore ? 1 : 0) }
+            }
     }
 }
 

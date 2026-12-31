@@ -34,6 +34,13 @@ priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Pr
     Devices { devices: out }
 }
 
+/// The machines that run a server, and where each says it answers.
+priv fn servers() -> sync.Servers needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    sync.Servers { servers: sync.servers(mut s, me)? }
+}
+
 @derive(std.Json)
 priv struct Newcomer { priv name: str, priv kind: str, priv fingerprint: str }
 

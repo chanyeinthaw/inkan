@@ -55,21 +55,20 @@ priv fn serve_blob(mut h: sync.Host, q: host.Request, id: str) -> host.Answer ne
     json(200, "{}")
 }
 
-/// A site's icon, kept for a week, and for a day when there was none. Anyone signed in may ask, and the server is
-/// the only one to contact the site.
+/// A site's icon, kept for a week, and for a day when there was none. The server is the only one to contact the
+/// site.
 priv fn serve_icon(site: str, dir: str) -> host.Answer needs { host.Ffi, std.sys.Clock, std.sys.Fs, std.sys.Poll } {
     let name = std.text.ascii_lower_str(site)
     if !sync.is_site(name) { return refuse(404, "This is not a website") }
     let (file, none) = ("$dir/icons/$name.png", "$dir/icons/$name.none")
-    let png = cached(file, 7 * 86_400_000)
-    if png.is_some() { return image(png ?? []) }
+    if cached(file, 7 * 86_400_000) is .Some(png) { return icon(png) }
     if cached(none, 86_400_000).is_some() { return refuse(404, "The site has no icon") }
     std.sys.Fs.make_dir_all("$dir/icons") catch { std.sys.IoError { .. } => return refuse(500, "Cannot keep the icon") }
     let found = try host.site_icon(name)
     match found {
         .Ok(bytes) => {
             std.sys.Fs.write(file, bytes.clone()) ?? ()
-            image(bytes)
+            icon(bytes)
         },
         .Err(_) => {
             std.sys.Fs.write(none, []) ?? ()
@@ -102,7 +101,8 @@ priv layer Icons.Live: Icons {
 /// Fetches the icons that the loop hands over, which may take seconds.
 priv fn icon_worker(dir: str) needs { host.Ffi, host.Server, Icons, std.sys.Clock, std.sys.Fs, std.sys.Poll } {
     while Icons.take() is .Some(q) {
-        host.Server.answer(q.id, serve_icon(q.url.split("?")[0]["/api/icon/".len()..].clone(), dir))
+        let asked = std.json.decode<sync.IconAsk>(std.text.from_utf8_lossy(q.body)) catch { std.json.Bad { .. } => sync.IconAsk { site: "" } }
+        host.Server.answer(q.id, serve_icon(asked.site, dir))
     }
 }
 
@@ -113,9 +113,7 @@ priv fn cached(path: str, ms: i64) -> Option<Vec<u8>> needs { std.sys.Clock, std
     (try std.sys.Fs.read(path)).ok()
 }
 
-priv fn image(bytes: Vec<u8>) -> host.Answer {
-    host.Answer { headers: [("content-type", "image/png"), ("cache-control", "private, max-age=86400")], body: bytes.clone() }
-}
+priv fn icon(png: [u8]) -> host.Answer { json(200, std.json.encode(sync.IconFound { png: vault.base64(png) })) }
 
 /// Whether the log changed outside of the server's own calls: this machine synced as a standby.
 priv service Stale {
@@ -134,7 +132,7 @@ priv fn answer_requests(mut h: sync.Host) needs { Icons, crypto.Crypto, host.Ser
     while host.Server.next() is .Some(q) {
         if Stale.take() { h.reload() catch { e => note(e.message) } }
         let path = q.url.split("?")[0].clone()
-        let answer = if path.starts_with("/api/blob/") { serve_blob(mut h, q, path["/api/blob/".len()..]) } else if path.starts_with("/api/icon/") && q.method == "GET" {
+        let answer = if path.starts_with("/api/blob/") { serve_blob(mut h, q, path["/api/blob/".len()..]) } else if path == "/api/icon" && q.method == "POST" {
             if !h.knows(token_of(q)) { refuse(401, "Sign in again") } else {
                 Icons.put(q)
                 continue
@@ -161,8 +159,11 @@ priv fn answer_requests(mut h: sync.Host) needs { Icons, crypto.Crypto, host.Ser
 }
 
 /// Follows the primary while this machine is a standby, and as the primary asks now and then whether it was replaced.
-priv fn follow(dir: str) needs { crypto.Crypto, fetch.Http, sync.Blobs, std.sys.Clock, std.sys.Fs, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Stdio, std.tasks.Tasks } {
+priv fn follow(c: Setting) needs { crypto.Crypto, fetch.Http, sync.Blobs, std.sys.Clock, std.sys.Fs, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Stdio, std.tasks.Tasks } {
+    let dir = c.dir.clone()
     let news: u64 = 0
+    // When it said last where it answers, and to which primary.
+    let (said_at, said_to) = (0i64, "")
     loop {
         let pause: u64 = 30_000
         try {
@@ -171,6 +172,13 @@ priv fn follow(dir: str) needs { crypto.Crypto, fetch.Http, sync.Blobs, std.sys.
                 if sync.me()? is .Some(me) && !s.id.is_empty() {
                     let did_change = if s.primary.device == me.device { sync.find_primary(mut s)? } else {
                         let did_sync = sync.run(mut s, me)?
+                        let url = address_of(c)
+                        if !url.is_empty() && (said_to != s.primary.device || said_at + sync.SERVING_MS < vault.now()) {
+                            // A primary from before this call does not know it.
+                            sync.say_serving(mut s, me, url) catch { t => if t.status != 404 { fail t } }
+                            said_at = vault.now()
+                            said_to = s.primary.device.clone()
+                        }
                         sync.fetch_files(mut s, me)?
                         // Then it waits for the next change, instead of asking again and again.
                         let (did_wait, now) = sync.wait_changes(mut s, me, news)?
@@ -201,8 +209,11 @@ priv fn run_tunnel(dir: str) needs { crypto.Crypto, fetch.Http, std.sys.Fs, std.
     loop { std.tasks.sleep(std.time.millis(86_400_000)) catch { std.tasks.Cancelled { .. } => return } }
 }
 
-/// `url` is only shown.
+/// `url` is where a proxy reaches it, if one does.
 priv struct Setting { priv dir: str, priv version: str, priv listen: str, priv url: str }
+
+/// Where other devices reach this server, or empty when it was not told.
+priv fn address_of(c: Setting) -> str needs { std.sys.Fs } { if !c.url.is_empty() { c.url.clone() } else if tunnel.hostname(c.dir) is .Some(name) { "https://$name" } else { "" } }
 
 /// `inkan serve [--listen ADDRESS] [--url URL]`
 priv fn serve(c: Setting) needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
@@ -222,7 +233,7 @@ priv fn serve(c: Setting) needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blob
             run_host(c, who)?,
             icon_worker(c.dir),
             icon_worker(c.dir),
-            follow(c.dir),
+            follow(c),
             run_tunnel(c.dir)?,
             wait_for_end()?,
         }
@@ -243,7 +254,8 @@ priv fn run_host(c: Setting, who: vault.Introduction) needs { Icons, crypto.Cryp
         let h = sync.Host.open(who, c.version, code) catch { e => fail failure(e.message) }
         updates.ready() catch { e => fail failure(e.message) }
         if h.state.id.is_empty() {
-            let shown = if !c.url.is_empty() { c.url.clone() } else if tunnel.hostname(c.dir) is .Some(name) { "https://$name" } else { "where your proxy or tunnel reaches this" }
+            let url = address_of(c)
+            let shown = if url.is_empty() { "where your proxy or tunnel reaches this" } else { url }
             note("\nOpen Inkan on your Mac or iPhone and create your vault:\n\n  Address     $shown\n  Setup code  $code\n")
         } else { note(if h.is_primary() { "This is the primary" } else { "This is a standby" }) }
         answer_requests(mut h)

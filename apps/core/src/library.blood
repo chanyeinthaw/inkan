@@ -110,7 +110,7 @@ priv struct SiteIcon { priv dir: str, priv host: str }
 @derive(std.Json)
 priv struct IconPath { priv path: str }
 
-priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
     IconPath { path: sync.site_icon(mut s, me, std.path.join(q.dir, "icons"), q.host) catch { sync.Trouble { message, .. } => fail vault.Problem { message } } }

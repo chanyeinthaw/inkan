@@ -60,6 +60,20 @@ pub fn device_list(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// Where a machine answers: as a standby, or as it says itself.
+priv fn known_url(s: App, id: str) -> str {
+    let standby = standby_url(s, id)
+    if !standby.is_empty() { return standby }
+    for x in s.servers { if x.device == id { return x.url.clone() } }
+    ""
+}
+
+/// The same, or what the owner typed.
+pub fn server_url(s: App, id: str) -> str {
+    let known = known_url(s, id)
+    if known.is_empty() { s.address.clone() } else { known }
+}
+
 pub fn device_detail(s: App, mut v: ui.View<Msg>) {
     if s.joiner.is_open || !s.joiner.name.is_empty() { return joiner_draw(s, mut v) }
     let .Some(d) = s.state.devices.get_view(s.selected) else { return }
@@ -68,6 +82,7 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
     let standby = standby_url(s, d.id)
     // Only a computer that runs the server can number the vault's items.
     let can_serve = d.kind == "cli" && !is_primary
+    let url = known_url(s, d.id)
     page_body(mut v) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
             tile(k, mut v, device_face(d.kind), 36.0)
@@ -77,9 +92,10 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
             fact(k, mut v, "mark", true, "Fingerprint", mark_of(d.sign), MONO)
             fact(k, mut v, "approves", false, "Approves", if d.is_approver { "Yes" } else { "No" }, SANS)
             if is_primary { fact(k, mut v, "primary", false, "Primary", host_of(s.state.primary.url), SANS) }
-            if !standby.is_empty() { fact(k, mut v, "standby", false, "Standby", host_of(standby), SANS) }
+            if !standby.is_empty() { fact(k, mut v, "standby", false, "Standby", host_of(standby), SANS) } else if can_serve { fact(k, mut v, "server", false, "Server", if url.is_empty() { "Not reachable" } else { host_of(url) }, SANS) }
         }
-        if can_serve && standby.is_empty() {
+        // Without the primary nobody says where a machine answers, and the owner has to.
+        if can_serve && url.is_empty() && !s.is_online {
             card(k, mut v, "serve") { mut v =>
                 row(k, mut v, "address", true) { mut v =>
                     line(mut v, "n", "Address", 13.0, SANS, k.ink)
@@ -88,9 +104,9 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
             }
         }
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            let is_ready = !is_busy(s) && (!s.address.trim().is_empty() || !standby.is_empty())
-            if can_serve && standby.is_empty() { button(k, mut v, "standby", "Add as Standby", 0, .No, .Hug, is_ready, .Standby { is_on: true }) }
-            if can_serve { button(k, mut v, "promote", "Make Primary", 0, .No, .Hug, is_ready, .Promote) }
+            let is_ready = !is_busy(s) && !server_url(s, d.id).trim().is_empty()
+            if can_serve && standby.is_empty() && !url.is_empty() { button(k, mut v, "standby", "Add as Standby", 0, .No, .Hug, is_ready, .Standby { is_on: true }) }
+            if can_serve && (!url.is_empty() || !s.is_online) { button(k, mut v, "promote", "Make Primary", 0, .No, .Hug, is_ready, .Promote) }
             if !standby.is_empty() { button(k, mut v, "end", "End Standby", 0, .No, .Hug, !is_busy(s), .Standby { is_on: false }) }
             if !is_primary && d.id != s.me { button(k, mut v, "remove", "Remove", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } }) }
         }

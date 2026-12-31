@@ -100,7 +100,7 @@ priv fn follow_task(path: str, news: std.sync.Channel<News>) needs { Native, cry
 pub struct SitePixels { pub site: str, pub pixels: Vec<u8> }
 
 /// Finds icons one after the other, apart from the jobs, so that nothing the owner does waits for them.
-priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>) needs { Native, crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     try { provide { host.Sqlite(path, false), db.Log } {
         loop {
             let site = sites.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -123,7 +123,7 @@ priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: s
     } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
 }
 
-priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, fetch.Http, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { sync.Trouble } {
+priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { sync.Trouble } {
     let .Some(me) = sync.me()? else { return "" }
     let s = vault.load() catch { e => fail sync.Trouble { message: e.message } }
     sync.site_icon(mut s, me, folder, site)?

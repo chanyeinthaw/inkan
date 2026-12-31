@@ -114,17 +114,17 @@ struct TrashPage: View {
         .listStyle(.plain).scrollContentBackground(.hidden)
         .environment(\.editMode, $editMode)
         .overlay { if entries.isEmpty { Text("Trash Is Empty").foregroundStyle(.secondary) } }
-        .background(Color.page.ignoresSafeArea())
-        .dock {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelecting {
                 HStack(spacing: 10) {
                     WideButton("Erase", look: .quiet) { erasing = chosen }
                     WideButton("Restore") { restore(chosen) }
                 }
                 .disabled(chosen.isEmpty)
-                .padding(.horizontal, 16).padding(.bottom, 8)
+                .padding(.horizontal, 16).padding(.vertical, 8).background(Color.page)
             }
         }
+        .onPage()
         .acting(action)
         .navigationTitle("Trash")
         .toolbar {

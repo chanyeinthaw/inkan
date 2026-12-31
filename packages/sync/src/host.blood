@@ -37,6 +37,8 @@ pub struct Host {
 priv const NONCE_MS: i64 = 120_000
 priv const SESSION_MS: i64 = 86_400_000
 priv const JOIN_MS: i64 = 900_000
+/// How often a server says that it is there.
+pub const SERVING_MS: i64 = 3_600_000
 priv const KEEP_MS: i64 = 2_592_000_000
 priv const MAX_WRONG_CODES: u64 = 10
 
@@ -137,6 +139,18 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
         "request" => std.json.encode(h.find_request(vault.read<Id>(body)?.id)?),
         "answer" => h.take_answer(vault.read<Carried>(body)?.signed)?,
         "revoke" => h.take_revoke(vault.read<Carried>(body)?.signed)?,
+        "serving" => {
+            let said = vault.read<Serving>(body)?.url
+            let url = clean_url(said) catch { t => fail fault(400, t.message) }
+            Desk.put("server", device, vault.now(), std.json.encode(Server { device: device.clone(), url }))?
+            std.json.encode(Empty {})
+        },
+        "servers" => {
+            h.need_approver(device)?
+            // Those that did not say so for a while are off.
+            Desk.remove_before("server", vault.now() - 2 * SERVING_MS)?
+            std.json.encode(Servers { servers: [vault.read<Server>(text)? for text in Desk.all("server")?] })
+        },
         "join.open" => {
             h.need_approver(device)?
             let id = vault.read<Id>(body)?.id

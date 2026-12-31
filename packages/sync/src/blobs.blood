@@ -157,17 +157,12 @@ pub fn fetch_blob(mut s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { 
 
 priv fn exchange_blob(mut s: vault.State, me: vault.Me, method: str, id: str, bytes: [u8]) -> Vec<u8> needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
     if !is_blob(id) { fail trouble(damaged()) }
-    exchange(mut s, me, method, "blob/$id", bytes, true)?
-}
-
-/// A call to the primary whose body or answer is bytes.
-pub fn exchange(mut s: vault.State, me: vault.Me, method: str, path: str, bytes: [u8], is_syncing: bool) -> Vec<u8> needs { crypto.Crypto, fetch.Http, vault.Log, Wire } fails { Trouble } {
     // A sync finds the primary and leaves a token that it takes.
-    if is_syncing { let _ = run(mut s, me)? }
+    let _ = run(mut s, me)?
     let kept = note("token")?
     let token = kept[(kept.find(" ") ?? 0) + 1..].clone()
     let url = s.primary.url.clone()
-    let r = fetch.Http.send(fetch.Request { method: method.clone(), url: "$url/api/$path", headers: [("authorization", "Bearer $token")], body: bytes.to_vec(), timeout_ms: BLOB_WAIT_MS, follow: false }) catch {
+    let r = fetch.Http.send(fetch.Request { method: method.clone(), url: "$url/api/blob/$id", headers: [("authorization", "Bearer $token")], body: bytes.to_vec(), timeout_ms: BLOB_WAIT_MS, follow: false }) catch {
         fetch.Failure { .. } => fail Trouble { message: unreachable(url).message, status: 0 }
     }
     if r.status != 200 {

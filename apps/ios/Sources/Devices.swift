@@ -134,11 +134,15 @@ private struct DeviceSheet: View {
     @State private var action = Action()
     @State private var isRemoving = false
     @State private var isPromoting = false
-    @State private var isAskingAddress = false
+    /// Where it says it answers, if it runs a server.
+    @State private var server: String?
+    /// Nobody says where a machine answers without the primary, and then the owner has to.
+    @State private var isOffline = false
     @State private var url = ""
 
     /// Only these can serve a vault, and so wait to take over.
-    private var canServe: Bool { (device.kind == .cli || device.kind == .mac) && !device.isPrimary }
+    private var canServe: Bool { device.kind == .cli && !device.isPrimary }
+    private var known: String? { device.url ?? server }
 
     var body: some View {
         FittedSheet {
@@ -152,17 +156,19 @@ private struct DeviceSheet: View {
                 Line("Can approve", device.isApprover ? "Yes" : "No")
                 if device.isPrimary { Line("Primary", device.url ?? "") }
                 if canServe {
-                    Toggle("Standby", isOn: .init { device.url != nil } set: { isOn in
-                        if isOn { (url, isAskingAddress) = ("", true) } else { run("End standby of \(device.name)") { try await $0.setStandby(device.id, url: "", keys: $1) } }
-                    })
-                    .tint(.green).padding(.horizontal, 16).frame(minHeight: 50).disabled(!vault.keys.isHere || device.isThis)
+                    Line("Server", known.map { $0.replacing("https://", with: "") } ?? "Not reachable")
+                    if let known, vault.keys.isHere {
+                        Toggle("Standby", isOn: .init { device.url != nil } set: { isOn in
+                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { try await $0.setStandby(device.id, url: isOn ? known : "", keys: $1) }
+                        })
+                        .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+                    }
                 }
             }
             if vault.keys.isHere, !device.isPrimary, !device.isThis {
                 HStack(spacing: 10) {
                     WideButton("Remove", look: .quiet) { isRemoving = true }
-                    // Only these can serve a vault.
-                    if device.kind == .cli || device.kind == .mac { WideButton("Make Primary") { isPromoting = true } }
+                    if canServe, known != nil || isOffline { WideButton("Make Primary") { isPromoting = true } }
                 }
             }
         }
@@ -171,17 +177,15 @@ private struct DeviceSheet: View {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { run("Remove \(device.name)") { try await $0.removeDevice(device.id, keys: $1) } }
         }
-        .alert("Address of \(device.name)", isPresented: $isAskingAddress) {
-            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+        .alert("Make \(device.name) the primary?", isPresented: $isPromoting) {
+            if known == nil { TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled() }
             Button("Cancel", role: .cancel) {}
-            Button("Turn On") { run("Make \(device.name) a standby") { try await $0.setStandby(device.id, url: address(url), keys: $1) } }.disabled(url.isEmpty)
+            Button("Make Primary") { run("Make \(device.name) the primary") { try await $0.promote(device.id, url: known ?? address(url), keys: $1) } }
         }
-        .alert("Address of \(device.name)", isPresented: $isPromoting) {
-            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Cancel", role: .cancel) {}
-            Button("Make Primary") { run("Make \(device.name) the primary") { try await $0.promote(device.id, url: address(url), keys: $1) } }
+        .task {
+            guard canServe, device.url == nil else { return }
+            do { server = try await vault.core.servers()[device.id] } catch { isOffline = true }
         }
-        .onAppear { url = device.url ?? "" }
     }
 
     private func run(_ reason: String, _ work: @escaping (Core, String) async throws -> Void) {

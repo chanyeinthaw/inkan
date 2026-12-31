@@ -196,7 +196,12 @@ pub unsafe extern "C" fn inkan_icon(host: *const u8, len: usize) -> u64 {
     let host = unsafe { slice(host, len) };
     reply(|| {
         let host = utf8(host)?.to_lowercase();
-        job::start(find(host))
+        job::start(async {
+            match tokio::time::timeout(Duration::from_secs(15), find(host)).await {
+                Ok(found) => found,
+                Err(_) => Err(failed("the site is too slow")),
+            }
+        })
     })
 }
 

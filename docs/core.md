@@ -115,6 +115,7 @@ Request = {
 | `join.approve` ⇅ | `link`, `can_approve`, `keys` | `{}` |
 | `device.remove` ⇅ | `id`, `keys` | `{}` |
 | `primary.promote` ⇅ | `id`, `url`, `keys` | `{}` |
+| `servers` ⇅ | | `{ servers: [{ device, url }] }`, the machines that run a server beside the primary, and where they answer |
 | `standby.set` ⇅ | `id`, `url`, `keys` | `{}`. An empty `url` ends it |
 | `phrase.change` ⇅ | `phrase`, `keys` | `{ keys }` |
 
