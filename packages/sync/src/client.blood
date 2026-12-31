@@ -22,7 +22,7 @@ priv fn set_note(key: str, value: str) needs { vault.Log } fails { Trouble } { v
 pub fn call_at<I: std.Json, O: std.Json>(url: str, path: str, token: str, input: I) -> O needs { Wire } fails { Trouble } {
     let a = Wire.post(url, "/api/$path", token, std.json.encode(input)) catch { Offline { message } => fail Trouble { message, status: 0 } }
     if a.status != 200 {
-        let said = std.json.decode<Refused>(a.body) catch { _ => Refused { error: "The server answered ${a.status}" } }
+        let said = std.json.decode<Refused>(a.body) catch { std.json.Bad { .. } => Refused { error: "The server answered ${a.status}" } }
         fail Trouble { message: said.error, status: a.status }
     }
     std.json.decode<O>(a.body) catch { _ => fail Trouble { message: "The server does not speak Inkan's language" } }
@@ -74,7 +74,8 @@ pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log
         for signed in found.proof {
             let id = (vault.read<vault.Item>(signed.text) catch { e => fail trouble(e) }).id
             if s.known.contains(id) { continue }
-            let item = s.check(signed, false) catch { _ => break }
+            let checked = try s.check(signed, false)
+            let .Ok(item) = checked else { break }
             let is_news = match item.body { .Epoch { .. } => true, .Primary { term, .. } => vault.is_newer(item.epoch, term, item.id, s.primary), _ => false }
             if !is_news { break }
             vault.Log.put([vault.Row { seq: 0, id, signed: signed.clone() }]) catch { e => fail trouble(e) }
@@ -85,7 +86,7 @@ pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log
 }
 
 /// Makes `device`, which answers at `url`, the primary. It has to be there to take over, or nothing changes.
-pub fn promote(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, url: str) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+pub fn promote(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, url: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     // The old primary passes on what it has, unless it is gone.
     let _ = run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
     if s.primary.device == device { return }

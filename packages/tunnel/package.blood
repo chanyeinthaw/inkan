@@ -1,0 +1,5 @@
+Package {
+    name: "tunnel"
+    src: "src"
+    deps: [Dep { name: "crypto" }, Dep { name: "fetch" }]
+}

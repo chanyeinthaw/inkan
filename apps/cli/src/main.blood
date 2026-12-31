@@ -6,5 +6,7 @@ pub const VERSION: str = "0.0.0"
 
 pub fn main() -> u8 {
     let args = provide { std.sys.SystemEnv } { std.os.args() }
-    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } { commands.run(VERSION, args) }
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } {
+        provide { std.sys.Env.Snapshot } { commands.run(VERSION, args) }
+    }
 }

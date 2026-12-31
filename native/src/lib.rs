@@ -7,7 +7,12 @@ mod http;
 #[cfg(feature = "host")]
 mod job;
 #[cfg(feature = "host")]
+mod qr;
+#[cfg(feature = "host")]
 mod sqlite;
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

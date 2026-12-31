@@ -111,7 +111,7 @@ priv layer Held.Live: Held {
 }
 
 /// `inkan keeper`, which other commands start.
-priv fn keep(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Failure } {
+priv fn keep(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     provide { host.Local.Live, Held.Live } {
         host.Local.start(socket_path(dir)) catch { e => fail failure(e.message) }
         race { serve_orders(), { watch_revokes(dir) } }
@@ -128,7 +128,7 @@ priv fn serve_orders() needs { host.Local, Held, std.sys.Clock } {
 
 /// Drops keys whose approval the owner ended, and ends when nothing is kept. While the primary cannot be reached,
 /// keys stay until their time is over.
-priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.tasks.Tasks } {
+priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
     loop {
         std.tasks.sleep(std.time.millis(3000)) catch { std.tasks.Cancelled { .. } => return }
@@ -147,8 +147,10 @@ priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held
                 ended
             }
         } catch {
+            // A removed device may not keep anything.
             sync.Trouble { message: _, status } => if status == 403 { kept } else { [] },
-            _ => [],
+            Failure { message } => { note(message); [] },
+            e => { note("The database does not work: $e"); [] },
         }
         for request in gone { let _ = Held.answer(.Drop { request: request.clone() }, now) }
     }

@@ -93,7 +93,7 @@ priv fn read_secret(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fai
     text
 }
 
-/// Runs a command and answers the exit code.
+/// Runs a command and answers the exit code. `main` provides `std.sys.Env.Snapshot`, because the server's tasks share it.
 pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
     let command = args.get_cloned(0) ?? "help"
     let rest = if args.is_empty() { args.clone() } else { args.slice(1, args.len()) }
@@ -115,7 +115,7 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                             let w = read_words(rest)?
                             provide { host.Sqlite("$dir/inkan.db", false) } { db.prepare()? }
                             let listen = w.one("--listen")
-                            serve(dir, version, if listen.is_empty() { ADDRESS } else { listen }, w.one("--url"))?
+                            serve(Setting { dir: dir.clone(), version: version.clone(), listen: if listen.is_empty() { ADDRESS } else { listen }, url: w.one("--url") })?
                             return 0
                         }
                         let code = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
@@ -148,7 +148,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
     match command {
         "join" => { join(w)?; return 0 },
         "tunnel" => { set_tunnel(w, dir)?; return 0 },
-        "restore" => { restore(w.need(0, "a backup file")?, dir)?; return 0 },
+        "restore" => { restore(w.need(0, "a backup file")?)?; return 0 },
         "leave" => {
             sync.forget()?
             note("This computer forgot the vault. Remove it from the vault in the app, too")
@@ -333,7 +333,7 @@ priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<st
 }
 
 /// `inkan join URL`
-priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
     let s = vault.load()?
     if !s.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
     let link = sync.start_joining(sync.clean_url(w.need(0, "the address of your vault")?)?, if w.has("--name") { w.one("--name") } else { computer_name() }, "cli")?
@@ -373,8 +373,7 @@ priv fn backup(h: Here, file: str) needs { vault.Log, std.sys.Fs, std.sys.Stdio 
 }
 
 /// Fills this computer with a backup, to serve it. The phrase then lets a Mac or iPhone in.
-priv fn restore(file: str, dir: str) needs { crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, sync.Trouble, vault.Problem } {
-    let _ = dir
+priv fn restore(file: str) needs { crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     if !vault.load()?.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
     let text = std.sys.Fs.read_text(file) catch { _ => fail failure("Cannot read $file") }
     let b = std.json.decode<Backup>(text) catch { _ => fail failure("$file is not a backup of Inkan") }

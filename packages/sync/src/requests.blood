@@ -41,6 +41,10 @@ priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto
 /// is left out.
 pub fn tickets(mut s: vault.State, me: vault.Me) -> Vec<Ticket> needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     let list = call<Empty, AskedList>(mut s, me, "requests", Empty {})?.requests
+    // An agent may ask for an entry that was just made elsewhere.
+    let is_new = false
+    for a in list { if (try vault.read<approval.Request>(a.request.text)).ok() is .Some(r) { is_new = is_new || !r.is_known(s) } }
+    if is_new { let _ = run(mut s, me)? }
     let out: Vec<Ticket> = []
     for a in list { out.push(read_ticket(s, a, vault.now()) catch { vault.Problem { .. } => continue }) }
     out
@@ -65,6 +69,7 @@ pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket need
     if link.kind != "r" { fail Trouble { message: "This link does not ask for approval" } }
     let a = call<Id, Asked>(mut s, me, "request", Id { id: link.id.clone() })?
     try {
+        if !vault.read<approval.Request>(a.request.text)?.is_known(s) { let _ = run(mut s, me) catch { t => fail vault.problem(t.message) } }
         if approval.link_mark(a.request)? != link.mark { fail vault.problem("This link is for another request") }
         read_ticket(s, a, vault.now())?
     } catch { e => fail trouble(e) }

@@ -158,7 +158,12 @@ fn verify(public: &[u8], domain: &[u8], text: &[u8], signature: &[u8]) -> Result
 
 fn phrase(text: &[u8]) -> Result<Mnemonic, Failure> {
     let words = utf8(text)?.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
-    Mnemonic::parse_in(Language::English, words).map_err(|e| failed(&e.to_string()))
+    Mnemonic::parse_in(Language::English, words).map_err(|e| match e {
+        bip39::Error::BadWordCount(_) => failed("A recovery phrase has 12, 15, 18, 21 or 24 words"),
+        bip39::Error::UnknownWord(at) => failed(&format!("Word {} is not in the word list", at + 1)),
+        bip39::Error::InvalidChecksum => failed("These words do not belong together. Check them and their order"),
+        _ => failed("This is not a recovery phrase"),
+    })
 }
 
 /// 12 new words.

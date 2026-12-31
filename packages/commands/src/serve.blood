@@ -94,7 +94,7 @@ priv fn answer_requests(mut h: sync.Host) needs { crypto.Crypto, host.Server, sy
 }
 
 /// Follows the primary while this machine is a standby, and as the primary asks now and then whether it was replaced.
-priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire, Stale, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
     loop {
         let pause: u64 = 30_000
@@ -127,15 +127,18 @@ priv fn follow(dir: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Wire
 }
 
 /// Keeps the tunnel up, when there is one.
-priv fn run_tunnel(dir: str) needs { crypto.Crypto, fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+priv fn run_tunnel(dir: str) needs { crypto.Crypto, fetch.Http, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Failure } {
     if tunnel.hostname(dir).is_some() { return tunnel.run(dir) catch { e => fail failure(e.message) } }
     loop { std.tasks.sleep(std.time.millis(86_400_000)) catch { std.tasks.Cancelled { .. } => return } }
 }
 
+/// `url` is only shown.
+priv struct Setting { priv dir: str, priv version: str, priv listen: str, priv url: str }
+
 /// `inkan serve [--listen ADDRESS] [--url URL]`
-priv fn serve(dir: str, version: str, listen: str, url: str) needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    provide { std.sys.Env.Snapshot, host.Server.Live, Stale.Live } {
-        let who = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+priv fn serve(c: Setting) needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    provide { host.Server.Live, Stale.Live } {
+        let who = provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log } {
             let mine = sync.me() catch { t => fail failure(t.message) }
             let me = mine ?? (sync.new_me() catch { t => fail failure(t.message) })
             let s = vault.load() catch { e => fail failure(e.message) }
@@ -143,13 +146,13 @@ priv fn serve(dir: str, version: str, listen: str, url: str) needs { crypto.Cryp
             if !s.id.is_empty() { let _ = sync.find_primary(mut s) catch { t => { note(t.message); false } } }
             vault.introduce(me, computer_name(), "cli") catch { e => fail failure(e.message) }
         } catch { Failure { message } => fail failure(message), e => fail failure("The database does not open: $e") }
-        let port = host.Server.start(listen) catch { e => fail failure(e.message) }
-        note("Listening on ${listen.split(":")[0]}:$port")
+        let port = host.Server.start(c.listen) catch { e => fail failure(e.message) }
+        note("Listening on ${c.listen.split(":")[0]}:$port")
         race {
             host.Server.run() catch { e => fail failure(e.message) },
-            run_host(dir, who, version, url)?,
-            follow(dir),
-            run_tunnel(dir)?,
+            run_host(c, who)?,
+            follow(c.dir),
+            run_tunnel(c.dir)?,
             wait_for_end()?,
         }
     }
@@ -163,13 +166,13 @@ priv fn wait_for_end() needs { std.sys.Signals } fails { Failure } {
 }
 
 /// Opens the vault as a server, says what it is, and answers requests.
-priv fn run_host(dir: str, who: vault.Introduction, version: str, url: str) needs { crypto.Crypto, host.Ffi, host.Server, sync.Blobs, Stale, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
-    provide { host.Sqlite("$dir/inkan.db", false), db.Log, db.Desk } {
+priv fn run_host(c: Setting, who: vault.Introduction) needs { crypto.Crypto, host.Ffi, host.Server, sync.Blobs, Stale, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log, db.Desk } {
         let code = setup_code()?
-        let h = sync.Host.open(who, version, code) catch { e => fail failure(e.message) }
+        let h = sync.Host.open(who, c.version, code) catch { e => fail failure(e.message) }
         updates.ready() catch { e => fail failure(e.message) }
         if h.state.id.is_empty() {
-            let shown = if !url.is_empty() { url } else if tunnel.hostname(dir) is .Some(name) { "https://$name" } else { "where your proxy or tunnel reaches this" }
+            let shown = if !c.url.is_empty() { c.url.clone() } else if tunnel.hostname(c.dir) is .Some(name) { "https://$name" } else { "where your proxy or tunnel reaches this" }
             note("\nOpen Inkan on your Mac or iPhone and create your vault:\n\n  Address     $shown\n  Setup code  $code\n")
         } else { note(if h.is_primary() { "This is the primary" } else { "This is a standby" }) }
         answer_requests(mut h)

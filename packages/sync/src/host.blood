@@ -21,6 +21,9 @@ pub struct Host {
     pub version: str
     /// Empty once the vault is set up.
     pub setup_code: str
+    /// It got the vault from a backup and is not in it. Then it serves the owner, who comes with the phrase to recover
+    /// and makes it the primary.
+    priv is_restored: bool = false
     priv log: str
     priv last: u64
     priv news: u64 = 1
@@ -50,6 +53,7 @@ pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host
 /// Reads the log again, after this machine synced as a device.
 pub fn Host.reload(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     h.state = vault.load()?
+    h.is_restored = !h.state.id.is_empty() && !h.state.devices.contains(h.me.device)
     if h.is_primary() { h.begin()? }
 }
 
@@ -74,11 +78,8 @@ priv fn Host.begin(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault
     vault.Log.put(missing)?
 }
 
-/// Whether this machine is the one that numbers items. Before the setup it waits to become that. One that got the
-/// vault from a backup is not in it, and serves the owner who comes with the phrase to recover.
-pub fn Host.is_primary(h: Host) -> bool {
-    h.state.id.is_empty() || h.state.primary.device == h.me.device || !h.state.devices.contains(h.me.device)
-}
+/// Whether this machine is the one that numbers items. Before the setup it waits to become that.
+pub fn Host.is_primary(h: Host) -> bool { h.state.id.is_empty() || h.state.primary.device == h.me.device || h.is_restored }
 
 priv struct Fault { priv status: u32, priv message: str }
 
@@ -343,7 +344,7 @@ priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } f
     std.json.encode(Empty {})
 }
 
-priv fn Host.joined(h: Host, id: str) -> Joined needs { Desk, std.sys.Clock } fails { Fault, vault.Problem } {
+priv fn Host.joined(h: Host, id: str) -> Joined needs { Desk } fails { Fault, vault.Problem } {
     let .Some(text) = Desk.get("join", id)? else { fail fault(404, "This link is not valid anymore") }
     Joined { sealed: vault.read<Asking>(text)?.answered }
 }

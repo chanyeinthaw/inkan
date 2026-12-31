@@ -27,6 +27,13 @@ pub struct Request {
     pub site: str = ""
 }
 
+/// Whether this device has all the entries that a request is about.
+pub fn Request.is_known(r: Request, s: vault.State) -> bool {
+    for x in r.reads { if s.version(x.entry, x.field, x.change).is_none() && !s.erased.contains(x.entry) { return false } }
+    for x in r.writes { if !s.entries.contains(x.entry) && !s.erased.contains(x.entry) { return false } }
+    true
+}
+
 @derive(std.Json)
 pub struct Unlocked { pub change: str, pub field: str, pub box: str }
 

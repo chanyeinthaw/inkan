@@ -56,7 +56,7 @@ pub fn State.new() -> State {
 }
 
 /// Why an item is not taken. The one who sent it does not try again.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Refusal { Damaged, OtherVault, UnknownAuthor, BadSignature, NotAllowed, Removed, Replaced, Erased }
 
 /// Before the name of an encrypted field: what its value looks like, so that agents know without reading it.
