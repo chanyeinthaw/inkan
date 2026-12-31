@@ -150,8 +150,8 @@ priv fn drop_owner_items(mut s: vault.State, sent: Push, refused: Vec<str>) need
     s = vault.load()?
 }
 
-/// Forgets refused items when this device can tell why: their author was removed, or their entry erased. Answers whether
-/// others are left. Those stay, because a hacked primary could empty the vault here otherwise.
+/// Removal only invalidates unsent edits. An accepted version may still be needed by a restore.
+/// Keep unexplained refusals and report them to the caller.
 priv fn drop_refused(mut s: vault.State, sent: Push, refused: Vec<str>) -> bool needs { vault.Log } fails { vault.Problem } {
     let dropped: Vec<str> = []
     let is_left = false
@@ -159,7 +159,7 @@ priv fn drop_refused(mut s: vault.State, sent: Push, refused: Vec<str>) -> bool 
         let item = vault.read<vault.Item>(signed.text)?
         if !refused.contains(item.id) || !s.known.contains(item.id) { continue }
         let is_out = s.devices.get_view(item.by) is .Some(d) && d.is_removed
-        if is_out || s.erased.contains(vault.entry_of(item)) { dropped.push(item.id.clone()) } else { is_left = true }
+        if (is_out && !vault.Log.is_settled(item.id)?) || s.erased.contains(vault.entry_of(item)) { dropped.push(item.id.clone()) } else { is_left = true }
     }
     if !dropped.is_empty() {
         vault.Log.remove(dropped)?
