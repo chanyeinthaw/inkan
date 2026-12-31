@@ -23,6 +23,8 @@ pub shareable service Crypto {
     /// Up to 64 KB.
     fn random(len: u32) -> Vec<u8> fails { Failure }
     fn sha256(data: [u8]) -> Vec<u8> fails { Failure }
+    /// A 32-byte key from a PIN and a random salt. It is slow on purpose.
+    fn slow_key(secret: str, salt: [u8]) -> Vec<u8> fails { Failure }
 
     /// Encrypts with a 32-byte key. `header` is authenticated and has to be the same to open it.
     fn seal(key: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }

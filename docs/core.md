@@ -10,11 +10,22 @@ uint64_t inkan_buf_len(uint64_t handle);
 uint64_t inkan_buf_take(uint64_t handle, uint8_t *out, size_t cap);
 ```
 
-`input` is JSON. The handle gives a status byte and then the reply: with status 0 it is JSON, otherwise a message for people. A call blocks, and those marked ⇅ also use the network, so call from a background thread.
+`input` is JSON. The handle gives a status byte and then the reply: with status 0 it is JSON, otherwise a message for people. Handle 0 means that the core itself broke. A call blocks, and those marked ⇅ also use the network, so call from a background thread.
 
 The core keeps nothing between calls. Every input has `dir`, a folder for `inkan.db` and files, which the app creates. Calls on one folder may run at the same time.
 
 `keys` is what Touch ID or Face ID protects: the vault and owner secrets, in base64. The app gets them from `vault.create`, `vault.recover`, `join.poll` or `phrase.change`, keeps them only in the Secure Enclave's file (`apple/Enclave.swift`), and passes them to calls that need them. Nothing else in a reply is worth protecting, except `values` and phrases.
+
+## Building
+
+`scripts/core.sh ios|sim|mac` builds on a Mac, with Rust and Clang from Xcode, into `apps/core/bin/<target>`:
+
+- `libinkan_core.a` and `libinkan_native.a`, which are linked together
+- `inkan_core.h`, and `module.modulemap` for `import InkanCore`
+
+The iPhone app links them with `INKAN_CORE="apps/core/bin/sim/libinkan_core.a apps/core/bin/sim/libinkan_native.a" scripts/ios-app.sh sim`.
+
+The extension has the same calls as WebAssembly, except `file.add` and `file.open`.
 
 ## Calls
 
@@ -25,6 +36,7 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 | Call | Input | Reply |
 | --- | --- | --- |
 | `status` | | `{ stage, device?, name?, url?, primary?, epoch }`. `stage` is `new`, `joining`, `ready` or `removed` |
+| `forget` | | `{}`. Forgets a vault that this device was removed from, or stops joining one. `vault.create`, `vault.recover` and `join.start` do this too, unless the device is in a vault |
 | `keys.renew` | `keys` | `{ keys }`. When `status` has a higher `epoch` than when the app kept its keys, the phrase was changed on another device: open the old keys, renew them and keep the new ones |
 | `phrase.new` | | `{ words: [12] }` |
 | `phrase.words` | | `{ words: [2048] }`, for suggestions |
@@ -39,7 +51,7 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 | Call | Input | Reply |
 | --- | --- | --- |
 | `sync` ⇅ | | `{ has_changed }` |
-| `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too |
+| `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too. New requests and devices that want to join are changes as well |
 | `entries` | | `{ entries: [Entry] }`, with trash |
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
@@ -103,8 +115,10 @@ Request = {
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `ask` ⇅ | `id`, `names`, `site`, `hours` | `{ request, link }` |
-| `ask.poll` ⇅ | `request` | `{ state, values?, hours }` |
+| `ask` ⇅ | `id`, `names`, `site` | `{ request, link }`. `request` is a text with the secret that opens the answer: keep it in memory only |
+| `ask.poll` ⇅ | `request` | `{ state, values?, hours, until? }`. Asking again after an approval tells whether it was revoked |
 | `ask.write` ⇅ | `id`, `fields: [{ name, value }]`, `site` | `{ request, link }`. `ask.poll` tells when it is done |
 | `ask.vault` ⇅ | | `{ request, link }`, for the PIN |
-| `ask.vault.poll` ⇅ | `request` | `{ state, keys? }`, the vault secret only |
+| `ask.vault.poll` ⇅ | `request` | `{ state, keys? }`, the vault secret only. Calls that read take it as `keys` |
+| `pin.lock` | `pin`, `keys` | `{ locked }`, the keys encrypted under the PIN |
+| `pin.open` | `pin`, `locked` | `{ is_right, keys? }` |

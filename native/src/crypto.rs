@@ -205,6 +205,23 @@ pub extern "C" fn inkan_random(len: u32) -> u64 {
     })
 }
 
+/// A key from a short secret, by Argon2id with 64 MB and 3 passes, which makes guessing slow.
+///
+/// # Safety
+/// Each pointer must address its given length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn inkan_slow_key(secret: *const u8, secret_len: usize, salt: *const u8, salt_len: usize) -> u64 {
+    let (secret, salt) = unsafe { (slice(secret, secret_len), slice(salt, salt_len)) };
+    reply(|| {
+        let params = argon2::Params::new(65536, 3, 1, Some(32)).map_err(|e| failed(&e.to_string()))?;
+        let mut key = vec![0; 32];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password_into(secret, salt, &mut key)
+            .map_err(|e| failed(&e.to_string()))?;
+        Ok(key)
+    })
+}
+
 /// # Safety
 /// `data` must address its given length.
 #[unsafe(no_mangle)]

@@ -10,6 +10,7 @@ pub layer Crypto: crypto.Crypto needs { Ffi } {
     }
     fn random(len: u32) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.random(len))? }
     fn sha256(data: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.sha256(data))? }
+    fn slow_key(secret: str, salt: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.slow_key(std.bytes.of_str(secret), salt))? }
     fn seal(key: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.seal(key, data, header))? }
     fn open(key: [u8], sealed: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.open(key, sealed, header))? }
     fn box_public(secret: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.box_public(secret))? }

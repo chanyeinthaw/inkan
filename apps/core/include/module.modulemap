@@ -1,0 +1,4 @@
+module InkanCore {
+    header "inkan_core.h"
+    export *
+}

@@ -1,0 +1,19 @@
+/// The vault as a library, for the iPhone app. `docs/core.md` describes it. The browser extension has the same calls,
+/// with layers of its own.
+Package {
+    name: "core"
+    src: "src"
+    deps: [
+        Dep { name: "approval" }
+        Dep { name: "crypto" }
+        Dep { name: "db", caps: [.Clock] }
+        Dep { name: "fetch" }
+        Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "logins", caps: [.Random] }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sync" }
+        Dep { name: "vault" }
+    ]
+    ffi: Ffi { symbols: ["inkan_*"] }
+}

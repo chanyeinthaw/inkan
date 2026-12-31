@@ -1,0 +1,92 @@
+/// The calls by name. Each opens what it needs and keeps nothing.
+namespace core
+
+@derive(Copy, std.Json)
+pub struct Nothing {}
+
+priv fn read<T: std.Json>(input: str) -> T fails { vault.Problem } {
+    std.json.decode<T>(input) catch { e => fail vault.problem("The app sent something that is not valid: $e") }
+}
+
+priv fn encode<T: std.Json>(reply: T) -> str { std.json.encode(reply) }
+
+/// Note that this device was told that it is out.
+priv const REMOVED: str = "removed"
+
+/// Answers a call that needs no files, with JSON.
+pub fn call(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem } {
+    answer(name, input) catch {
+        sync.Trouble { message, status } => {
+            if sync.Trouble.is_removed(sync.Trouble { message: message.clone(), status }) { vault.Log.set_note(REMOVED, "1")? }
+            fail vault.Problem { message }
+        },
+        crypto.Failure { message } => fail vault.Problem { message },
+        vault.Problem { message } => fail vault.Problem { message },
+    }
+}
+
+priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem, sync.Trouble, crypto.Failure } {
+    match name {
+        "status" => encode(status()?),
+        "forget" => encode(forget()?),
+        "keys.renew" => encode(renew_keys(read(input)?)?),
+        "phrase.new" => encode(new_phrase()?),
+        "phrase.words" => encode(phrase_words()?),
+        "phrase.check" => encode(check_phrase(read(input)?)?),
+        "phrase.change" => encode(change_phrase(read(input)?)?),
+        "vault.create" => encode(create(read(input)?)?),
+        "vault.recover" => encode(recover(read(input)?)?),
+        "join.start" => encode(start_joining(read(input)?)?),
+        "join.poll" => encode(poll_joining()?),
+        "join.open" => encode(open_join(read(input)?)?),
+        "join.approve" => encode(approve_join(read(input)?)?),
+        "sync" => encode(sync_now()?),
+        "wait" => encode(wait()?),
+        "entries" => encode(entries()?),
+        "entry.save" => encode(save_entry(read(input)?)?),
+        "entry.read" => encode(read_entry(read(input)?)?),
+        "entry.trash" => encode(set_trashed(read(input)?, true)?),
+        "entry.untrash" => encode(set_trashed(read(input)?, false)?),
+        "entry.erase" => encode(erase_entry(read(input)?)?),
+        "entry.agents" => encode(set_agents(read(input)?)?),
+        "entry.history" => encode(history(read(input)?)?),
+        "entry.rollback" => encode(roll_back(read(input)?)?),
+        "file.remove" => encode(remove_file(read(input)?)?),
+        "generate" => encode(generate(read(input)?)?),
+        "otp.code" => encode(one_time_code(read(input)?)?),
+        "match" => encode(match_page(read(input)?)?),
+        "requests" => encode(requests()?),
+        "request.open" => encode(open_request(read(input)?)?),
+        "request.values" => encode(request_values(read(input)?)?),
+        "request.answer" => encode(answer_request(read(input)?)?),
+        "request.revoke" => encode(revoke_request(read(input)?)?),
+        "devices" => encode(devices()?),
+        "device.remove" => encode(remove_device(read(input)?)?),
+        "primary.promote" => encode(promote(read(input)?)?),
+        "standby.set" => encode(set_standby(read(input)?)?),
+        "ask" => encode(ask(read(input)?)?),
+        "ask.write" => encode(ask_write(read(input)?)?),
+        "ask.vault" => encode(ask_vault()?),
+        "ask.poll" => encode(poll_ask(read(input)?)?),
+        "ask.vault.poll" => encode(poll_vault(read(input)?)?),
+        "pin.lock" => encode(lock_with_pin(read(input)?)?),
+        "pin.open" => encode(open_with_pin(read(input)?)?),
+        _ => fail vault.problem("The core does not know the call $name"),
+    }
+}
+
+priv fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
+    let found = sync.me() catch { t => fail vault.Problem { message: t.message } }
+    let .Some(me) = found else { fail vault.problem("This device is not in a vault") }
+    me
+}
+
+/// The keys that an app kept, renewed when another device changed the phrase. An extension with a PIN has only the
+/// vault secret, which cannot be renewed.
+priv fn keys_of(s: vault.State, me: vault.Me, text: str) -> vault.Keys needs { crypto.Crypto } fails { vault.Problem } {
+    let bytes = vault.unbase64(text)?
+    if bytes.len() != crypto.VAULT_SECRET { return s.renew(me, vault.Keys.from_text(text)?)? }
+    let public = crypto.Crypto.box_public(bytes) catch { crypto.Failure { message } => fail vault.Problem { message } }
+    if public != s.owners[s.epoch()].box { fail vault.problem("The recovery phrase was changed. Turn the PIN on again") }
+    vault.Keys { vault: bytes, owner: [] }
+}

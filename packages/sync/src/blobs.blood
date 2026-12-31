@@ -124,7 +124,7 @@ priv fn exchange_blob(mut s: vault.State, me: vault.Me, method: str, id: str, by
         fetch.Failure { .. } => fail Trouble { message: unreachable(url).message, status: 0 }
     }
     if r.status != 200 {
-        let said = std.json.decode<Refused>(r.text()) catch { _ => Refused { error: "The server answered ${r.status}" } }
+        let said = std.json.decode<Refused>(r.text()) catch { std.json.Bad { .. } => Refused { error: "The server answered ${r.status}" } }
         fail Trouble { message: said.error, status: r.status.to_u32() }
     }
     r.body.clone()

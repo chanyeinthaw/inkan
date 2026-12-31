@@ -1,0 +1,217 @@
+/// Requests, for the device that answers and for the one that asks.
+namespace core
+
+@derive(std.Json)
+priv struct Request {
+    priv id: str
+    priv device: str
+    priv device_kind: str
+    priv at: i64
+    priv want: str
+    priv titles: Vec<str>
+    @std.Json(omit_empty) priv entry: Option<str> = .None
+    priv fields: Vec<str>
+    priv command: str
+    priv folder: str
+    priv site: str
+    priv hours: u64
+    priv state: str
+    @std.Json(omit_empty) priv until: Option<i64> = .None
+    @std.Json(omit_empty) priv answered_at: Option<i64> = .None
+}
+
+priv fn state_of(o: sync.Outcome) -> str {
+    match o { .Waiting => "waiting", .Approved => "approved", .Denied => "denied", .Revoked => "revoked", .Expired => "expired" }
+}
+
+priv fn request_of(s: vault.State, t: sync.Ticket) -> Request {
+    let r = t.request
+    let touched: Vec<(str, str)> = [(x.entry.clone(), x.field.clone()) for x in r.reads]
+    for w in r.writes { touched.push((w.entry.clone(), w.field.clone())) }
+    let entries: Vec<str> = []
+    let fields: Vec<str> = []
+    for x in touched {
+        if !entries.contains(x.0) { entries.push(x.0.clone()) }
+        if !fields.contains(x.1) { fields.push(x.1.clone()) }
+    }
+    let titles: Vec<str> = []
+    let hours: u64 = 0
+    for id in entries {
+        let .Some(e) = s.entries.get_view(id) else { continue }
+        titles.push(e.open("title"))
+        hours = std.num.max(hours, vault.cache_hours(e.open("agents")))
+    }
+    let (device, device_kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
+    let is_answered = t.answered_at > 0
+    Request {
+        id: r.id.clone(), device, device_kind, at: t.at, want: r.want.clone(), titles, entry: if entries.len() == 1 { .Some(entries[0].clone()) } else { .None },
+        fields, command: r.command.clone(), folder: r.folder.clone(), site: r.site.clone(), hours: if is_answered { t.hours } else { hours },
+        state: state_of(t.outcome), until: if t.outcome == .Approved && t.hours > 0 { .Some(t.until()) } else { .None },
+        answered_at: if is_answered { .Some(t.answered_at) } else { .None }
+    }
+}
+
+@derive(std.Json)
+priv struct Requests { priv waiting: Vec<Request>, priv cached: Vec<Request>, priv past: Vec<Request> }
+
+priv fn requests() -> Requests needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    let out = Requests { waiting: [], cached: [], past: [] }
+    for t in sync.tickets(mut s, need_me()?)? {
+        let r = request_of(s, t)
+        if t.outcome == .Waiting { out.waiting.push(r) } else if t.is_cached(vault.now()) { out.cached.push(r) } else { out.past.push(r) }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Linked { priv link: str }
+
+priv fn open_request(q: Linked) -> Request needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    // What it asks for may be newer than what is here.
+    let _ = sync.run(mut s, me)?
+    let t = sync.open_request(mut s, me, sync.read_link(q.link)?)?
+    request_of(s, t)
+}
+
+priv fn find_ticket(mut s: vault.State, me: vault.Me, id: str) -> sync.Ticket needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    for t in sync.tickets(mut s, me)? { if t.request.id == id { return t.clone() } }
+    fail vault.problem("This request does not exist")
+}
+
+@derive(std.Json)
+priv struct OpenWrites { priv id: str, priv keys: str }
+
+/// What a request would write. Its versions are not in the vault yet, but they are encrypted as if they were.
+priv fn request_values(q: OpenWrites) -> Values needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let r = find_ticket(mut s, me, q.id)?.request
+    let keys = keys_of(s, me, q.keys)?
+    let values: Vec<vault.Plain> = []
+    for w in r.writes {
+        let v = vault.Version { id: w.id.clone(), by: r.device.clone(), at: r.at, base: [], value: w.value.clone(), origin: w.id.clone() }
+        let value: str = if v.value.sealed.is_empty() { (v.value.open ?? "").clone() } else { s.open(w.entry, w.field, v, s.field_key(keys, w.entry, w.field, v)?)? }
+        values.push(vault.Plain { name: w.field.clone(), value })
+    }
+    Values { values }
+}
+
+@derive(std.Json)
+priv struct Answer { priv id: str, priv is_approved: bool, priv hours: u64 = 0, priv keys: Option<str> = .None }
+
+priv fn answer_request(q: Answer) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let r = find_ticket(mut s, me, q.id)?.request
+    if !q.is_approved { sync.deny_request(mut s, me, r)? } else {
+        let .Some(keys) = q.keys else { fail vault.problem("Approving needs the vault's keys") }
+        let _ = sync.run(mut s, me)?
+        sync.approve_request(mut s, me, keys_of(s, me, keys)?, r, q.hours)?
+    }
+    Nothing {}
+}
+
+priv fn revoke_request(q: Ref) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    sync.revoke_request(mut s, need_me()?, q.id)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct Asked { priv request: str, priv link: str }
+
+@derive(std.Json)
+priv struct Ask { priv id: str, priv names: Vec<str>, priv site: str }
+
+/// Asks for the current versions of an entry's fields, after a sync that brings them.
+priv fn ask(q: Ask) -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    let reads = approval.reads_of(s, q.id, q.names)?
+    if reads.is_empty() { fail vault.problem("There is nothing to ask for") }
+    send_request(mut s, me, approval.ask(s, me, reads, [], "", "", q.site)?)?
+}
+
+@derive(std.Json)
+priv struct AskWrite { priv id: str, priv fields: Vec<vault.Plain>, priv site: str }
+
+priv fn ask_write(q: AskWrite) -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    if q.fields.is_empty() { fail vault.problem("There is nothing to change") }
+    send_request(mut s, me, approval.ask(s, me, [], approval.writes_of(s, q.id, [vault.text_of(f.name, f.value) for f in q.fields])?, "", "", q.site)?)?
+}
+
+priv fn ask_vault() -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    send_request(mut s, me, approval.ask(s, me, [], [], "", "", "")?)?
+}
+
+/// `request` holds the secret that opens the answer, so the caller keeps it in memory and gives it back.
+priv fn send_request(mut s: vault.State, me: vault.Me, p: approval.Pending) -> Asked needs { crypto.Crypto, sync.Wire, vault.Log } fails { sync.Trouble } {
+    let link = sync.send_request(mut s, me, p)?
+    Asked { request: std.json.encode(p), link }
+}
+
+@derive(std.Json)
+priv struct Poll { priv request: str }
+
+@derive(std.Json)
+priv struct Polled {
+    priv state: str
+    @std.Json(omit_empty) priv values: Option<Vec<vault.Plain>> = .None
+    priv hours: u64 = 0
+    @std.Json(omit_empty) priv until: Option<i64> = .None
+}
+
+/// Where a request stands, with its answer when it was approved and not revoked.
+priv struct Standing { priv state: str, priv answer: Option<approval.Answer> = .None }
+
+priv fn standing_of(mut s: vault.State, me: vault.Me, p: approval.Pending) -> Standing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let id = p.request.id.clone()
+    let a = sync.call<sync.Id, sync.Asked>(mut s, me, "request", sync.Id { id: id.clone() })?
+    if a.revoke is .Some(signed) {
+        let _ = approval.read_revoke(s, id, signed)?
+        return Standing { state: "revoked" }
+    }
+    let .Some(signed) = a.answer else { return Standing { state: if a.at + approval.WAIT_MS < vault.now() { "expired" } else { "waiting" } } }
+    let answer = approval.read_answer(s, id, signed)?
+    if answer.approved { Standing { state: "approved", answer: .Some(answer) } } else { Standing { state: "denied" } }
+}
+
+priv fn poll_ask(q: Poll) -> Polled needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let p = read<approval.Pending>(q.request)?
+    let found = standing_of(mut s, me, p)?
+    let .Some(answer) = found.answer else { return Polled { state: found.state.clone() } }
+    // What an approver wrote for this device is there after a sync.
+    if p.request.want == "write" { let _ = sync.run(mut s, me)? }
+    let values: Vec<vault.Plain> = []
+    for key in p.keys(answer)? { values.push(vault.Plain { name: key.read.field.clone(), value: key.open(s)? }) }
+    Polled {
+        state: found.state.clone(), values: .Some(values), hours: answer.hours,
+        until: if answer.hours > 0 { .Some(answer.at + answer.hours.to_i64() * 3_600_000) } else { .None }
+    }
+}
+
+@derive(std.Json)
+priv struct PolledVault {
+    priv state: str
+    @std.Json(omit_empty) priv keys: Option<str> = .None
+}
+
+priv fn poll_vault(q: Poll) -> PolledVault needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    let p = read<approval.Pending>(q.request)?
+    let found = standing_of(mut s, need_me()?, p)?
+    let .Some(answer) = found.answer else { return PolledVault { state: found.state.clone() } }
+    PolledVault { state: found.state.clone(), keys: .Some(vault.base64(p.vault_secret(answer)?)) }
+}

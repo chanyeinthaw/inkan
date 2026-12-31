@@ -1,0 +1,99 @@
+/// The C side of the library: one call that takes a name and JSON, and answers with a buffer handle.
+namespace core
+
+pub shareable extern service Replies {
+    /// Keeps a reply until the caller takes it with `inkan_buf_take`.
+    fn put(status: u32, data: [u8]) -> u64 = "inkan_buf_put";
+}
+
+/// Every call has the folder that holds the database and files.
+@derive(std.Json)
+priv struct Place { priv dir: str }
+
+@export("inkan_call") pub fn inkan_call(name: [u8], input: [u8]) -> u64 {
+    provide { std.sys.Host, host.Ffi, native.Ffi, Replies } {
+        provide { native.Crypto, host.Http } {
+            let done: str = answer_here(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(input)) catch { e => {
+                return Replies.put(1, std.bytes.of_str(e.message))
+            } }
+            Replies.put(0, std.bytes.of_str(done))
+        }
+    }
+}
+
+/// Opens the vault in the call's folder and answers from there.
+priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.Http, host.Ffi, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { vault.Problem } {
+    let dir = read<Place>(input)?.dir
+    try {
+        provide { host.Sqlite(std.path.join(dir, "inkan.db"), false) } {
+            provide { db.Log, sync.Http, sync.Folder(std.path.join(dir, "blobs")) } {
+                db.prepare()?
+                match name {
+                    "sync" | "wait" => {
+                        let done = call(name, input)?
+                        send_files()?
+                        done
+                    },
+                    "file.add" => encode(add_file(read(input)?)?),
+                    "file.open" => encode(open_file(read(input)?)?),
+                    _ => call(name, input)?,
+                }
+            }
+        }
+    } catch {
+        vault.Problem { message } => fail vault.Problem { message },
+        _ => fail vault.problem("The database does not open"),
+    }
+}
+
+priv fn send_files() needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    sync.send_files(mut s, need_me()?)?
+}
+
+@derive(std.Json)
+priv struct NewFile { priv id: str, priv path: str, priv name: str }
+
+@derive(std.Json)
+priv struct AddedFile { priv file: str }
+
+/// Adds a file and sends it when the primary is there. Otherwise the next sync does.
+priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let content = std.sys.Fs.read(q.path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read ${q.name}") }
+    let s = vault.load()?
+    let file = sync.add_file(mut s, me, q.id, q.name, content)?
+    sync.send_files(mut s, me)?
+    AddedFile { file }
+}
+
+@derive(std.Json)
+priv struct OpenFile { priv id: str, priv file: str, priv keys: str }
+
+@derive(std.Json)
+priv struct OpenedFile { priv path: str }
+
+/// Decrypts a file into the app's temporary folder.
+priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    let content = sync.read_file(mut s, me, keys_of(s, me, q.keys)?, q.id, q.file) catch {
+        sync.Trouble { message, .. } => fail vault.Problem { message },
+        vault.Problem { message } => fail vault.Problem { message },
+    }
+    let name = match s.entries.get_view(q.id) { .Some(e) => match sync.file_note(e, "file:${q.file}") { .Some(about) => about.name.clone(), .None => "" }, .None => "" }
+    let folder = std.path.join(std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "inkan"), q.file)
+    let path = std.path.join(folder, safe_name(name))
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(path, content)?
+    } catch { std.sys.IoError { .. } => fail vault.problem("Cannot save $name") }
+    OpenedFile { path }
+}
+
+/// Another device chose the name, which must not lead out of the folder.
+priv fn safe_name(name: str) -> str {
+    let parts = name.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if last.is_empty() || last == "." || last == ".." { "file" } else { last }
+}

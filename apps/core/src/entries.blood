@@ -1,0 +1,198 @@
+/// Reading and changing entries.
+namespace core
+
+@derive(std.Json)
+priv struct EntryField {
+    priv name: str
+    @std.Json(omit_empty) priv open: Option<str> = .None
+    priv is_sealed: bool
+}
+
+@derive(std.Json)
+priv struct EntryFile { priv id: str, priv name: str, priv size: u64 }
+
+@derive(std.Json)
+priv struct Entry {
+    priv id: str
+    priv kind: str
+    priv title: str
+    priv key: str
+    priv username: str
+    priv hint: str
+    priv urls: Vec<str>
+    priv tags: Vec<str>
+    priv agents: str
+    priv is_trashed: bool
+    priv changed_at: i64
+    priv fields: Vec<EntryField>
+    priv files: Vec<EntryFile>
+    priv conflicts: Vec<str>
+    priv versions: u64
+}
+
+@derive(std.Json)
+priv struct Entries { priv entries: Vec<Entry> }
+
+priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem } { Entries { entries: [entry_of(e) for e in vault.load()?.entries.values()] } }
+
+priv fn lines_of(e: vault.Entry, field: str) -> Vec<str> { [l.clone() for l in e.open(field).lines() if !l.trim().is_empty()] }
+
+priv fn entry_of(e: vault.Entry) -> Entry {
+    let agents = e.open("agents")
+    let out = Entry {
+        id: e.id.clone(), kind: e.open("kind"), title: e.open("title"), key: e.open("key"), username: e.open("username"), hint: e.open("hint"),
+        urls: lines_of(e, "urls"), tags: lines_of(e, "tags"), agents: if agents.is_empty() { "ask" } else { agents },
+        is_trashed: e.is_trashed(), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0
+    }
+    for name in e.fields.keys() {
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        out.versions += f.versions.len()
+        for v in f.versions { out.changed_at = std.num.max(out.changed_at, v.at) }
+        if sync.file_note(e, name) is .Some(about) { out.files.push(EntryFile { id: name["file:".len()..].clone(), name: about.name.clone(), size: about.size }) }
+        if (vault.is_open_field(name) && !name.starts_with(vault.FORMAT)) || name.starts_with("file:") { continue }
+        let .Some(v) = f.current() else { continue }
+        // One that was emptied is not there anymore.
+        if v.value.sealed.is_empty() && v.value.open == .Some("") { continue }
+        out.fields.push(EntryField { name: name.clone(), open: v.value.open.clone(), is_sealed: !v.value.sealed.is_empty() })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Ref { priv id: str }
+
+@derive(std.Json)
+priv struct Save { priv id: Option<str> = .None, priv fields: Vec<vault.Plain> }
+
+priv fn save_entry(q: Save) -> Ref needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    if q.id is .Some(id) {
+        for f in q.fields { s.edit(me, id, f.name, f.value)? }
+        return Ref { id: id.clone() }
+    }
+    for needed in ["kind", "title"] {
+        if !q.fields.any({ f => f.name == needed && !f.value.trim().is_empty() }) { fail vault.problem("An entry needs a $needed") }
+    }
+    Ref { id: s.add(me, [vault.text_of(f.name, f.value) for f in q.fields if !f.value.is_empty()])? }
+}
+
+@derive(std.Json)
+priv struct ReadEntry { priv id: str, priv names: Vec<str>, priv version: Option<str> = .None, priv keys: str }
+
+@derive(std.Json)
+priv struct Values { priv values: Vec<vault.Plain> }
+
+priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    let keys: Option<vault.Keys> = .Some(keys_of(s, need_me()?, q.keys)?)
+    let values: Vec<vault.Plain> = []
+    for name in q.names { values.push(vault.Plain { name: name.clone(), value: s.reveal(keys, q.id, name, q.version)? }) }
+    Values { values }
+}
+
+priv fn set_trashed(q: Ref, is_trashed: bool) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let s = vault.load()?
+    s.set_trashed(need_me()?, q.id, is_trashed)?
+    Nothing {}
+}
+
+priv fn erase_entry(q: Ref) -> Nothing needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    s.erase(need_me()?, q.id)?
+    vault.Log.remove(vault.items_of(q.id)?)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct SetAgents { priv id: str, priv agents: str, priv keys: str }
+
+priv fn set_agents(q: SetAgents) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    s.set_agents(me, keys_of(s, me, q.keys)?, q.id, q.agents)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct EntryVersion {
+    priv id: str
+    priv field: str
+    priv at: i64
+    priv device: str
+    @std.Json(omit_empty) priv open: Option<str> = .None
+    priv is_current: bool
+    priv is_conflict: bool
+}
+
+@derive(std.Json)
+priv struct History { priv versions: Vec<EntryVersion> }
+
+/// All versions of all fields, the latest first.
+priv fn history(q: Ref) -> History needs { vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    let .Some(e) = s.entries.get_view(q.id) else { fail vault.problem("It does not exist") }
+    let versions: Vec<EntryVersion> = []
+    for field in e.fields.keys() {
+        let .Some(f) = e.fields.get_view(field) else { continue }
+        let current = match f.current() { .Some(v) => v.id.clone(), .None => "" }
+        for v in f.versions {
+            let device = match s.devices.get_view(v.by) { .Some(d) => d.name.clone(), .None => "" }
+            versions.push(EntryVersion {
+                id: v.id.clone(), field: field.clone(), at: v.at, device, open: v.value.open.clone(),
+                is_current: v.id == current, is_conflict: f.heads.len() > 1 && f.heads.contains(v.id)
+            })
+        }
+    }
+    versions.sort_by { a, b => if a.at > b.at { Ordering.Less } else if a.at < b.at { Ordering.Greater } else { Ordering.Equal } }
+    History { versions }
+}
+
+@derive(std.Json)
+priv struct RollBack { priv id: str, priv field: str, priv version: str }
+
+priv fn roll_back(q: RollBack) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let s = vault.load()?
+    s.restore(need_me()?, q.id, q.field, q.version)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct FileRef { priv id: str, priv file: str }
+
+priv fn remove_file(q: FileRef) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let s = vault.load()?
+    s.edit(need_me()?, q.id, "file:${q.file}", "")?
+    Nothing {}
+}
+
+@derive(Copy, std.Json)
+priv struct Generate { priv length: u64, priv has_numbers: bool, priv has_symbols: bool }
+
+@derive(std.Json)
+priv struct Generated { priv password: str }
+
+priv fn generate(q: Generate) -> Generated needs { std.sys.Random } fails { vault.Problem } {
+    Generated { password: logins.generate(logins.Options { length: q.length, has_numbers: q.has_numbers, has_symbols: q.has_symbols }) catch { _ => fail vault.problem("No randomness") } }
+}
+
+@derive(std.Json)
+priv struct Address { priv address: str }
+
+@derive(std.Json)
+priv struct Code { priv code: str, priv seconds_left: u64 }
+
+priv fn one_time_code(q: Address) -> Code needs { std.sys.Clock } fails { vault.Problem } {
+    let c = try { logins.code(logins.parse(q.address)?, vault.now().to_u64())? } catch { _ => fail vault.problem("This is not a one-time code") }
+    Code { code: c.code.clone(), seconds_left: c.seconds_left }
+}
+
+@derive(std.Json)
+priv struct Page { priv page: str }
+
+@derive(std.Json)
+priv struct Matches { priv entries: Vec<str> }
+
+priv fn match_page(q: Page) -> Matches needs { vault.Log } fails { vault.Problem } {
+    Matches { entries: [e.id.clone() for e in vault.load()?.entries.values() if e.open("kind") == "login" && !e.is_trashed() && logins.matches(e.open("urls"), q.page)] }
+}

@@ -1,0 +1,177 @@
+/// Getting into a vault, and staying in it.
+namespace core
+
+@derive(std.Json)
+priv struct Status {
+    priv stage: str
+    @std.Json(omit_empty) priv device: Option<str> = .None
+    @std.Json(omit_empty) priv name: Option<str> = .None
+    @std.Json(omit_empty) priv url: Option<str> = .None
+    @std.Json(omit_empty) priv primary: Option<str> = .None
+    priv epoch: u64 = 0
+}
+
+priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Trouble } {
+    let .Some(me) = sync.me()? else { return Status { stage: "new" } }
+    if sync.is_joining()? { return Status { stage: "joining", device: .Some(me.device.clone()) } }
+    let s = vault.load()?
+    let .Some(d) = s.devices.get_view(me.device) else { return Status { stage: "new" } }
+    let is_out = d.is_removed || vault.Log.note(REMOVED)? == .Some("1")
+    Status {
+        stage: if is_out { "removed" } else { "ready" }, device: .Some(d.id.clone()), name: .Some(d.name.clone()),
+        url: .Some(s.primary.url.clone()), primary: .Some(s.primary.device.clone()), epoch: s.epoch()
+    }
+}
+
+/// Forgets a vault that this device was removed from, or stops joining one.
+priv fn forget() -> Nothing needs { vault.Log } fails { vault.Problem, sync.Trouble } {
+    sync.forget()?
+    vault.Log.set_note(REMOVED, "")?
+    vault.Log.set_note(NEWS, "")?
+    Nothing {}
+}
+
+/// Clears what an earlier try or a vault that removed this device left here.
+priv fn start_over() needs { vault.Log } fails { vault.Problem, sync.Trouble } {
+    if status()?.stage == "ready" { fail vault.problem("This device is in a vault already") }
+    let _ = forget()?
+}
+
+@derive(std.Json)
+priv struct Keyed { priv keys: str }
+
+priv fn renew_keys(q: Keyed) -> Keyed needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    Keyed { keys: keys_of(vault.load()?, need_me()?, q.keys)?.to_text() }
+}
+
+@derive(std.Json)
+priv struct Words { priv words: Vec<str> }
+
+priv fn new_phrase() -> Words needs { crypto.Crypto } fails { crypto.Failure } { Words { words: crypto.Crypto.new_phrase()?.split(" ") } }
+
+priv fn phrase_words() -> Words needs { crypto.Crypto } fails { crypto.Failure } { Words { words: crypto.Crypto.words()?.lines() } }
+
+@derive(std.Json)
+priv struct Phrase { priv phrase: str }
+
+priv fn check_phrase(q: Phrase) -> Nothing needs { crypto.Crypto } fails { vault.Problem } {
+    let _ = vault.phrase_keys(q.phrase)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct NewPhrase { priv phrase: str, priv keys: str }
+
+/// The change is in the vault once it is written here, so its keys are answered even when it could not be sent yet.
+priv fn change_phrase(q: NewPhrase) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let new = vault.phrase_keys(q.phrase)?
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    s.change_phrase(keys_of(s, me, q.keys)?, new)?
+    let _ = sync.run(mut s, me) catch { sync.Trouble { .. } => false }
+    Keyed { keys: new.to_text() }
+}
+
+@derive(std.Json)
+priv struct Create { priv url: str, priv code: str, priv phrase: str, priv name: str, priv kind: str }
+
+priv fn create(q: Create) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let keys = vault.phrase_keys(q.phrase)?
+    let url = sync.clean_url(q.url)?
+    start_over()?
+    let _ = sync.create(url, q.code, keys, q.name, q.kind)?
+    Keyed { keys: keys.to_text() }
+}
+
+@derive(std.Json)
+priv struct Recover { priv url: str, priv phrase: str, priv name: str, priv kind: str }
+
+priv fn recover(q: Recover) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let keys = vault.phrase_keys(q.phrase)?
+    let url = sync.clean_url(q.url)?
+    start_over()?
+    let _ = sync.recover(url, keys, q.name, q.kind)?
+    Keyed { keys: keys.to_text() }
+}
+
+@derive(std.Json)
+priv struct Join { priv url: str, priv name: str, priv kind: str }
+
+@derive(std.Json)
+priv struct Joining { priv link: str, priv fingerprint: str }
+
+priv fn start_joining(q: Join) -> Joining needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble, crypto.Failure } {
+    let url = sync.clean_url(q.url)?
+    start_over()?
+    let link = sync.start_joining(url, q.name, q.kind)?
+    Joining { link, fingerprint: vault.fingerprint(crypto.Crypto.sign_public(vault.unbase64(need_me()?.sign)?)?)? }
+}
+
+@derive(std.Json)
+priv struct Joined {
+    priv is_done: bool
+    @std.Json(omit_empty) priv keys: Option<str> = .None
+}
+
+priv fn poll_joining() -> Joined needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    let .Some(done) = sync.finish_joining(mut s)? else { return Joined { is_done: false } }
+    Joined { is_done: true, keys: match done.keys { .Some(k) => .Some(k.to_text()), .None => .None } }
+}
+
+@derive(Copy, std.Json)
+priv struct Changed { priv has_changed: bool }
+
+priv fn sync_now() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    Changed { has_changed: sync.run(mut s, need_me()?)? }
+}
+
+/// Note of the primary's number of requests and joins that this device saw last.
+priv const NEWS: str = "news"
+
+priv fn wait() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let at = sync.next_push()?
+    let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
+    let heard = sync.call<sync.Wait, sync.News>(mut s, me, "wait", sync.Wait { log: at.log, after: at.after, news: seen })?
+    vault.Log.set_note(NEWS, "${heard.news}")?
+    if !heard.has_items { return Changed { has_changed: heard.news != seen } }
+    // Another call may have changed the vault while this one waited.
+    s = vault.load()?
+    let has_changed = sync.run(mut s, me)?
+    Changed { has_changed: has_changed || heard.news != seen }
+}
+
+@derive(std.Json)
+priv struct LockPin { priv pin: str, priv keys: str }
+
+@derive(std.Json)
+priv struct Locked { priv locked: str }
+
+/// Encrypts the vault secret under a PIN: `salt (16) || seal(slow key, secret, "pin")`.
+priv fn lock_with_pin(q: LockPin) -> Locked needs { crypto.Crypto } fails { vault.Problem, crypto.Failure } {
+    let locked = crypto.Crypto.random(16)?
+    let sealed = crypto.Crypto.seal(crypto.Crypto.slow_key(q.pin, locked)?, vault.unbase64(q.keys)?, std.bytes.of_str("pin"))?
+    for b in sealed { locked.push(b) }
+    Locked { locked: vault.base64(locked) }
+}
+
+@derive(std.Json)
+priv struct OpenPin { priv pin: str, priv locked: str }
+
+@derive(std.Json)
+priv struct OpenedPin {
+    priv is_right: bool
+    @std.Json(omit_empty) priv keys: Option<str> = .None
+}
+
+priv fn open_with_pin(q: OpenPin) -> OpenedPin needs { crypto.Crypto } fails { vault.Problem, crypto.Failure } {
+    let locked = vault.unbase64(q.locked)?
+    if locked.len() < 16 { fail vault.problem("The PIN's data is damaged") }
+    let key = crypto.Crypto.slow_key(q.pin, locked.slice(0, 16))?
+    let secret = crypto.Crypto.open(key, locked.slice(16, locked.len()), std.bytes.of_str("pin")) catch { crypto.Failure { .. } => return OpenedPin { is_right: false } }
+    OpenedPin { is_right: true, keys: .Some(vault.base64(secret)) }
+}

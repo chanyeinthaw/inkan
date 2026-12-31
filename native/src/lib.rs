@@ -7,8 +7,6 @@ mod http;
 #[cfg(feature = "host")]
 mod job;
 #[cfg(feature = "host")]
-mod qr;
-#[cfg(feature = "host")]
 mod sqlite;
 
 use std::collections::HashMap;

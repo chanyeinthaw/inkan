@@ -1,0 +1,87 @@
+/// The devices of the vault.
+namespace core
+
+@derive(std.Json)
+priv struct Device {
+    priv id: str
+    priv name: str
+    priv kind: str
+    priv fingerprint: str
+    priv is_approver: bool
+    priv is_this: bool
+    priv is_primary: bool
+    /// Where it answers, when it is the primary or a standby.
+    @std.Json(omit_empty) priv url: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Devices { priv devices: Vec<Device> }
+
+priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    let me = need_me()?
+    let out: Vec<Device> = []
+    for d in s.devices.values() {
+        if d.is_removed { continue }
+        let is_primary = d.id == s.primary.device
+        let url: Option<str> = if is_primary { .Some(s.primary.url.clone()) } else { .None }
+        for b in s.primary.standbys { if b.device == d.id { url = .Some(b.url.clone()) } }
+        out.push(Device {
+            id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), fingerprint: vault.fingerprint(d.sign)?,
+            is_approver: d.is_approver, is_this: d.id == me.device, is_primary, url
+        })
+    }
+    Devices { devices: out }
+}
+
+@derive(std.Json)
+priv struct Newcomer { priv name: str, priv kind: str, priv fingerprint: str }
+
+priv fn open_join(q: Linked) -> Newcomer needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    let who = sync.open_join(mut s, need_me()?, sync.read_link(q.link)?)?
+    Newcomer { name: who.name.clone(), kind: who.kind.clone(), fingerprint: vault.fingerprint(vault.unbase64(who.sign)?)? }
+}
+
+@derive(std.Json)
+priv struct ApproveJoin { priv link: str, priv can_approve: bool, priv keys: str }
+
+priv fn approve_join(q: ApproveJoin) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    sync.approve_join(mut s, me, keys_of(s, me, q.keys)?, sync.read_link(q.link)?, q.can_approve)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct KeyedRef { priv id: str, priv keys: str }
+
+priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    s.remove_device(keys_of(s, me, q.keys)?, q.id)?
+    let _ = sync.run(mut s, me)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct PlaceDevice { priv id: str, priv url: str, priv keys: str }
+
+priv fn promote(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    sync.promote(mut s, me, keys_of(s, me, q.keys)?, q.id, sync.clean_url(q.url)?)?
+    Nothing {}
+}
+
+priv fn set_standby(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let url = if q.url.is_empty() { "" } else { sync.clean_url(q.url)? }
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    s.set_standby(keys_of(s, me, q.keys)?, q.id, url)?
+    let _ = sync.run(mut s, me)?
+    Nothing {}
+}
