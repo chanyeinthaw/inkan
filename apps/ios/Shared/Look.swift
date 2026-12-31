@@ -115,8 +115,8 @@ struct RowButton: View {
     init(_ name: String, _ icon: String, action: @escaping () -> Void) { (self.name, self.icon, self.action) = (name, icon, action) }
 
     var body: some View {
-        IconButton(name, icon, side: 19, action: action).foregroundStyle(.secondary).buttonStyle(.plain)
-            .frame(width: 32, height: 38).contentShape(.rect)
+        Button(action: action) { Icon(name: icon, side: 19).foregroundStyle(.secondary).frame(width: 32, height: 38).contentShape(.rect) }
+            .buttonStyle(.plain).accessibilityLabel(name)
     }
 }
 
@@ -162,7 +162,7 @@ struct EntryTile: View {
             case .login: Text(entry.title.prefix(1).uppercased()).fontWeight(.semibold).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
             case .card: Icon(name: "card").foregroundStyle(Color.link)
             case .note: Icon(name: "note").foregroundStyle(.green)
-            case .secret: Icon(name: "secrets").foregroundStyle(Color(red: 0.77, green: 0.54, blue: 0.1))
+            case .secret, .pair: Icon(name: "secrets").foregroundStyle(Color(red: 0.77, green: 0.54, blue: 0.1))
             }
         }
         .iconTile()
@@ -195,6 +195,7 @@ extension EntryKind {
         case .card: "Card"
         case .note: "Note"
         case .secret: "Secret"
+        case .pair: "Secret Pair"
         }
     }
 
@@ -203,7 +204,7 @@ extension EntryKind {
         case .login: "globe"
         case .card: "card"
         case .note: "note"
-        case .secret: "secrets"
+        case .secret, .pair: "secrets"
         }
     }
 }

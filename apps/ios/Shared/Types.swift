@@ -4,14 +4,15 @@ import Foundation
 
 nonisolated enum Stage: String, Codable { case new, joining, ready, removed }
 nonisolated enum DeviceKind: String, Codable { case mac, iphone, cli, `extension` }
-nonisolated enum EntryKind: String, Codable, CaseIterable { case login, card, note, secret }
+nonisolated enum EntryKind: String, Codable, CaseIterable { case login, secret, pair, card, note }
 
 nonisolated struct Status: Codable, Equatable {
     var stage: Stage
     var device: String?
     var name: String?
     var url: String?
-    var isOffline: Bool
+    /// Counts how often the phrase was changed.
+    var epoch: Int
 }
 
 nonisolated struct Entry: Codable, Identifiable, Hashable {
@@ -44,6 +45,8 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     var versions: Int
 
     func has(_ field: String) -> Bool { fields.contains { $0.name == field } }
+    /// What a sealed field looks like, which agents may read.
+    func format(_ field: String) -> String { fields.first { $0.name == "format:\(field)" }?.open ?? "" }
 }
 
 /// What agents may do with an entry: `ask`, `cache:<hours>` or `unattended:<device>,<device>`.
@@ -90,7 +93,7 @@ nonisolated struct Version: Codable, Identifiable, Hashable {
 }
 
 nonisolated struct Request: Codable, Identifiable, Hashable {
-    enum Want: String, Codable { case read, vault }
+    enum Want: String, Codable { case read, write, vault }
     enum State: String, Codable { case waiting, approved, denied, revoked, expired }
 
     var id: String
@@ -100,6 +103,8 @@ nonisolated struct Request: Codable, Identifiable, Hashable {
     var want: Want
     var titles: [String]
     var entry: String?
+    /// What a `write` changes.
+    var fields: [String]
     var command: String
     var folder: String
     var site: String

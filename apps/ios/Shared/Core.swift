@@ -35,6 +35,8 @@ nonisolated struct Core: Sendable {
     // MARK: Setup
 
     func status() async throws -> Status { try await call("status") }
+    /// Turns keys from before the phrase was changed into the new ones.
+    func renew(keys: String) async throws -> String { try await (call("keys.renew", ["keys": keys]) as Keyed).keys }
     func newPhrase() async throws -> [String] { try await (call("phrase.new") as Words).words }
     func words() async throws -> [String] { try await (call("phrase.words") as Words).words }
     func check(phrase: String) async throws { try await run("phrase.check", ["phrase": phrase]) }
@@ -108,6 +110,9 @@ nonisolated struct Core: Sendable {
 
     func requests() async throws -> Requests { try await call("requests") }
     func openRequest(_ link: String) async throws -> Request { try await call("request.open", ["link": link]) }
+
+    /// What a `write` request would write.
+    func values(_ request: String, keys: String) async throws -> [Value] { try await (call("request.values", ["id": request, "keys": keys]) as Values).values }
 
     func approve(_ id: String, hours: Int, keys: String) async throws {
         try await run("request.answer", ["id": id, "is_approved": true, "hours": hours, "keys": keys])

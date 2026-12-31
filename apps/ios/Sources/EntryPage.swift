@@ -11,6 +11,8 @@ func fieldName(_ name: String) -> String {
     case "title": "Name"
     case "trashed": "Trash"
     case _ where name.hasPrefix("file:"): "File"
+    case _ where name.hasPrefix("part:"): String(name.dropFirst(5))
+    case _ where name.hasPrefix("format:"): "\(fieldName(String(name.dropFirst(7)))) Format"
     default: name.capitalized
     }
 }
@@ -46,7 +48,10 @@ struct EntryPage: View {
             Card {
                 if !entry.key.isEmpty { open("Key", entry.key) }
                 if !entry.username.isEmpty { open("Username", entry.username) }
-                ForEach(sealed(entry), id: \.self) { SealedLine(entry: entry, field: $0) }
+                ForEach(sealed(entry), id: \.self) { field in
+                    SealedLine(entry: entry, field: field)
+                    if !entry.format(field).isEmpty { Line("Format", entry.format(field)) }
+                }
             }
             if !entry.urls.isEmpty || !entry.files.isEmpty || !entry.tags.isEmpty {
                 Card {
@@ -64,7 +69,7 @@ struct EntryPage: View {
         }
         .acting(action)
         .navigationTitle(entry.title)
-        .toolbar { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } }
+        .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .edit(let values): EntryForm(entry: entry, values: values)
@@ -113,19 +118,18 @@ struct EntryPage: View {
             action.run { file = try await vault.core.openFile(entry.id, item.id, keys: vault.keys.open("Open \(item.name)")) }
         } label: { Line(item.name, item.size.formatted(.byteCount(style: .file)), icon: "clip") }
         .buttonStyle(.plain)
-        .contextMenu { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } }
+        .contextMenu { if vault.keys.isHere { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } } }
     }
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         if entry.isTrashed {
             Button("Restore") { action.run { try await vault.change { try await $0.untrash(entry.id) } } }
-            if vault.keys.isHere { Button("Erase", role: .destructive) { isErasing = true } }
+            Button("Erase", role: .destructive) { isErasing = true }
         } else {
             Button("Edit") {
                 action.run {
                     let names = sealed(entry)
-                    // Without keys, as on a device that cannot approve, sealed fields can only be written.
-                    sheet = .edit(names.isEmpty || !vault.keys.isHere ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
+                    sheet = .edit(names.isEmpty ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
                 }
             }
             Button("Add File") { isImporting = true }

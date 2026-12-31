@@ -209,11 +209,11 @@ struct SearchField: View {
             .onTapGesture { isFocused = true }
             .glassEffect(.regular.interactive(), in: .capsule)
             if isInUse {
-                IconButton("End Search", "x") {
+                Button {
                     text = ""
                     isFocused = false
-                }
-                .buttonStyle(.plain).frame(width: 48, height: 48).contentShape(.circle)
+                } label: { Icon(name: "x").frame(width: 48, height: 48).contentShape(.circle) }
+                .buttonStyle(.plain).accessibilityLabel("End Search")
                 .glassEffect(.regular.interactive(), in: .circle)
             }
         }
