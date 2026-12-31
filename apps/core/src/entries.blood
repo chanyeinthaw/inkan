@@ -185,16 +185,6 @@ priv fn remove_file(q: FileRef) -> Nothing needs { crypto.Crypto, vault.Log, std
     Nothing {}
 }
 
-@derive(Copy, std.Json)
-priv struct Generate { priv length: u64, priv has_numbers: bool, priv has_symbols: bool }
-
-@derive(std.Json)
-priv struct Generated { priv password: str }
-
-priv fn generate(q: Generate) -> Generated needs { std.sys.Random } fails { vault.Problem } {
-    Generated { password: logins.generate(logins.Options { length: q.length, has_numbers: q.has_numbers, has_symbols: q.has_symbols }) catch { _ => fail vault.problem("No randomness") } }
-}
-
 @derive(std.Json)
 priv struct Address { priv address: str }
 

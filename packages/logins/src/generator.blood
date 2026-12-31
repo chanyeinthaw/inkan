@@ -5,35 +5,92 @@ pub struct Options {
     pub length: u64 = 20
     pub has_numbers: bool = true
     pub has_symbols: bool = true
+    /// Leaves out characters that are mistaken for each other: `I l 1 O 0`.
+    pub avoids_lookalikes: bool = false
+    /// At least this many digits and symbols, when they are on.
+    pub min_numbers: u64 = 1
+    pub min_symbols: u64 = 1
 }
 
-/// Reject incomplete draws so every valid password is equally likely.
+priv const LOWER: str = "abcdefghijklmnopqrstuvwxyz"
+priv const UPPER: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+priv const DIGITS: str = "0123456789"
+priv const SYMBOLS: str = "!@#$%^&*-_=+?"
+
+/// A number below `n`, every one as likely as the others.
+pub fn below(n: u64) -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    // Draws that fall in the uneven part at the end are thrown away.
+    let limit = 4_294_967_296 - 4_294_967_296 % n
+    loop {
+        let bytes = std.sys.Random.bytes(4)?
+        let x = bytes[0].to_u64() * 16_777_216 + bytes[1].to_u64() * 65_536 + bytes[2].to_u64() * 256 + bytes[3].to_u64()
+        if x < limit { return x % n }
+    }
+}
+
+priv fn without_lookalikes(set: str, is_on: bool) -> str {
+    if !is_on { return set.clone() }
+    let out = ""
+    for i in 0..set.len() {
+        let c = set.byte(i)
+        if c != 'I' && c != 'l' && c != '1' && c != 'O' && c != '0' && c != 'o' { out.push(set[i..i + 1]) }
+    }
+    out
+}
+
+priv fn one_of(set: str) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let at = below(set.len())?
+    set[at..at + 1].clone()
+}
+
+/// A password of letters, and digits and symbols if they are on. The minimums are met, and the rest is drawn from
+/// all that is allowed. Where the characters go is drawn too.
 pub fn generate(options: Options) -> str needs { std.sys.Random } fails { std.os.Errno } {
     let length = std.num.clamp(options.length, 8, 128)
-    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    if options.has_numbers { alphabet.push("0123456789") }
-    if options.has_symbols { alphabet.push("!@#$%^&*-_=+?") }
-    let limit = 256 - 256 % alphabet.len()
-    loop {
-        let password = ""
-        let letter = false
-        let number = false
-        let symbol = false
-        while password.len() < length {
-            let bytes = std.sys.Random.bytes(length)?
-            for b in bytes {
-                if b.to_u64() >= limit { continue }
-                let i = b.to_u64() % alphabet.len()
-                let c = alphabet.byte(i)
-                if std.text.is_ascii_alpha(c) { letter = true }
-                else if std.text.is_ascii_digit(c) { number = true }
-                else { symbol = true }
-                password.push(alphabet[i..i + 1])
-                if password.len() == length { break }
-            }
-        }
-        if letter && (!options.has_numbers || number) && (!options.has_symbols || symbol) {
-            return password
-        }
+    let letters = without_lookalikes("$LOWER$UPPER", options.avoids_lookalikes)
+    let digits = if options.has_numbers { without_lookalikes(DIGITS, options.avoids_lookalikes) } else { "" }
+    let symbols = if options.has_symbols { SYMBOLS.clone() } else { "" }
+    let all = "$letters$digits$symbols"
+    let chars: Vec<str> = []
+    let numbers = if options.has_numbers { std.num.min(options.min_numbers, length / 3) } else { 0 }
+    let marks = if options.has_symbols { std.num.min(options.min_symbols, length / 3) } else { 0 }
+    for _ in 0..numbers { chars.push(one_of(digits)?) }
+    for _ in 0..marks { chars.push(one_of(symbols)?) }
+    // A letter always, so that it also fits where a site wants one.
+    chars.push(one_of(letters)?)
+    while chars.len() < length { chars.push(one_of(all)?) }
+    // Fisher–Yates.
+    let i = chars.len() - 1
+    while i > 0 {
+        let j = below(i + 1)?
+        let held = chars[i].clone()
+        chars[i] = chars[j].clone()
+        chars[j] = held
+        i -= 1
     }
+    std.text.join(chars, "")
+}
+
+@derive(Copy)
+pub struct Phrase {
+    pub count: u64 = 5
+    pub is_capitalized: bool = true
+    pub has_number: bool = false
+}
+
+/// Words drawn from `list`, joined by `separator`. With 2048 words, each is 11 bits.
+pub fn passphrase(list: Vec<str>, phrase: Phrase, separator: str) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    if list.is_empty() { return "" }
+    let count = std.num.clamp(phrase.count, 3, 20)
+    let words: Vec<str> = []
+    for _ in 0..count {
+        let word = list[below(list.len())?].clone()
+        if phrase.is_capitalized { word = "${std.text.ascii_upper_str(word[0..1].clone())}${word[1..]}" }
+        words.push(word)
+    }
+    if phrase.has_number {
+        let at = below(words.len())?
+        words[at] = "${words[at]}${below(10)?}"
+    }
+    std.text.join(words, separator)
 }

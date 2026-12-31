@@ -1,0 +1,87 @@
+/// Making passwords and passphrases, and the history of those that were used. A history item is locked to the vault's
+/// public key, so that it takes the owner's Face ID or Touch ID to read one again.
+namespace core
+
+@derive(Copy, std.Json)
+priv struct Generate {
+    priv length: u64 = 20
+    priv has_numbers: bool = true
+    priv has_symbols: bool = true
+    priv avoids_lookalikes: bool = false
+    priv min_numbers: u64 = 1
+    priv min_symbols: u64 = 1
+}
+
+@derive(std.Json)
+priv struct Generated { priv password: str }
+
+priv fn generate(q: Generate) -> Generated needs { std.sys.Random } fails { vault.Problem } {
+    let options = logins.Options { length: q.length, has_numbers: q.has_numbers, has_symbols: q.has_symbols, avoids_lookalikes: q.avoids_lookalikes, min_numbers: q.min_numbers, min_symbols: q.min_symbols }
+    Generated { password: logins.generate(options) catch { _ => fail vault.problem("No randomness") } }
+}
+
+@derive(std.Json)
+priv struct Passphrase { priv count: u64 = 5, priv separator: str = "-", priv is_capitalized: bool = true, priv has_number: bool = false }
+
+priv fn passphrase(q: Passphrase) -> Generated needs { crypto.Crypto, std.sys.Random } fails { vault.Problem } {
+    let list = (crypto.Crypto.words() catch { e => fail vault.Problem { message: e.message } }).lines()
+    let phrase = logins.Phrase { count: q.count, is_capitalized: q.is_capitalized, has_number: q.has_number }
+    Generated { password: logins.passphrase(list, phrase, q.separator) catch { _ => fail vault.problem("No randomness") } }
+}
+
+@derive(std.Json)
+priv struct Logged { priv id: str, priv at: i64, priv epoch: u64, priv lock: str }
+
+priv const HISTORY: str = "generated"
+priv const KEPT: u64 = 50
+
+priv fn history_now() -> Vec<Logged> needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note(HISTORY)? ?? ""
+    if text.is_empty() { return [] }
+    std.json.decode<Vec<Logged>>(text) catch { std.json.Bad { .. } => [] }
+}
+
+@derive(std.Json)
+priv struct Keep { priv password: str }
+
+priv fn keep_generated(q: Keep) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if q.password.is_empty() { return Nothing {} }
+    let s = vault.load()?
+    let id = vault.new_id()?
+    let epoch = s.epoch()
+    let lock = crypto.Crypto.lock(s.owners[epoch].box, std.bytes.of_str(q.password), std.bytes.of_str("generated|$id")) catch { e => fail vault.Problem { message: e.message } }
+    let all: Vec<Logged> = [Logged { id, at: vault.now(), epoch, lock: vault.base64(lock) }]
+    for old in history_now()? { if all.len() < KEPT { all.push(old.clone()) } }
+    vault.Log.set_note(HISTORY, std.json.encode(all))?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct Past { priv id: str, priv at: i64 }
+
+@derive(std.Json)
+priv struct Pasts { priv items: Vec<Past> }
+
+priv fn past_generated() -> Pasts needs { vault.Log } fails { vault.Problem } {
+    Pasts { items: [Past { id: l.id.clone(), at: l.at } for l in history_now()?] }
+}
+
+@derive(std.Json)
+priv struct Reveal { priv id: str, priv keys: str }
+
+priv fn reveal_generated(q: Reveal) -> Generated needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    let keys = keys_of(s, need_me()?, q.keys)?
+    for l in history_now()? {
+        if l.id != q.id { continue }
+        let then = s.keys_of(keys, l.epoch)?
+        let plain = crypto.Crypto.unlock(then.vault, vault.unbase64(l.lock)?, std.bytes.of_str("generated|${l.id}")) catch { _ => fail vault.problem("These keys do not open it") }
+        return Generated { password: std.text.from_utf8_lossy(plain) }
+    }
+    fail vault.problem("It is not in the history anymore")
+}
+
+priv fn clear_generated() -> Nothing needs { vault.Log } fails { vault.Problem } {
+    vault.Log.set_note(HISTORY, "")?
+    Nothing {}
+}
