@@ -33,7 +33,7 @@ const manifest = {
   manifest_version: 3,
   name: 'Inkan',
   // Chrome takes numbers only.
-  version: version.split('-')[0],
+  version: version.split('-')[0] === '0.0.0' ? '0.0.0.1' : version.split('-')[0],
   version_name: version,
   // The first with JavaScript Promise Integration, which the core needs.
   minimum_chrome_version: '137',

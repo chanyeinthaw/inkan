@@ -14,8 +14,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             platform: linux-x64
+            target: wasm32-unknown-unknown
           - runner: macos-26
             platform: darwin-arm64
+            target: aarch64-apple-ios
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.1
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
@@ -50,6 +53,8 @@ jobs:
         if: runner.os == 'Linux'
         with:
           node-version: 26
+      - uses: pnpm/action-setup@v4
+        if: runner.os == 'Linux'
       - name: Build extension
         if: runner.os == 'Linux'
         run: |
@@ -65,8 +70,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           scripts/ios-app.sh
-          asset="Inkan-$INKAN_VERSION.ipa"
-          if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
+          cp apps/ios/bin/Inkan.ipa "dist/Inkan-$INKAN_VERSION.ipa"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
