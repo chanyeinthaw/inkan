@@ -44,6 +44,7 @@ struct Pages<First: View>: View {
                     case .history(let id): HistoryPage(id: id)
                     case .devices: DevicesPage()
                     case .generator: GeneratorPage()
+                    case .generatorHistory: GeneratorHistoryPage()
                     case .unattended: UnattendedPage()
                     case .trash: TrashPage()
                     case .settings: SettingsPage()

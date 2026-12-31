@@ -319,23 +319,171 @@ struct GeneratorCard<Other: View>: View {
     }
 }
 
+/// Makes passwords and passphrases on its own, with the choices that people look for.
 struct GeneratorPage: View {
-    @State private var password = ""
+    @Environment(Vault.self) private var vault
+    @AppStorage("generator.isPassphrase") private var isPassphrase = false
+    @AppStorage("generator.length") private var length = 20
+    @AppStorage("generator.numbers") private var hasNumbers = true
+    @AppStorage("generator.symbols") private var hasSymbols = true
+    @AppStorage("generator.lookalikes") private var avoidsLookalikes = false
+    @AppStorage("generator.minNumbers") private var minNumbers = 1
+    @AppStorage("generator.minSymbols") private var minSymbols = 1
+    @AppStorage("generator.words") private var words = 5
+    @AppStorage("generator.separator") private var separator = "-"
+    @AppStorage("generator.capitalized") private var isCapitalized = true
+    @AppStorage("generator.wordNumber") private var hasWordNumber = false
+    @State private var made = ""
+    @State private var turn = 0
+    @State private var copies = 0
 
-    var body: some View {
-        CardPage { GeneratorCard(password: $password) { CopyText(text: password) } }.onPage().navigationTitle("Generator")
+    private struct Choices: Hashable { var mode: Bool, length: Int, numbers: Bool, symbols: Bool, lookalikes: Bool, minNumbers: Int, minSymbols: Int, words: Int, separator: String, capitalized: Bool, wordNumber: Bool, turn: Int }
+    private var choices: Choices { .init(mode: isPassphrase, length: length, numbers: hasNumbers, symbols: hasSymbols, lookalikes: avoidsLookalikes, minNumbers: minNumbers, minSymbols: minSymbols, words: words, separator: separator, capitalized: isCapitalized, wordNumber: hasWordNumber, turn: turn) }
+
+    /// Bits of choice in what is made, which says how long it takes to guess.
+    private var bits: Double {
+        if isPassphrase { return Double(words) * 11 }
+        let pool = 52 - (avoidsLookalikes ? 6 : 0) + (hasNumbers ? (avoidsLookalikes ? 8 : 10) : 0) + (hasSymbols ? 13 : 0)
+        return Double(length) * log2(Double(pool))
+    }
+    private var strength: (bars: Int, word: String) {
+        switch bits { case ..<45: (1, "Weak"); case ..<65: (2, "Fair"); case ..<90: (3, "Good"); default: (4, "Strong") }
     }
 
-    private struct CopyText: View {
-        let text: String
-        @State private var copies = 0
-
-        var body: some View {
-            Button("Copy") {
-                copy(text)
-                copies += 1
+    var body: some View {
+        CardPage {
+            Card {
+                Text(isPassphrase ? AttributedString(made) : Self.colored(made)).font(.title2.monospaced()).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 96).padding(.horizontal, 18).padding(.vertical, 10)
+                    .contentTransition(.opacity).animation(.snappy(duration: 0.15), value: made)
+                HStack(spacing: 6) {
+                    ForEach(0..<4, id: \.self) { Capsule().fill($0 < strength.bars ? Color.green : Color.primary.opacity(0.1)).frame(width: 34, height: 4) }
+                    Text(strength.word).font(.footnote.weight(.medium)).foregroundStyle(.green).padding(.leading, 6)
+                }
+                .padding(.bottom, 14)
+                HStack(spacing: 10) {
+                    WideButton("Copy", icon: "copy") { use() }.sensoryFeedback(.success, trigger: copies)
+                    WideButton("Regenerate", look: .quiet) { turn += 1 }
+                }
+                .padding(14)
             }
-            .sensoryFeedback(.success, trigger: copies)
+            Picker("Type", selection: $isPassphrase) { Text("Password").tag(false); Text("Passphrase").tag(true) }.pickerStyle(.segmented).controlSize(.large)
+            if isPassphrase { passphraseChoices } else { passwordChoices }
+            Card {
+                NavigationLink(value: Navigator.Page.generatorHistory) { Line("History", icon: "schedules") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+            }
+        }
+        .onPage()
+        .navigationTitle("Generator")
+        .task(id: choices) {
+            // It only fails without a source of random bytes, and then there is nothing to show.
+            made = (try? await isPassphrase
+                ? vault.core.passphrase(count: words, separator: separator, isCapitalized: isCapitalized, hasNumber: hasWordNumber)
+                : vault.core.generate(length: length, hasNumbers: hasNumbers, hasSymbols: hasSymbols, avoidsLookalikes: avoidsLookalikes, minNumbers: minNumbers, minSymbols: minSymbols)) ?? ""
+        }
+    }
+
+    private var passwordChoices: some View {
+        Card {
+            HStack(spacing: 14) {
+                Text("Length").accessibilityHidden(true)
+                Slider(value: .init { Double(length) } set: { length = Int($0) }, in: 8...64, step: 1) { Text("Length") }.tint(.primary)
+                Text(length, format: .number).monospacedDigit().frame(width: 28, alignment: .trailing).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Numbers", isOn: $hasNumbers).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Symbols", isOn: $hasSymbols).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Avoid Look-alikes", isOn: $avoidsLookalikes).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            if hasNumbers { Stepper("At Least \(minNumbers) Number\(minNumbers == 1 ? "" : "s")", value: $minNumbers, in: 0...9).padding(.horizontal, 16).frame(minHeight: 50) }
+            if hasSymbols { Stepper("At Least \(minSymbols) Symbol\(minSymbols == 1 ? "" : "s")", value: $minSymbols, in: 0...9).padding(.horizontal, 16).frame(minHeight: 50) }
+        }
+    }
+
+    private var passphraseChoices: some View {
+        Card {
+            Stepper("\(words) Words", value: $words, in: 3...12).padding(.horizontal, 16).frame(minHeight: 50)
+            Picker("Separator", selection: $separator) { Text("Hyphen").tag("-"); Text("Dot").tag("."); Text("Space").tag(" "); Text("Underscore").tag("_"); Text("None").tag("") }
+                .padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Capitalize", isOn: $isCapitalized).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+            Toggle("Include a Number", isOn: $hasWordNumber).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
+        }
+    }
+
+    /// Copying is using, and what was used is kept in the history.
+    private func use() {
+        guard !made.isEmpty else { return }
+        copy(made)
+        copies += 1
+        let password = made
+        Task { try? await vault.core.keepGenerated(password) }
+    }
+
+    /// Digits and symbols stand out from letters.
+    static func colored(_ password: String) -> AttributedString {
+        password.reduce(into: AttributedString()) { text, character in
+            var part = AttributedString(String(character))
+            if character.isNumber { part.foregroundColor = .link } else if !character.isLetter { part.foregroundColor = .orange }
+            text += part
+        }
+    }
+}
+
+/// What was made and used, with the words locked until the owner opens one.
+struct GeneratorHistoryPage: View {
+    @Environment(Vault.self) private var vault
+    @State private var items: [PastPassword] = []
+    @State private var shown: [String: String] = [:]
+    @State private var isClearing = false
+    @State private var action = Action()
+
+    var body: some View {
+        CardPage {
+            if !items.isEmpty {
+                Card {
+                    ForEach(items) { item in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(shown[item.id] ?? "••••••••••••").font(.body.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
+                                Text(item.at, format: .dateTime.day().month().hour().minute()).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            if let word = shown[item.id] {
+                                RowButton("Copy", "copy") { copy(word) }
+                                RowButton("Hide", "eye") { shown[item.id] = nil }
+                            } else {
+                                RowButton("Show", "eye") { reveal(item) }
+                            }
+                        }
+                        .padding(.horizontal, 16).frame(minHeight: 58)
+                    }
+                }
+            }
+        }
+        .overlay { if items.isEmpty { Text("No History").foregroundStyle(.secondary) } }
+        .onPage()
+        .acting(action)
+        .navigationTitle("History")
+        .toolbar { ToolbarItem(placement: .primaryAction) { IconButton("Clear", "trash") { isClearing = true }.disabled(items.isEmpty) } }
+        .alert("Clear the history?", isPresented: $isClearing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) { action.run { try await vault.core.clearGenerated(); items = [] } }
+        }
+        .task { items = (try? await vault.core.pastGenerated()) ?? [] }
+        // What was shown goes back after 30 seconds, or when the app or this page leaves the screen.
+        .task(id: shown.count) {
+            guard !shown.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled { shown = [:] }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in if !Keys.isAsking { shown = [:] } }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in shown = [:] }
+        .onDisappear { shown = [:] }
+    }
+
+    private func reveal(_ item: PastPassword) {
+        action.run {
+            let keys = try await vault.keys.open("Show password")
+            shown[item.id] = try await vault.core.revealGenerated(item.id, keys: keys)
         }
     }
 }

@@ -116,6 +116,9 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             return try json(["path": path.path])
         case "file.remove": stored[try index(id)].entry.files.removeAll { $0.id == text("file") }
         case "generate": return try json(["password": generate(input)])
+        case "passphrase": return try json(["password": ["orbit", "velvet", "canoe", "amber", "ladder"].shuffled().prefix(input["count"] as? Int ?? 5).joined(separator: input["separator"] as? String ?? "-")])
+        case "generator.keep", "generator.clear": return try json([:])
+        case "generator.history": return try json(["items": [] as [[String: Any]]])
         case "otp.code":
             guard text("address").hasPrefix("otpauth://") else { throw Refusal(message: "That is not a one-time code") }
             let now = Int(Date.now.timeIntervalSince1970)

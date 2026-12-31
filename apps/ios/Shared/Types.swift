@@ -155,3 +155,9 @@ nonisolated struct Code: Codable, Hashable {
     var code: String
     var secondsLeft: Int
 }
+
+/// A password that was made and used, whose words are locked.
+nonisolated struct PastPassword: Codable, Identifiable, Hashable {
+    var id: String
+    var at: Date
+}

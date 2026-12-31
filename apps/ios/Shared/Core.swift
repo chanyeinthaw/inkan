@@ -101,9 +101,19 @@ nonisolated struct Core: Sendable {
 
     // MARK: Tools
 
-    func generate(length: Int, hasNumbers: Bool, hasSymbols: Bool) async throws -> String {
-        try await (call("generate", ["length": length, "has_numbers": hasNumbers, "has_symbols": hasSymbols]) as Generated).password
+    func generate(length: Int, hasNumbers: Bool, hasSymbols: Bool, avoidsLookalikes: Bool = false, minNumbers: Int = 1, minSymbols: Int = 1) async throws -> String {
+        try await (call("generate", ["length": length, "has_numbers": hasNumbers, "has_symbols": hasSymbols, "avoids_lookalikes": avoidsLookalikes, "min_numbers": minNumbers, "min_symbols": minSymbols]) as Generated).password
     }
+
+    func passphrase(count: Int, separator: String, isCapitalized: Bool, hasNumber: Bool) async throws -> String {
+        try await (call("passphrase", ["count": count, "separator": separator, "is_capitalized": isCapitalized, "has_number": hasNumber]) as Generated).password
+    }
+
+    /// Remembers a password that was used, locked so that only the owner can read it again.
+    func keepGenerated(_ password: String) async throws { try await run("generator.keep", ["password": password]) }
+    func pastGenerated() async throws -> [PastPassword] { try await (call("generator.history", [:]) as PastPasswords).items }
+    func revealGenerated(_ id: String, keys: String) async throws -> String { try await (call("generator.reveal", ["id": id, "keys": keys]) as Generated).password }
+    func clearGenerated() async throws { try await run("generator.clear", [:]) }
 
     func code(_ address: String) async throws -> Code { try await call("otp.code", ["address": address]) }
     /// The logins for a page's address.
@@ -159,6 +169,7 @@ nonisolated struct Core: Sendable {
     private struct Versions: Decodable { let versions: [Version] }
     private struct Opened: Decodable { let path: String }
     private struct Generated: Decodable { let password: String }
+    private struct PastPasswords: Decodable { let items: [PastPassword] }
     private struct Devices: Decodable { let devices: [Device] }
     private struct Nothing: Decodable {}
 
