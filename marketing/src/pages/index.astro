@@ -4,12 +4,10 @@ import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wg
 import Apps from '../components/Apps.astro'
 import Day from '../components/Day.astro'
 import Logo from '../components/Logo.astro'
-import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
 import Status from '../components/Status.astro'
 
-const phrase = 'paper river stamp letter lamp orchard winter velvet harbor copper maple window'.split(' ')
-const description = 'Inkan is a self-hosted password manager. Share a password or API key with an AI agent without pasting it into chat. Approve each request on your Mac or iPhone, or set a time limit.'
+const description = 'Choose which passwords and API keys your AI agents can use and for how long.'
 ---
 
 <!doctype html>
@@ -17,7 +15,7 @@ const description = 'Inkan is a self-hosted password manager. Share a password o
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Inkan</title>
+    <title>Inkan — Self-hosted password manager</title>
     <meta name="description" content={description} />
     <meta property="og:title" content="Inkan" />
     <meta property="og:description" content={description} />
@@ -37,88 +35,30 @@ const description = 'Inkan is a self-hosted password manager. Share a password o
     <main id="main">
       <section class="wrap hero">
         <div class="pitch">
-          <h1>You choose what your agents can use.</h1>
+          <h1>A self-hosted password manager.</h1>
           <p>{description}</p>
         </div>
         <Stage />
       </section>
 
-      <section class="name">
-        <i class="ink giant"></i>
-        <div class="wrap">
-          <h2><span lang="ja">印鑑</span></h2>
-          <p>In Japan, an inkan is a personal seal you use to sign documents. Here, you use it to approve a request.</p>
-        </div>
-      </section>
-
-      <section class="server">
-        <div class="wrap">
-          <div class="intro">
-            <h2>Share one secret at a time.</h2>
-            <p>An agent deploying your app can ask for an AWS key. It can see entry names, websites and usernames, but the passwords and keys stay encrypted on your server. Select an entry to see what the agent gets.</p>
-          </div>
-          <ServerView />
-        </div>
-      </section>
-
       <section class="wrap">
-        <div class="intro">
-          <h2>Approve once or set a time limit.</h2>
-          <p>Give an agent an hour to finish a deployment, or let a backup run overnight on a computer you trust. Agents can save new secrets on their own. Changing an existing one always needs your approval.</p>
-        </div>
+        <h2>Agent access</h2>
         <Day />
       </section>
 
-      <section class="wrap wide">
-        <div class="intro">
-          <h2>Your everyday logins live here, too.</h2>
-          <p>Save a login in your browser and find it on your Mac or iPhone. You can look up passwords offline and recover an older version after a mistaken edit.</p>
-        </div>
+      <section class="wrap">
+        <h2>Mac, iPhone and browser</h2>
         <Apps />
-      </section>
-
-      <section class="wrap own">
-        <div class="intro">
-          <h2>Keep your vault on your own server.</h2>
-          <p>Choose where your devices sync. If your server goes offline, you can switch to a standby from your phone.</p>
-        </div>
-        <div class="commands">
-          <p>inkan serve</p>
-          <p>inkan tunnel vault.example.com</p>
-          <p>inkan service install</p>
-        </div>
-      </section>
-
-      <section class="phrase">
-        <div class="wrap">
-          <ol aria-label="An example of a recovery phrase">{phrase.map(w => <li>{w}</li>)}</ol>
-          <div class="intro">
-            <h2>Recover your vault on a new device.</h2>
-            <p>Keep a backup of your vault and store your twelve recovery words separately. If you lose your devices, you can use both to get back in.</p>
-          </div>
-          <dl class="spec">
-            <div><dt>Locks the keys</dt><dd>X25519 + ML-KEM-768</dd></div>
-            <div><dt>Signs every change</dt><dd>Ed25519 + ML-DSA-65</dd></div>
-            <div><dt>Encrypts the values</dt><dd>XChaCha20-Poly1305</dd></div>
-          </dl>
-          <p class="aside">Each pair joins a classical and a post-quantum algorithm. An attacker has to break both.</p>
-        </div>
-      </section>
-
-      <section class="wrap end">
-        <h2>Run Inkan yourself.</h2>
-        <a class="status" href="https://github.com/chanyeinthaw/inkan#develop">Build from source ↗</a>
       </section>
     </main>
 
     <footer class="wrap foot">
       <span class="brand"><Logo size={20} />Inkan</span>
-      <a href="https://github.com/chanyeinthaw/inkan#readme">Setup and security notes</a>
+      <a href="https://github.com/chanyeinthaw/inkan#set-up">Set up Inkan ↗</a>
     </footer>
 
     <script>
       import '../scripts/stage'
-      import '../scripts/server'
       import '../scripts/day'
     </script>
   </body>
