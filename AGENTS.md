@@ -8,12 +8,27 @@
 - `scripts/native.sh` rebuilds the Rust library. Run it after changing `native`.
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests.
 - `scripts/lint.sh` lints Blood and has to stay clean.
-- `scripts/build.sh` builds `apps/cli/bin/inkan`. `INKAN_VERSION` sets its version.
+- `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it.
+- `scripts/build.sh` builds `apps/cli/bin/inkan`. `INKAN_VERSION` sets its version. Builds without one never update themselves.
+- `scripts/core.sh` builds the vault as a library, `scripts/ios-app.sh` the iPhone app, `scripts/mac-app.sh` the Mac app and `scripts/extension.sh` the browser extension.
+- Run a server for checks with `INKAN_HOME` set to a temporary folder and `INKAN_NO_UPDATE=1`, never with the real `~/.inkan`.
 
 ## Packages
 
-- A contract package, such as `crypto`, declares services and types and has no implementation. A concrete one, such as `native`, provides layers for it. Domain code names the contracts it needs, and only an app's `main`, a test or a simulation chooses the layers.
-- Cryptography, SQLite and TLS are in Rust. Everything else is Blood.
+- A contract package, such as `crypto` or `fetch`, declares services and types and has no implementation. A concrete one, such as `native`, `host` or `db`, provides layers. Domain code names the contracts it needs, and only an app's `main`, a test or a simulation chooses the layers.
+- Cryptography, SQLite, TLS and QR codes are in Rust. Everything else is Blood. `native` is cryptography alone, because the browser's wasm links it. `host` is what only native programs have.
+- `docs/format.md` is the format and the rules, and `docs/core.md` the library's calls. Change them together with the code. A change to the format makes existing vaults unreadable.
+- `vault` holds the log of signed items (`items`), what they add up to (`state`), and writing and reading. The state is always folded from the log, and nothing else is stored. Devices that have the same items have the same state, in whichever order they came.
+- `State.check` says who may write what. Agents may only `add`. A change to it needs a rule in `packages/simulation/src/devices`.
+- `sync` has a device's side (`client`, `enroll`, `requests`) and the primary's (`host`). The primary is not trusted: a device checks everything it sends, and forgets an item only for a reason that it can check itself.
+- A machine has one log for both its commands and its server. The server takes in what commands on the same machine wrote.
+- `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it asks for the vault's secret, which only an extension may.
+- `commands` is the whole program, for `apps/cli` and the Mac app. The keeper (`keeper.blood`) is the process that holds approved keys in memory.
+- What comes from outside must not trap: check sizes, indexes and numbers first, because Blood ends the program.
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler. Copy it again when the compiler changes.
-- `icons` holds the icons that all apps share, taken from blob-1.
+
+## Interface
+
+- `icons` holds the icons that all apps share, taken from blob-1. `icons/app` has the app's own icon and its one-colour glyph.
 - `docs/mockups` holds the agreed designs of the iPhone app, Mac app and extension. `python3 docs/mockups/setup.py` draws them again.
+- Red is only for the seal and what waits for the owner.
