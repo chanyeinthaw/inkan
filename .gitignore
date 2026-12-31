@@ -1,0 +1,10 @@
+node_modules
+dist
+.vite-plus
+*.tsbuildinfo
+.vite-hooks/_
+.blood/
+.toolchain/
+native/target/
+packages/native/lib/
+apps/*/bin/

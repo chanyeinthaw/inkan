@@ -1,0 +1,6 @@
+/// The `inkan` program.
+Package {
+    name: "cli"
+    src: "src"
+    entry: "cli.main"
+}

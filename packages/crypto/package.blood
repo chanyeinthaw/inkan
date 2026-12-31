@@ -1,0 +1,5 @@
+/// The contract for all cryptography. It has no code of its own: `native` provides it with Rust.
+Package {
+    name: "crypto"
+    src: "src"
+}

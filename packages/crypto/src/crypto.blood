@@ -1,0 +1,12 @@
+/// What the vault needs from cryptography. Everything here is implemented in Rust, never in Blood.
+namespace crypto
+
+/// A failed operation. It never says why a decryption failed.
+@derive(Eq, Show)
+pub struct Failure { pub message: str }
+
+pub shareable service Crypto {
+    /// XChaCha20-Poly1305 with a 24-byte nonce. `header` is authenticated but stays readable. The tag follows the ciphertext.
+    fn seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }
+    fn open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { Failure }
+}

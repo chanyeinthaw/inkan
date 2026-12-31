@@ -1,0 +1,26 @@
+/// How Rust answers: a buffer handle holding `[status, payload..]`, where status 0 is success.
+namespace native
+
+/// Symbols exported by `native/`. Layers in this package use it, callers never need it.
+pub shareable extern service Ffi {
+    priv fn buf_len(handle: u64) -> u64 = "inkan_buf_len";
+    priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
+    priv fn xchacha_seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "inkan_xchacha_seal";
+    priv fn xchacha_open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> u64 = "inkan_xchacha_open";
+}
+
+/// A failed native call. `code` is one of the `ERR_*` values in `native/`.
+@derive(Eq, Show)
+pub struct Failure { pub code: u8, pub message: str }
+
+/// Copies a reply out of Rust, without its status byte.
+priv fn take_reply(handle: u64) -> Vec<u8> needs { Ffi } fails { Failure } {
+    let len = Ffi.buf_len(handle)
+    let raw: Vec<u8> = Vec.zeroed_u8(len)
+    if len == 0 || Ffi.buf_take(handle, mut raw.slice_mut(0, len)) != len {
+        fail Failure { code: 1, message: "native reply was lost" }
+    }
+    let payload = raw.view_of()[1..]
+    if raw[0] != 0 { fail Failure { code: raw[0], message: std.text.from_utf8_lossy(payload) } }
+    payload.to_vec()
+}

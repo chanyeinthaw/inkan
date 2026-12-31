@@ -1,0 +1,11 @@
+/// The concrete layers over `native/`, the Rust library.
+Package {
+    name: "native"
+    src: "src"
+    deps: [Dep { name: "crypto" }]
+    ffi: Ffi {
+        symbols: ["inkan_*"]
+        linux: Link { libs: ["inkan_native", "m", "gcc_s"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["inkan_native"], lib_dirs: ["lib"] }
+    }
+}

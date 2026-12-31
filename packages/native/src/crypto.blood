@@ -1,0 +1,11 @@
+/// `crypto.Crypto`, done by `native/src/crypto.rs`.
+namespace native
+
+pub layer Crypto: crypto.Crypto needs { Ffi } {
+    fn seal(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } {
+        take_reply(Ffi.xchacha_seal(key, nonce, data, header)) catch { e => fail crypto.Failure { message: e.message } }
+    }
+    fn open(key: [u8], nonce: [u8], data: [u8], header: [u8]) -> Vec<u8> fails { crypto.Failure } {
+        take_reply(Ffi.xchacha_open(key, nonce, data, header)) catch { e => fail crypto.Failure { message: e.message } }
+    }
+}

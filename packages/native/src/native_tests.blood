@@ -1,0 +1,15 @@
+namespace native
+
+test "crypto opens what it seals and refuses changed data or another header" {
+    provide { Ffi } {
+        provide { Crypto } {
+            let key: Vec<u8> = Vec.filled(32, 7)
+            let nonce: Vec<u8> = Vec.filled(24, 9)
+            let sealed = crypto.Crypto.seal(key, nonce, b"secret", b"entry")?
+            assert crypto.Crypto.open(key, nonce, sealed, b"entry")? == b"secret"
+            assert (try crypto.Crypto.open(key, nonce, sealed, b"other")).is_err()
+            sealed[0] = sealed[0] ^ 1
+            assert (try crypto.Crypto.open(key, nonce, sealed, b"entry")).is_err()
+        }
+    }
+}
