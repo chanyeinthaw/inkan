@@ -397,7 +397,7 @@ private struct VersionSheet: View {
                     } else {
                         Line(label: fieldName(version.field)) {
                             Text(version.open ?? "•••••••••").accessibilityLabel("Hidden")
-                            if vault.keys.isHere { RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.id, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } } }
+                            if vault.keys.isHere { RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.version, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } } }
                         }
                     }
                 }
@@ -408,7 +408,7 @@ private struct VersionSheet: View {
                 if vault.keys.isHere, version.isConflict || !version.isCurrent {
                     WideButton(version.isConflict ? "Keep This" : "Roll Back") {
                         action.run {
-                            try await vault.change { try await $0.rollBack(entry, field: version.field, to: version.id) }
+                            try await vault.change { try await $0.rollBack(entry, field: version.field, to: version.version) }
                             close()
                         }
                     }

@@ -84,7 +84,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "entry.read":
             let item = stored[try index(id)]
             return try json(["values": (input["names"] as? [String] ?? []).map { name in
-                let version = input["version"] as? String ?? item.versions.first { $0.field == name && $0.isCurrent }?.id ?? ""
+                let version = input["version"] as? String ?? item.versions.first { $0.field == name && $0.isCurrent }?.version ?? ""
                 return Value(name: name, value: item.values[version] ?? "")
             }])
         case "entry.trash": stored[try index(id)].entry.isTrashed = true
@@ -216,9 +216,9 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private func set(_ field: Value, in index: Int, device: String, at: Date) {
         let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:")
         for at in stored[index].versions.indices where stored[index].versions[at].field == field.name { stored[index].versions[at].isCurrent = false }
-        let version = Version(id: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : field.name == "number" ? "•••• \(field.value.suffix(4))" : nil, isCurrent: true, isConflict: false)
+        let version = Version(version: Self.id(), field: field.name, at: at, device: device, open: isOpen ? field.value : field.name == "number" ? "•••• \(field.value.suffix(4))" : nil, isCurrent: true, isConflict: false)
         stored[index].versions.insert(version, at: 0)
-        stored[index].values[version.id] = field.value
+        stored[index].values[version.version] = field.value
         var entry = stored[index].entry
         let lines = field.value.split(separator: "\n").map(String.init)
         switch field.name {

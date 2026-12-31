@@ -16,10 +16,10 @@ struct Keys {
     /// False when this iPhone joined without the right to approve.
     var isHere: Bool { FileManager.default.fileExists(atPath: url.path) }
 
-    // The simulator has no Secure Enclave keys that ask for Face ID, so the demo keeps its made-up ones in a plain file.
+    // The simulator has no Secure Enclave keys that ask for Face ID, so there they are in a plain file.
     func keep(_ keys: String) async throws {
         let epoch = try await core.status().epoch
-        #if INKAN_DEMO
+        #if targetEnvironment(simulator)
         try Data(keys.utf8).write(to: url)
         #else
         try Enclave.keep(secret: Data(keys.utf8), at: url)
@@ -41,7 +41,7 @@ struct Keys {
     private func ask(_ reason: String) async throws -> String {
         Self.isAsking = true
         defer { Self.isAsking = false }
-        #if INKAN_DEMO
+        #if targetEnvironment(simulator)
         try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         return try String(contentsOf: url, encoding: .utf8)
         #else

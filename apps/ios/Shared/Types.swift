@@ -85,7 +85,11 @@ nonisolated struct Value: Codable, Hashable {
 }
 
 nonisolated struct Version: Codable, Identifiable, Hashable {
-    var id: String
+    private enum CodingKeys: String, CodingKey { case version = "id", field, at, device, open, isCurrent, isConflict }
+
+    /// Fields that were written together share it.
+    var version: String
+    var id: String { "\(field) \(version)" }
     var field: String
     var at: Date
     var device: String
