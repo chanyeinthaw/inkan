@@ -7,10 +7,9 @@ import Logo from '../components/Logo.astro'
 import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
 import Status from '../components/Status.astro'
-import { release } from '../release'
 
 const phrase = 'paper river stamp letter lamp orchard winter velvet harbor copper maple window'.split(' ')
-const description = 'A self-hosted password manager for you and your agents. They ask to read a secret, and you approve on your iPhone or Mac.'
+const description = 'Inkan is a self-hosted password manager. Share a password or API key with an AI agent without pasting it into chat. Approve each request on your Mac or iPhone, or set a time limit.'
 ---
 
 <!doctype html>
@@ -38,8 +37,8 @@ const description = 'A self-hosted password manager for you and your agents. The
     <main id="main">
       <section class="wrap hero">
         <div class="pitch">
-          <h1>Nothing opens without your seal.</h1>
-          <p>{description} One of them is waiting.</p>
+          <h1>You choose what your agents can use.</h1>
+          <p>{description}</p>
         </div>
         <Stage />
       </section>
@@ -48,15 +47,15 @@ const description = 'A self-hosted password manager for you and your agents. The
         <i class="ink giant"></i>
         <div class="wrap">
           <h2><span lang="ja">印鑑</span></h2>
-          <p>An inkan is the registered personal seal that people in Japan use to approve things. You keep it yourself, and you press it yourself.</p>
+          <p>In Japan, an inkan is a personal seal you use to sign documents. Here, you use it to approve a request.</p>
         </div>
       </section>
 
       <section class="server">
         <div class="wrap">
           <div class="intro">
-            <h2>Your server holds this. It cannot read it.</h2>
-            <p>Names stay readable, so that agents can find what they need. Values are encrypted before they leave your devices. Approving one releases the key of that value, to the machine that asked. Press a line to try.</p>
+            <h2>Share one secret at a time.</h2>
+            <p>An agent deploying your app can ask for an AWS key. It can see entry names, websites and usernames, but the passwords and keys stay encrypted on your server. Select an entry to see what the agent gets.</p>
           </div>
           <ServerView />
         </div>
@@ -64,24 +63,24 @@ const description = 'A self-hosted password manager for you and your agents. The
 
       <section class="wrap">
         <div class="intro">
-          <h2>You decide how long a yes lasts.</h2>
-          <p>Agents save new secrets without asking. To change one, they always ask. For reading, each entry has its own rule.</p>
+          <h2>Approve once or set a time limit.</h2>
+          <p>Give an agent an hour to finish a deployment, or let a backup run overnight on a computer you trust. Agents can save new secrets on their own. Changing an existing one always needs your approval.</p>
         </div>
         <Day />
       </section>
 
       <section class="wrap wide">
         <div class="intro">
-          <h2>It is your everyday password manager, too.</h2>
-          <p>On your Mac, your iPhone and in the browser. It works offline and syncs field by field. Every version is kept, so a wrong edit is never the last word.</p>
+          <h2>Your everyday logins live here, too.</h2>
+          <p>Save a login in your browser and find it on your Mac or iPhone. You can look up passwords offline and recover an older version after a mistaken edit.</p>
         </div>
         <Apps />
       </section>
 
       <section class="wrap own">
         <div class="intro">
-          <h2>One server, and it is yours.</h2>
-          <p>Put it behind your own proxy, or let Inkan set up a Cloudflare Tunnel. Other machines can follow it as standbys. If the server dies, you make one of them the new primary from your phone.</p>
+          <h2>Keep your vault on your own server.</h2>
+          <p>Choose where your devices sync. If your server goes offline, you can switch to a standby from your phone.</p>
         </div>
         <div class="commands">
           <p>inkan serve</p>
@@ -94,8 +93,8 @@ const description = 'A self-hosted password manager for you and your agents. The
         <div class="wrap">
           <ol aria-label="An example of a recovery phrase">{phrase.map(w => <li>{w}</li>)}</ol>
           <div class="intro">
-            <h2>Twelve words bring it all back.</h2>
-            <p>The keys of your vault come from one BIP39 recovery phrase. The format is documented down to the byte, so that you can open your vault without Inkan.</p>
+            <h2>Recover your vault on a new device.</h2>
+            <p>Keep a backup of your vault and store your twelve recovery words separately. If you lose your devices, you can use both to get back in.</p>
           </div>
           <dl class="spec">
             <div><dt>Locks the keys</dt><dd>X25519 + ML-KEM-768</dd></div>
@@ -107,15 +106,14 @@ const description = 'A self-hosted password manager for you and your agents. The
       </section>
 
       <section class="wrap end">
-        <h2>Inkan is early, and nobody has audited it.</h2>
-        <p>{release.state === 'soon' ? 'There is nothing to download yet, and AutoFill on iPhone is still missing.' : 'AutoFill on iPhone is still missing.'}</p>
-        <Status />
+        <h2>Run Inkan yourself.</h2>
+        <a class="status" href="https://github.com/chanyeinthaw/inkan#develop">Build from source ↗</a>
       </section>
     </main>
 
     <footer class="wrap foot">
       <span class="brand"><Logo size={20} />Inkan</span>
-      <span>Written in Blood, with one Rust library.</span>
+      <a href="https://github.com/chanyeinthaw/inkan#readme">Setup and security notes</a>
     </footer>
 
     <script>
