@@ -35,7 +35,7 @@ priv fn need_entry(s: vault.State, name: str) -> vault.Entry fails { Failure } {
 
 /// The field that an entry is mostly about.
 priv fn main_field(kind: str) -> str {
-    match kind { "login" => "password", "card" => "number", "note" => "note", _ => "value" }
+    match kind { "login" => "password", "card" => "number", "note" => "note", "key" => vault.KEY_FILE, _ => "value" }
 }
 
 /// Encrypted fields that hold text, without files.
@@ -71,6 +71,8 @@ priv struct Info {
     @std.Json(omit_empty) priv hint: str
     priv agents: str
     priv fields: Vec<FieldInfo>
+    /// What a key says of itself.
+    @std.Json(omit_empty) priv key: Option<keys.Note> = .None
 }
 
 priv fn info_of(e: vault.Entry) -> Info {
@@ -79,7 +81,7 @@ priv fn info_of(e: vault.Entry) -> Info {
         id: e.id.clone(), name: name_of(e), title: e.open("title"), kind: e.open("kind"), username: e.open("username"),
         urls: [l.clone() for l in e.open("urls").lines() if !l.is_empty()], tags: [l.clone() for l in e.open("tags").lines() if !l.is_empty()],
         hint: e.open("hint"), agents: if agents.starts_with("unattended:") { "unattended" } else if agents.is_empty() { "ask" } else { agents },
-        fields: [FieldInfo { name: short_name(f), format: e.open("${vault.FORMAT}$f") } for f in sealed_fields(e)]
+        fields: [FieldInfo { name: short_name(f), format: e.open("${vault.FORMAT}$f") } for f in sealed_fields(e)], key: e.key_note()
     }
 }
 
@@ -89,7 +91,7 @@ priv fn Info.has(i: Info, text: str) -> bool {
 }
 
 /// What helps to choose an entry, without its name.
-priv fn Info.about(i: Info) -> str { std.text.join([t.clone() for t in [i.kind.clone(), i.username.clone(), i.hint.clone()] if !t.is_empty()], "  ") }
+priv fn Info.about(i: Info) -> str { std.text.join([t.clone() for t in [i.kind.clone(), i.username.clone(), match i.key { .Some(k) => k.about.clone(), .None => "" }, i.hint.clone()] if !t.is_empty()], "  ") }
 
 /// The values with names of their own, and how each looks.
 priv fn Info.values(i: Info) -> Vec<FieldInfo> { if i.kind == "secret" { [f.clone() for f in i.fields if f.name != "value" && f.name != "note"] } else { [] } }
@@ -156,6 +158,9 @@ priv fn describe(h: Here, name: str, is_json: bool) needs { std.sys.Stdio } fail
     if is_json { return print("${std.json.encode(i)}\n")? }
     let rows: Vec<(str, str)> = [("Name", i.name.clone()), ("Title", i.title.clone()), ("Kind", i.kind.clone()), ("Username", i.username.clone()), ("Website", std.text.join(i.urls, ", ")), ("Tags", std.text.join(i.tags, ", ")), ("Hint", i.hint.clone()), ("Agents", i.agents.clone())]
     for f in i.fields { rows.push((f.name.clone(), if f.format.is_empty() { "encrypted" } else { "encrypted, ${f.format}" })) }
+    if i.key is .Some(k) {
+        for row in [("About", k.about.clone()), ("Until", match k.until { .Some(at) => day_of(at), .None => "" }), ("Public key", k.public.clone()), ("Fingerprint", k.fingerprint.clone())] { rows.push(row.clone()) }
+    }
     for row in rows { if !row.1.is_empty() { print("${row.0}: ${row.1}\n")? } }
 }
 

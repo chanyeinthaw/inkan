@@ -1,0 +1,5 @@
+/// What a key file says of itself without its secret: SSH, GPG and PEM keys, and certificates.
+Package {
+    name: "keys"
+    src: "src"
+}

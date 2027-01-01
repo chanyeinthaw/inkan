@@ -83,6 +83,20 @@ const readNote = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ rp: Schema.String, user: Schema.String })),
 )
 
+const readKeyNote = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      about: Schema.String,
+      public: Schema.optionalKey(Schema.String),
+      fingerprint: Schema.optionalKey(Schema.String),
+      until: Schema.optionalKey(Schema.Finite),
+    }),
+  ),
+)
+
+/** What the open text of a key file says of it, such as `SSH, Ed25519`. */
+export const keyNote = (open: string | undefined) => Option.getOrUndefined(readKeyNote(open))
+
 /** What the open text of a passkey's field says: its website and whom it signs in. */
 export const passkeyNote = (open: string | undefined) => Option.getOrUndefined(readNote(open))
 

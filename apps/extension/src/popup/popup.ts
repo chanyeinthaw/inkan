@@ -5,6 +5,7 @@ import type { Entry, Value } from '../core/core.ts'
 import { Ask, Close, Copy, Fill, Icons, OpenTab, Recall, Remember, Save } from './commands.ts'
 import { formOf } from './form.ts'
 import { type Extra, Message, Model, type Part, type Pending } from './model.ts'
+import { keyNote } from '../wire.ts'
 import { popupView } from './views.ts'
 
 const START: Model = {
@@ -86,6 +87,10 @@ function pursue(model: Model, { id, name, is_show }: Pending) {
   const entry = entryOf(model, id)
   if (name === 'username') return Copy.make({ name, text: entry?.username ?? '' })
   if (name === 'key') return Copy.make({ name, text: entry?.key ?? '' })
+  if (name === 'public' || name === 'fingerprint') {
+    const note = keyNote(entry?.fields.find(field => field.name === 'keyfile')?.open)
+    return Copy.make({ name, text: note?.[name] ?? '' })
+  }
   const field = entry?.fields.find(kept => kept.name === name)
   return field?.is_sealed === false
     ? Copy.make({ name, text: field.open ?? '' })

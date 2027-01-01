@@ -26,7 +26,7 @@ pub fn empty_draw(s: App, mut v: ui.View<Msg>, art: str, code: u32, color: ui.Co
 pub fn is_bare(s: App) -> bool {
     if s.form.is_some() || s.access.is_some() { return false }
     match s.page {
-        .All | .Logins | .Cards | .Notes | .Secrets | .Trash => count(s, s.page) == 0,
+        .All | .Logins | .Cards | .Notes | .Secrets | .Keys | .Trash => count(s, s.page) == 0,
         .Collections => collection_names(s).is_empty(),
         _ => false,
     }
@@ -39,6 +39,7 @@ pub fn bare_draw(s: App, mut v: ui.View<Msg>) {
         .Logins => empty_draw(s, mut v, "", I_GLOBE, k.ink, "No Logins", .Fill) { mut v => add_button(k, mut v, "login") },
         .Cards => empty_draw(s, mut v, "", I_CARD, k.ink, "No Cards", .Fill) { mut v => add_button(k, mut v, "card") },
         .Notes => empty_draw(s, mut v, "", I_NOTE, k.ink, "No Notes", .Fill) { mut v => add_button(k, mut v, "note") },
+        .Keys => empty_draw(s, mut v, "", I_KEY, k.ink, "No Keys", .Fill) { mut v => add_button(k, mut v, "key") },
         .Secrets => empty_draw(s, mut v, "secrets", 0, k.ink, "No Secrets", .Fill) { mut v => add_button(k, mut v, "secret") },
         .Trash => empty_draw(s, mut v, "trash", 0, k.ink, "Trash Is Empty", .Fill) { mut _v => },
         .Collections => empty_draw(s, mut v, "files", 0, k.ink, "No Collections", .Fill) { mut v => button(k, mut v, "new", "New Collection", I_PLUS, .Go, .Hug, true, .Access { edit: .Group { name: "" } }) },

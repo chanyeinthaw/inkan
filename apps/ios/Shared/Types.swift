@@ -4,7 +4,12 @@ import Foundation
 
 nonisolated enum Stage: String, Codable { case new, joining, ready, removed }
 nonisolated enum DeviceKind: String, Codable { case mac, iphone, cli, `extension` }
-nonisolated enum EntryKind: String, Codable, CaseIterable { case login, secret, card, note }
+nonisolated enum EntryKind: String, Codable, CaseIterable {
+    case login, secret, key, card, note
+
+    /// A kind from a newer version shows like a secret, because one that is unknown must not hide all others.
+    init(from decoder: any Decoder) throws { self = EntryKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .secret }
+}
 
 nonisolated struct Status: Codable, Equatable {
     var stage: Stage
@@ -58,6 +63,28 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     func has(_ field: String) -> Bool { fields.contains { $0.name == field } }
     /// What a sealed field looks like, which agents may read.
     func format(_ field: String) -> String { fields.first { $0.name == "format:\(field)" }?.open ?? "" }
+}
+
+/// What a key file says of itself, as anyone may see it.
+nonisolated struct KeyNote: Codable, Hashable {
+    static let field = "keyfile"
+    /// Such as `SSH, Ed25519`.
+    var about: String
+    var `public`: String?
+    var fingerprint: String?
+    /// When a certificate ends.
+    var until: Date?
+
+    var text: String { until.map { "\(about), until \($0.formatted(date: .abbreviated, time: .omitted))" } ?? about }
+}
+
+extension Entry {
+    nonisolated var keyNote: KeyNote? {
+        guard let open = fields.first(where: { $0.name == KeyNote.field })?.open else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return try? decoder.decode(KeyNote.self, from: Data(open.utf8))
+    }
 }
 
 /// A passkey of an entry, as anyone may see it.
@@ -233,7 +260,17 @@ nonisolated struct Joining: Codable, Hashable {
 nonisolated struct Code: Codable, Hashable {
     var code: String
     var secondsLeft: Int
+    /// How many seconds each code is good for.
+    var period: Int
+    /// What the website calls itself and the account.
+    var issuer: String
+    var account: String
+    /// As people read it.
+    var text: String { "\(code.prefix(code.count / 2)) \(code.dropFirst(code.count / 2))" }
 }
+
+/// What makes the codes of an entry.
+nonisolated struct CodeAddress: Codable { let entry: String, address: String }
 
 /// A password that was made and used, whose words are locked.
 nonisolated struct PastPassword: Codable, Identifiable, Hashable {

@@ -13,6 +13,7 @@ pub fn face_of(kind: str, title: str) -> Face {
     match kind {
         "card" => Face { icon: I_CARD, color: .Some(rgb(0x2f7cf6)) },
         "note" => Face { icon: I_NOTE, color: .Some(rgb(0x26a544)) },
+        "key" => Face { icon: I_KEY, color: .Some(rgb(0x1f7d5c)) },
         "secret" => Face { icon: I_SECRETS, color: .Some(rgb(0xc58a1a)) },
         _ => {
             let sum: u64 = 0
@@ -38,13 +39,22 @@ pub fn items_of(state: vault.State) -> Vec<Item> {
             "login" => e.open("username"),
             "card" => e.open("number"),
             "secret" => e.open("key"),
+            "key" => key_text(e),
             _ => "Note",
         }
-        let words = std.text.ascii_lower_str("$title\n$note\n${e.open("urls")}\n${e.open("tags")}\n${e.open("hint")}")
+        let words = std.text.ascii_lower_str("$title\n$note\n${e.open("key")}\n${e.open("urls")}\n${e.open("tags")}\n${e.open("hint")}")
         out.push(Item { id: id.clone(), kind, face: face_of(e.open("kind"), title), title, note, is_trashed: e.is_trashed(), site: if e.open("kind") == "login" { site_now(e) } else { "" }, words, collections: [c.name.clone() for c in e.collections()], has_secret: !(approval.reads_of(state, id, []) ?? []).is_empty() })
     }
     out.sort_by { a, b => std.text.ascii_lower_str(a.title).cmp(std.text.ascii_lower_str(b.title)) }
     out
+}
+
+/// What a key is, and when a certificate ends.
+pub fn key_text(e: vault.Entry) -> str {
+    let .Some(n) = e.key_note() else { return e.open("key") }
+    let .Some(at) = n.until else { return n.about.clone() }
+    let (year, month, day) = date(at / 86_400_000)
+    "${n.about}, until $day ${MONTHS[month - 1]} $year"
 }
 
 /// The website that a login belongs to: its first one.
@@ -54,7 +64,7 @@ priv fn site_now(e: vault.Entry) -> str {
 }
 
 /// The field that people copy most, or empty for entries that have more than one or only text.
-pub fn main_field(kind: str) -> str { match kind { "login" => "password", "card" => "number", "secret" => "value", _ => "" } }
+pub fn main_field(kind: str) -> str { match kind { "login" => "password", "card" => "number", "secret" => "value", "key" => vault.KEY_FILE, _ => "" } }
 
 /// What stands for an entry, with the icon of its website once that is there. Each window has pictures of its own.
 pub fn face_in(s: App, id: str) -> Face { face_with(s, id, s.pictures) }
@@ -74,12 +84,12 @@ pub fn entry_title(state: vault.State, id: str) -> str { match state.entries.get
 pub fn title_now(s: App) -> str { entry_title(s.state, s.selected) }
 
 /// What the `+` makes on a page.
-pub fn kind_of_page(page: Page) -> str { match page { .Cards => "card", .Notes => "note", .Secrets => "secret", _ => "login" } }
+pub fn kind_of_page(page: Page) -> str { match page { .Cards => "card", .Notes => "note", .Secrets => "secret", .Keys => "key", _ => "login" } }
 
-pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", _ => "Login" } }
+pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", "key" => "Key", _ => "Login" } }
 
 /// What the `+` offers where there is a choice.
-priv fn new_kinds(page: Page) -> Vec<str> { if page == .Secrets { ["secret"] } else { ["login", "secret", "card", "note"] } }
+priv fn new_kinds(page: Page) -> Vec<str> { if page == .Secrets { ["secret"] } else { ["login", "secret", "key", "card", "note"] } }
 
 priv fn is_on(page: Page, i: Item) -> bool {
     if page == .Trash { return i.is_trashed }
@@ -137,6 +147,7 @@ pub fn sidebar(s: App, mut v: ui.View<Msg>) {
         side_item(s, mut v, .Cards, I_CARD, "Cards", count(s, .Cards))
         side_item(s, mut v, .Notes, I_NOTE, "Notes", count(s, .Notes))
         side_item(s, mut v, .Secrets, I_SECRETS, "Secrets", count(s, .Secrets))
+        side_item(s, mut v, .Keys, I_KEY, "Keys", count(s, .Keys))
         side_item(s, mut v, .Collections, I_FILES, "Collections", collection_names(s).len())
         space(mut v, "gap", 1.0, 8.0)
         side_item(s, mut v, .Approvals, I_STAMP, "Approvals", waiting(s))

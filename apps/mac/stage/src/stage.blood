@@ -66,7 +66,7 @@ layer Station: app.Station {
 
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let texts: Vec<vault.Text> = [vault.Text { field: "kind", text: kind.clone() }, vault.Text { field: "title", text: title.clone() }]
-    for f in fields { texts.push(vault.Text { field: f.0.clone(), text: f.1.clone(), open: if f.0 == "number" { .Some("•••• 4242") } else { .None } }) }
+    for f in fields { texts.push(vault.Text { field: f.0.clone(), text: f.1.clone(), open: if f.0 == "number" { .Some("•••• 4242") } else if f.0 == vault.KEY_FILE { .Some(std.json.encode(keys.note_of(f.1))) } else { .None } }) }
     s.add(me, texts)?
 }
 
@@ -112,6 +112,8 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     other.set(me, figma, vault.Text { field: "username", text: "mika.home" })?
     s = vault.load()?
     let _ = entry(mut s, me, "note", "Router", [("note", "Admin page: 192.168.1.1\nThe password is under the box.")])?
+    let _ = entry(mut s, me, "key", "GitHub SSH", [("key", "github/ssh"), (vault.KEY_FILE, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFvgbEjSFfZJTqAU9Byjgg1IXE2iW174rOgBW5U2VqKB"), ("passphrase", "x")])?
+    let _ = entry(mut s, me, "key", "example.com", [("key", "web/example"), (vault.KEY_FILE, "-----BEGIN CERTIFICATE-----\nMIIBgjCCASegAwIBAgIUGwag/p4aNhNhxgGjL14LNSEnWNkwCgYIKoZIzj0EAwIw\nFjEUMBIGA1UEAwwLZXhhbXBsZS5jb20wHhcNMjcwMTAxMTUyNTAwWhcNMjgwMjA1\nMTUyNTAwWjAWMRQwEgYDVQQDDAtleGFtcGxlLmNvbTBZMBMGByqGSM49AgEGCCqG\nSM49AwEHA0IABAYfsU/cDyBgLS59tww9lasVEBF3PhhvrKAyatSknwm9uoC8edAB\n69lfff03FXCYmp91eNSwA+hlK7JzuUfw8UejUzBRMB0GA1UdDgQWBBSqGjxubQfY\nnHT0T88Lzah9dfOWVTAfBgNVHSMEGDAWgBSqGjxubQfYnHT0T88Lzah9dfOWVTAP\nBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQCS+X6bf9rURpMSUlXZ\nvHxjr51s6FwmymRxbuQi/Lce8wIhAKn9mxGXGBkJytXiT2eBUzce/l3LJccyoJyb\nmc0FYGFt\n-----END CERTIFICATE-----")])?
     let postgres = entry(mut s, me, "secret", "Postgres", [("key", "services/postgres"), ("value", "x")])?
     let aws = entry(mut s, me, "secret", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
     let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?

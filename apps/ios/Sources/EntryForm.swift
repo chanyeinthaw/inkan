@@ -41,15 +41,23 @@ struct EntryForm: View {
     @State private var action = Action()
     @State private var isScanning = false
     @State private var isImporting = false
+    @State private var isChoosingKey = false
+    /// What the key file says of itself.
+    @State private var keyAbout = ""
     @State private var files: [URL] = []
     /// The entry once it is made, so that a file that fails does not make it again.
     @State private var made: String?
 
-    init(kind: EntryKind, title: String = "") {
+    /// Is told of the entry once it is there.
+    private let saved: (String) -> Void
+
+    /// `fields` are those that are known already.
+    init(kind: EntryKind, fields known: [String: String] = [:], saved: @escaping (String) -> Void = { _ in }) {
         self.kind = kind
         id = nil
         before = [:]
-        fields = title.isEmpty ? [:] : ["title": title]
+        fields = known
+        self.saved = saved
         websites = [""]
         parts = [Part()]
         extras = []
@@ -60,6 +68,7 @@ struct EntryForm: View {
     /// `values` are the sealed fields.
     init(entry: Entry, values: [String: String]) {
         kind = entry.kind
+        saved = { _ in }
         id = entry.id
         let formats = entry.fields.filter { $0.name.hasPrefix("format:") }.map { ($0.name, $0.open ?? "") }
         let open = ["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n"),
@@ -96,6 +105,7 @@ struct EntryForm: View {
                         }
                         text("Username", "username", keyboard: .emailAddress)
                     case .secret: text("Key", "key", prompt: "cloudflare/api-token")
+                    case .key: text("Path", "key", prompt: "github/ssh")
                     case .card:
                         text("Holder", "holder", caps: .words)
                         text("Brand", "brand", prompt: "Visa", caps: .words)
@@ -106,6 +116,7 @@ struct EntryForm: View {
                     }
                 }
                 if kind == .login { secret("Password", field("password"), isGenerating: $isGenerating) }
+                if kind == .key { keyCard }
                 if kind == .secret {
                     ForEach($parts) { $part in
                         if part.isGenerating { GeneratorCard(password: $part.value) { Button("Type It") { part.isGenerating = false } } }
@@ -137,20 +148,45 @@ struct EntryForm: View {
             .navigationTitle(id == nil ? "New \(kind.name)" : "Edit \(kind.name)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { IconButton("Cancel", "x") { close() } }
-                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || !hasParts || !hasExtras || action.isBusy) }
+                ToolbarItem(placement: .confirmationAction) { IconButton("Save", "check") { action.run(save) }.disabled(self["title"].isEmpty || kind == .key && self[KeyNote.field].isEmpty || !hasParts || !hasExtras || action.isBusy) }
             }
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true) { files += (try? $0.get()) ?? [] }
             .sheet(isPresented: $isScanning) {
                 ScanSheet { text in
-                    // Some sites show the bare key instead of an address.
-                    let key = text.filter { !$0.isWhitespace }.uppercased()
-                    let address = text.hasPrefix("otpauth://") ? text : "otpauth://totp/Inkan?secret=\(key)"
+                    let address = codeAddress(text)
                     _ = try await vault.core.code(address)
                     fields["otp"] = address
                 }
             }
         }
         .interactiveDismissDisabled(!self["title"].isEmpty)
+    }
+
+    /// The file of a key, chosen or pasted, and what protects it.
+    private var keyCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("Key File", text: field(KeyNote.field), axis: .vertical).lineLimit(1...5).font(self[KeyNote.field].isEmpty ? .body : .footnote.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !keyAbout.isEmpty { Text(keyAbout).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .padding(16)
+            Button { isChoosingKey = true } label: { Line("Choose File", icon: "clip") }.buttonStyle(.plain)
+                .fileImporter(isPresented: $isChoosingKey, allowedContentTypes: [.item]) { picked in action.run { try takeKey(try picked.get()) } }
+            HStack(spacing: 12) {
+                Text("Passphrase").accessibilityHidden(true)
+                SecureField("Passphrase", text: field("passphrase"), prompt: Text("")).multilineTextAlignment(.trailing)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 50)
+        }
+        .task(id: self[KeyNote.field]) { keyAbout = self[KeyNote.field].isEmpty ? "" : (try? await vault.core.keyNote(self[KeyNote.field]))?.text ?? "" }
+    }
+
+    private func takeKey(_ url: URL) throws {
+        let isScoped = url.startAccessingSecurityScopedResource()
+        defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+        guard let text = String(data: try Data(contentsOf: url), encoding: .utf8) else { throw CoreError(message: "\(url.lastPathComponent) is not a text file") }
+        fields[KeyNote.field] = text
+        if self["title"].isEmpty { fields["title"] = url.lastPathComponent }
     }
 
     /// A field of one's own: its name and kind, then a value that fits the kind.
@@ -263,6 +299,7 @@ struct EntryForm: View {
                 files.removeFirst()
             }
         }
+        if let made { saved(made) }
         close()
     }
 }

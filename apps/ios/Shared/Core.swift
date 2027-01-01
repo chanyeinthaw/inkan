@@ -154,6 +154,10 @@ nonisolated struct Core: Sendable {
     func clearGenerated() async throws { try await run("generator.clear", [:]) }
 
     func code(_ address: String) async throws -> Code { try await call("otp.code", ["address": address]) }
+    /// What makes the codes of all entries. Only one that is copied shows in the activity.
+    func codes(keys: String) async throws -> [CodeAddress] { try await (call("codes.read", ["keys": keys]) as Codes).codes }
+    func copiedCode(_ id: String) async throws { try await run("codes.copied", ["id": id]) }
+    func keyNote(_ text: String) async throws -> KeyNote { try await call("key.read", ["text": text]) }
     /// The logins for a page's address.
     func match(_ page: String) async throws -> [String] { try await (call("match", ["page": page]) as Entries<String>).entries }
 
@@ -254,6 +258,7 @@ nonisolated struct Core: Sendable {
     private struct Entries<Item: Decodable & Sendable>: Decodable { let entries: [Item] }
     private struct Identified: Decodable { let id: String }
     private struct Values: Decodable { let values: [Value] }
+    private struct Codes: Decodable { let codes: [CodeAddress] }
     private struct Versions: Decodable { let versions: [Version] }
     private struct Opened: Decodable { let path: String }
     private struct Generated: Decodable { let password: String }

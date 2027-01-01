@@ -17,7 +17,7 @@ priv struct Row {
 @derive(Copy, Eq)
 priv enum Shape { Text, Texts, Values, Fixed }
 
-priv const EDIT_KEYS: [(str, Shape); 12] = [("name", .Text), ("rename", .Text), ("title", .Text), ("username", .Text), ("hint", .Text), ("urls", .Texts), ("tags", .Texts), ("remove", .Texts), ("id", .Fixed), ("kind", .Fixed), ("agents", .Fixed), ("fields", .Fixed)]
+priv const EDIT_KEYS: [(str, Shape); 13] = [("name", .Text), ("rename", .Text), ("title", .Text), ("username", .Text), ("hint", .Text), ("urls", .Texts), ("tags", .Texts), ("remove", .Texts), ("id", .Fixed), ("kind", .Fixed), ("agents", .Fixed), ("fields", .Fixed), ("key", .Fixed)]
 priv const INSERT_KEYS: [(str, Shape); 8] = [("name", .Text), ("kind", .Text), ("title", .Text), ("username", .Text), ("hint", .Text), ("urls", .Texts), ("tags", .Texts), ("values", .Values)]
 
 priv const EDIT_EXAMPLE: str = "[{\"name\": \"stripe/key\", \"rename\": \"stripe/live\", \"title\": \"Stripe\", \"username\": \"\", \"hint\": \"Live key\", \"urls\": [], \"tags\": [\"work\"], \"remove\": [\"OLD_KEY\"]}]"

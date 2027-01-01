@@ -307,6 +307,8 @@ priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto
                 let fresh = w.current_keys(owner, mut s, me)?
                 done = try { sync.approve_request(mut s, me, fresh, t.request, 2)? }
             }
+            // The phrase was changed elsewhere, and what this approver needs of it is still on its way. Nothing was written.
+            if done is .Err(e) && e.message.contains("has to connect first") { return "refused: waits for the new phrase" }
             if is_yes && is_write { w.note_edit(before, s, entry, field, text, owner)? }
             if done is .Err(t) { fail t.clone() }
         }

@@ -2,5 +2,5 @@
 Package {
     name: "vault"
     src: "src"
-    deps: [Dep { name: "crypto" }]
+    deps: [Dep { name: "crypto" }, Dep { name: "keys" }]
 }

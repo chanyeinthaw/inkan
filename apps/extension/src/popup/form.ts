@@ -25,6 +25,7 @@ const title = open('title', 'Title')
 const tags = open('tags', 'Tags', 'work, home')
 const note: Field = { name: 'note', label: 'Note', isSealed: true, isLong: true }
 const key = open('key', 'Key', 'cloudflare/api-token')
+const keyFile: Field = { name: 'keyfile', label: 'Key file', isSealed: true, isLong: true }
 const hint = open('hint', 'Hint')
 
 const FORMS: Readonly<Record<string, ReadonlyArray<Field>>> = {
@@ -48,6 +49,14 @@ const FORMS: Readonly<Record<string, ReadonlyArray<Field>>> = {
     tags,
   ],
   secret: [title, key, hint, tags],
+  key: [
+    title,
+    open('key', 'Path', 'github/ssh'),
+    keyFile,
+    sealed('passphrase', 'Passphrase'),
+    note,
+    tags,
+  ],
   note: [title, note, tags],
 }
 
@@ -57,6 +66,7 @@ export const KINDS = [
   ['login', 'Login'],
   ['card', 'Card'],
   ['secret', 'Secret'],
+  ['key', 'Key'],
   ['note', 'Note'],
 ] as const
 export const kindName = (kind: string) => KINDS.find(([name]) => name === kind)?.[1] ?? 'Entry'

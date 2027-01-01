@@ -265,6 +265,16 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                 .ShowFile { path } => show_file(path),
                 .ShowLog => show_file(log_of(home)),
                 .PickFile { entry } => if pick_file() is .Some(path) { ask_for(mut s, .AddFile { id: entry.clone(), path }) },
+                .PickKey => if pick_file() is .Some(path) {
+                    let parts = path.split("/")
+                    match try std.sys.Fs.read(path) {
+                        .Ok(bytes) => match try bytes.to_str() {
+                            .Ok(text) => form_picked(mut s, parts[parts.len() - 1], text),
+                            .Err(_) => form_failed(mut s, "This is not a text file"),
+                        },
+                        .Err(_) => form_failed(mut s, "Cannot read the file"),
+                    }
+                },
                 .PickExport => if pick_file() is .Some(path) { ask_for(mut s, .ReadImport { path }) },
                 .PickBackup => if pick_file() is .Some(path) { ask_for(mut s, .ReadBackup { path }) },
                 .PickBackupPlace => if pick_place("Inkan ${std.time.format_rfc3339(std.sys.Clock.wall())[0..10]}.inkan") is .Some(path) {

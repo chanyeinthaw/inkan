@@ -262,11 +262,17 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
 
 /// Makes an entry and answers its id. Any device may do this.
 pub fn State.add(mut s: State, me: Me, texts: Vec<Text>) -> str needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if texts.any({ t => t.field == "kind" && t.text == "key" }) { s.check_keys()? }
     let id = new_id()?
     let fields: Vec<FirstValue> = []
     for t in texts { fields.push(FirstValue { field: t.field.clone(), value: s.seal(id, id, t)? }) }
     s.write(id, me.device, unbase64(me.sign)?, .Add { at: now(), fields })?
     id
+}
+
+/// An iPhone from before there were keys shows nothing of a vault that has one.
+priv fn State.check_keys(s: State) fails { Problem } {
+    for id in s.cannot("keys") { if s.devices.get_view(id) is .Some(d) && d.kind == "iphone" { fail problem("Update Inkan on ${d.name} first") } }
 }
 
 /// A new version of a field. Only approvers may write one.

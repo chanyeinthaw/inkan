@@ -1,14 +1,32 @@
 import SwiftUI
 
 struct VaultPlace: View {
-    private enum Filter: Hashable { case all, kind(EntryKind), collections }
+    fileprivate enum Filter: Hashable {
+        case all, kind(EntryKind), collections
+
+        var name: String {
+            switch self {
+            case .all: "All"
+            case .kind(let kind): kind.plural
+            case .collections: "Collections"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .all: "vault"
+            case .kind(let kind): kind.icon
+            case .collections: "files"
+            }
+        }
+    }
 
     @Environment(Vault.self) private var vault
     @State private var filter = Filter.all
     @State private var search = ""
     @State private var new: EntryKind?
     @State private var isCollecting = false
-    /// Whether entries are under the kinds, which then have a line below them.
+    @State private var isChoosing = false
+    /// Whether entries are under the bar, which then has a line below it.
     @State private var isScrolled = false
     @Environment(\.displayScale) private var scale
 
@@ -49,7 +67,6 @@ struct VaultPlace: View {
                             }
                             .buttonStyle(.plain).accessibilityHint("Tries again")
                         }
-                        PillTabs(selection: $filter, options: [(.all, "All"), (.kind(.login), "Logins"), (.kind(.secret), "Secrets"), (.collections, "Collections"), (.kind(.card), "Cards"), (.kind(.note), "Notes")])
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
@@ -59,8 +76,9 @@ struct VaultPlace: View {
                     if search.isEmpty { WaitingCard() }
                     SearchField(text: $search)
                 }
-                .navigationTitle("Vault")
+                .navigationTitle(filter.name)
                 .toolbar {
+                    ToolbarItem(placement: .principal) { title }
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             ForEach(EntryKind.allCases, id: \.self) { kind in Button(kind.name, image: ImageResource(name: "line-\(kind.icon)", bundle: .main)) { new = kind } }
@@ -73,6 +91,21 @@ struct VaultPlace: View {
         }
     }
 
+    /// What shows, and a menu of everything there is.
+    private var title: some View {
+        Button { isChoosing = true } label: {
+            HStack(spacing: 5) {
+                Text(filter.name).font(.headline)
+                Icon(name: "chev", side: 15).foregroundStyle(.secondary).rotationEffect(.degrees(90))
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $isChoosing) {
+            FilterMenu(filter: $filter).presentationCompactAdaptation(.popover)
+        }
+    }
+
     @ViewBuilder private var empty: some View {
         // The entries may still be on their way.
         if vault.progress != nil {} else if filter == .collections {
@@ -80,7 +113,7 @@ struct VaultPlace: View {
                 EmptyPage(title: "No Collections", icon: "files", style: .color) { if vault.keys.isHere { WideButton("New Collection", icon: "plus", fits: true) { isCollecting = true } } }
             }
         } else if !search.isEmpty { NothingFound(search: search) } else if case .kind(let kind) = filter {
-            EmptyPage(title: "No \(kind.plural)", icon: kind.icon, style: kind == .secret ? .color : .line) { WideButton("New \(kind.name)", icon: "plus", fits: true) { new = kind } }
+            EmptyPage(title: "No \(kind.plural)", icon: kind.icon, style: kind == .secret || kind == .key ? .color : .line) { WideButton("New \(kind.name)", icon: "plus", fits: true) { new = kind } }
         } else {
             EmptyPage(title: "Empty Vault", icon: "secrets", style: .color) {
                 Card {
@@ -100,6 +133,43 @@ struct VaultPlace: View {
 }
 
 extension EntryKind: Identifiable { var id: Self { self } }
+
+/// The kinds of entries with how many there are, and the collections.
+private struct FilterMenu: View {
+    @Binding var filter: VaultPlace.Filter
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+
+    var body: some View {
+        let entries = vault.entries.filter { !$0.isTrashed }
+        VStack(spacing: 0) {
+            row(.all, entries.count)
+            Divider().padding(.vertical, 5)
+            ForEach(EntryKind.allCases) { kind in row(.kind(kind), entries.count { $0.kind == kind }) }
+            Divider().padding(.vertical, 5)
+            row(.collections, vault.entries.collectionNames.count)
+        }
+        .padding(.vertical, 8).frame(width: 250)
+    }
+
+    private func row(_ to: VaultPlace.Filter, _ count: Int) -> some View {
+        Button {
+            filter = to
+            close()
+        } label: {
+            HStack(spacing: 11) {
+                Icon(name: "check", side: 17).opacity(filter == to ? 1 : 0)
+                Icon(name: to.icon, side: 21)
+                Text(to.name)
+                Spacer()
+                Text(count, format: .number).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16).frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(filter == to ? .isSelected : [])
+    }
+}
 
 /// Entries, with what people do most behind a swipe, and everything behind a long press.
 struct EntryList: View {
@@ -176,7 +246,7 @@ extension Entry {
     /// What people copy of it, the most wanted first.
     var copied: [String] {
         let names = secrets
-        return ["password", "value", "number", "otp", "cvv"].filter(names.contains) + names.filter { $0.hasPrefix("part:") }.sorted()
+        return ["password", "value", KeyNote.field, "number", "otp", "passphrase", "cvv"].filter(names.contains) + names.filter { $0.hasPrefix("part:") }.sorted()
     }
     var main: String? { copied.first ?? (fields.contains { $0.name == "note" && $0.isSealed } ? "note" : nil) }
 

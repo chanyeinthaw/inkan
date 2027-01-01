@@ -94,7 +94,10 @@ Entry = {
 | `generator.history` | | `{ items: [{ id, at }] }`, the newest first |
 | `generator.reveal` | `id`, `keys` | `{ password }` |
 | `generator.clear` | | `{}` |
-| `otp.code` | `address` | `{ code, seconds_left }` |
+| `otp.code` | `address` | `{ code, seconds_left, period, issuer, account }` |
+| `codes.read` | `keys` | `{ codes: [{ entry, address }] }`, what makes the codes of all entries. Does not count as opening them |
+| `codes.copied` | `id` | `{}`. Counts as opening the code of this entry |
+| `key.read` | `text` | What a key file says of itself: `{ about, public?, fingerprint?, until? }`, as in `docs/format.md` |
 | `health` | `keys` | `{ findings: [{ entry, kind }] }`, `kind` is `reused`, `weak`, `expired`, `expiring`, `old` or `no_code`. Not in the extension |
 | `match` | `page` | `{ entries: [id] }`, logins for a page's address |
 

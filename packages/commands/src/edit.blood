@@ -96,7 +96,7 @@ priv fn insert_many(mut h: Here, args: Vec<str>, dir: str) needs { crypto.Crypto
         let asked = if x.texts.any({ t => t.0 == "kind" }) { [t.1.clone() for t in x.texts if t.0 == "kind"][0].clone() } else { "" }
         let is_login = x.texts.any({ t => t.0 == "username" || t.0 == "urls" })
         let kind = match found { .Some(e) => e.open("kind"), .None => if !asked.is_empty() { asked.clone() } else if is_login { "login" } else { "secret" } }
-        if !is_kind(kind) { wrong.push("${x.place}.kind: expected login, secret, card or note, found $kind"); continue }
+        if !is_kind(kind) { wrong.push("${x.place}.kind: expected login, secret, key, card or note, found $kind"); continue }
         if found is .Some(_) && !asked.is_empty() && asked != kind { wrong.push("${x.place}.kind: ${x.name} is a $kind, which does not change") }
         let texts: Vec<vault.Text> = []
         for v in x.values {

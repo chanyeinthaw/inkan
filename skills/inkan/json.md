@@ -14,7 +14,7 @@ inkan insert --json < entries.json
 | `urls`, `tags` | list of texts | Replaces all that were there. An empty list clears |
 | `rename` | text | The new name. Only `edit` |
 | `remove` | list of texts | Names of fields to take away. Only `edit` |
-| `kind` | text | `secret`, `login`, `card` or `note`. Only for a new entry with `insert` |
+| `kind` | text | `secret`, `login`, `key`, `card` or `note`. Only for a new entry with `insert` |
 | `values` | object of texts | The secret values by field name. Only `insert`. A new entry needs one. `value` is the main one |
 
 What you leave out stays as it is.

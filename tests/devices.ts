@@ -16,6 +16,12 @@ const root = `${import.meta.dirname}/..`
 const program = `${root}/apps/cli/bin/inkan`
 const home = await mkdtemp(`${tmpdir()}/inkan-devices-`)
 
+/** Runs another program and answers what it printed. */
+const tool = (name: string, ...args: ReadonlyArray<string>) =>
+  new Promise<string>((done, fail) => {
+    execFile(name, args, (error, out) => (error ? fail(error) : done(out.trim())))
+  })
+
 // ---- What the calls answer, as far as this looks at it ----
 
 type Value = Readonly<{ name: string; value: string }>
@@ -464,10 +470,7 @@ try {
 
   await step('an SSH key comes back as a file that ssh takes', async () => {
     const path = `${home}/ssh-key`
-    await new Promise<void>((done, fail) => {
-      const args = ['-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', path]
-      execFile('ssh-keygen', args, error => (error ? fail(error) : done()))
-    })
+    await tool('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', path)
     const input = await readFile(path, 'utf8')
     const added = await inkan('laptop', ['insert', 'demo/ssh'], { input })
     assert.equal(added.code, 0, added.err)
@@ -485,6 +488,39 @@ try {
     const sum = inkan('laptop', ['env', 'demo/ssh', '--stdin', '--', 'sha256sum'])
     await approve((await waiting()).id)
     assert.equal((await sum).out.split(' ')[0], createHash('sha256').update(input).digest('hex'))
+  })
+
+  await step('a key file says what it is without approval', async () => {
+    const files = { ssh: `${home}/ssh-key`, rsa: `${home}/rsa.pem`, web: `${home}/web.pem` }
+    await tool('openssl', 'genrsa', '-out', files.rsa, '2048')
+    const subject = ['-subj', '/CN=example.com', '-days', '90']
+    await tool('openssl', 'req', '-x509', '-key', files.rsa, ...subject, '-out', files.web)
+    const about: Record<string, { about: string; fingerprint: string; until?: number }> = {}
+    for (const [name, path] of Object.entries(files)) {
+      const input = await readFile(path, 'utf8')
+      const added = await inkan('laptop', ['insert', `keys/${name}`, '--kind', 'key'], { input })
+      assert.equal(added.code, 0, added.err)
+      about[name] = JSON.parse((await inkan('laptop', ['info', `keys/${name}`, '--json'])).out).key
+    }
+    assert.equal(about.ssh?.about, 'SSH, Ed25519')
+    assert.equal(about.ssh?.fingerprint, (await tool('ssh-keygen', '-lf', files.ssh)).split(' ')[1])
+    assert.equal(about.rsa?.about, 'PEM, RSA 2048')
+    assert.equal(about.rsa?.fingerprint, (await tool('ssh-keygen', '-lf', files.rsa)).split(' ')[1])
+    assert.equal(about.web?.about, 'Certificate')
+    const [sum, end] = (
+      await tool(
+        'openssl',
+        'x509',
+        '-in',
+        files.web,
+        '-noout',
+        '-fingerprint',
+        '-sha256',
+        '-enddate',
+      )
+    ).split('\n')
+    assert.equal(about.web?.fingerprint, sum?.split('=')[1])
+    assert.equal(about.web?.until, Date.parse(end?.split('=')[1] ?? ''))
   })
 
   await step('a passkey made in the browser signs in from the phone', async () => {

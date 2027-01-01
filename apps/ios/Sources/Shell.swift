@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The three tabs, and over them what a request or a new device asks.
+/// The tabs, and over them what a request or a new device asks.
 struct Shell: View {
     @Environment(Vault.self) private var vault
     @State private var navigator = Navigator()
@@ -11,6 +11,7 @@ struct Shell: View {
         // The system's own bar cannot look like this one, which stays while pages open and close above it.
         TabView(selection: $navigator.place) {
             Tab(value: .vault) { VaultPlace().toolbarVisibility(.hidden, for: .tabBar) }
+            Tab(value: .codes) { CodesPlace().toolbarVisibility(.hidden, for: .tabBar) }
             Tab(value: .approvals) { ApprovalsPlace().toolbarVisibility(.hidden, for: .tabBar) }
             Tab(value: .more) { MorePlace().toolbarVisibility(.hidden, for: .tabBar) }
         }
@@ -75,7 +76,7 @@ private struct TabBar: View {
     /// Counts moves, so that only the end of the last one lays the mark flat again.
     @State private var moves = 0
 
-    private static let places: [Navigator.Place] = [.vault, .approvals, .more]
+    private static let places: [Navigator.Place] = [.vault, .codes, .approvals, .more]
     private static let size = CGSize(width: 70, height: 46)
     private static let step: CGFloat = 84
 
@@ -87,8 +88,9 @@ private struct TabBar: View {
     var body: some View {
         HStack(spacing: Self.step - Self.size.width) {
             tab(0, "Vault") { _ in Icon(name: "vault", side: 25) }
-            tab(1, "Approvals", waiting: vault.requests.waiting.count) { _ in Icon(name: "stamp", side: 25) }
-            tab(2, "More") { Icon(name: "more", style: $0 ? .solid : .line, side: 25) }
+            tab(1, "Codes") { _ in Icon(name: "codes", side: 25) }
+            tab(2, "Approvals", waiting: vault.requests.waiting.count) { _ in Icon(name: "stamp", side: 25) }
+            tab(3, "More") { Icon(name: "more", style: $0 ? .solid : .line, side: 25) }
         }
         .background(alignment: .leading) { mark }
         .contentShape(.rect)

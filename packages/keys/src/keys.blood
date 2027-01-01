@@ -1,0 +1,307 @@
+/// Reads what anyone may know of a key file. Nothing here is secret, and no file is refused: of one that is not known,
+/// only that it is a key file is said.
+namespace keys
+
+/// `public` is the public key as SSH writes it. `until` is when a certificate ends, in milliseconds since 1970.
+@derive(Eq, std.Json)
+pub struct Note {
+    pub about: str
+    @std.Json(omit_empty) pub public: str = ""
+    @std.Json(omit_empty) pub fingerprint: str = ""
+    @std.Json(omit_empty) pub until: Option<i64> = .None
+}
+
+pub fn note_of(text: str) -> Note {
+    let found = if text.contains("-----BEGIN ") { armored(text) } else { public_line(text) }
+    found ?? Note { about: "Key file" }
+}
+
+// ---- Bytes, which are never read past their end ----
+
+priv struct Bytes { priv all: Vec<u8>, priv at: u64 = 0 }
+
+priv fn Bytes.take(mut b: Bytes, n: u64) -> Option<Vec<u8>> {
+    if n > b.all.len() - b.at { return .None }
+    let out = b.all.slice(b.at, b.at + n)
+    b.at += n
+    .Some(out)
+}
+
+/// A number of up to 4 bytes, the largest first.
+priv fn Bytes.number(mut b: Bytes, size: u64) -> Option<u64> {
+    let .Some(bytes) = b.take(size) else { return .None }
+    let out: u64 = 0
+    for x in bytes { out = out * 256 + x.to_u64() }
+    .Some(out)
+}
+
+priv fn unbase64(lines: Vec<str>) -> Option<Vec<u8>> {
+    let text = std.text.join([l.trim().clone() for l in lines], "").replace("=", "")
+    match (try std.enc.base64_decode_vec(std.bytes.of_str(text), .StandardNoPad)) { .Ok(bytes) => .Some(bytes), .Err(_) => .None }
+}
+
+/// How many bits a number has whose largest byte comes first.
+priv fn bits(number: Vec<u8>) -> u64 {
+    for i in 0..number.len() {
+        if number[i] == 0 { continue }
+        let n = (number.len() - i) * 8
+        let first = number[i]
+        while first < 128 { first = first * 2; n -= 1 }
+        return n
+    }
+    0
+}
+
+// ---- SSH ----
+
+priv fn Bytes.string(mut b: Bytes) -> Option<Vec<u8>> {
+    let .Some(n) = b.number(4) else { return .None }
+    b.take(n)
+}
+
+priv fn push_string(mut out: Vec<u8>, s: [u8]) {
+    for shift in [24u64, 16, 8, 0] { out.push(((s.len() >> shift) & 255).to_u8()) }
+    for x in s { out.push(x) }
+}
+
+/// What kind a public key is, from its own form in SSH.
+priv fn algorithm(public: Vec<u8>) -> Option<(str, str)> {
+    let b = Bytes { all: public.clone() }
+    let .Some(name) = b.string() else { return .None }
+    let type = std.text.from_utf8_lossy(name)
+    let about = match type {
+        "ssh-ed25519" => "Ed25519",
+        "ssh-rsa" => {
+            let _ = b.string()
+            "RSA ${bits(b.string() ?? [])}"
+        },
+        "ecdsa-sha2-nistp256" => "ECDSA P-256",
+        "ecdsa-sha2-nistp384" => "ECDSA P-384",
+        "ecdsa-sha2-nistp521" => "ECDSA P-521",
+        "ssh-dss" => "DSA",
+        "sk-ssh-ed25519@openssh.com" | "sk-ecdsa-sha2-nistp256@openssh.com" => "Security key",
+        _ => return .None,
+    }
+    .Some((type, about))
+}
+
+priv fn ssh_note(start: str, public: Vec<u8>) -> Option<Note> {
+    let .Some(a) = algorithm(public) else { return .None }
+    let hash = std.enc.base64_str(std.crypto.sha256(public), .StandardNoPad)
+    .Some(Note { about: "$start, ${a.1}", public: "${a.0} ${std.enc.base64_str(public, .Standard)}", fingerprint: "SHA256:$hash" })
+}
+
+/// `ssh-ed25519 AAAA… comment`
+priv fn public_line(text: str) -> Option<Note> {
+    let words = [w.clone() for w in text.trim().split(" ") if !w.is_empty()]
+    if words.len() < 2 { return .None }
+    let .Some(public) = unbase64([words[1].clone()]) else { return .None }
+    ssh_note("SSH public key", public)
+}
+
+priv fn openssh(bytes: Vec<u8>) -> Option<Note> {
+    let b = Bytes { all: bytes.clone() }
+    let .Some(start) = b.take(15) else { return .None }
+    if start.slice(0, 14) != std.bytes.of_str("openssh-key-v1") { return .None }
+    // The cipher, how its key is made, and the options of that.
+    for _ in 0..3u64 { let _ = b.string() }
+    let _ = b.number(4)
+    let .Some(public) = b.string() else { return .None }
+    ssh_note("SSH", public)
+}
+
+// ---- PEM and certificates, in DER ----
+
+/// The next value with its tag.
+priv fn Bytes.der(mut b: Bytes) -> Option<(u8, Vec<u8>)> {
+    let .Some(tag) = b.take(1) else { return .None }
+    let .Some(n) = b.number(1) else { return .None }
+    if n > 128 {
+        if n > 132 { return .None }
+        let .Some(long) = b.number(n - 128) else { return .None }
+        n = long
+    }
+    let .Some(body) = b.take(n) else { return .None }
+    .Some((tag[0], body))
+}
+
+priv fn Bytes.der_of(mut b: Bytes, tag: u8) -> Option<Bytes> {
+    match b.der() { .Some(v) => if v.0 == tag { .Some(Bytes { all: v.1 }) } else { .None }, .None => .None }
+}
+
+priv const INTEGER: u8 = 2
+priv const BITS: u8 = 3
+priv const OCTETS: u8 = 4
+priv const OBJECT: u8 = 6
+priv const LIST: u8 = 48
+
+/// An RSA key: `{ version, modulus, exponent, … }`
+priv fn rsa(bytes: Vec<u8>) -> Option<Note> {
+    let all = Bytes { all: bytes.clone() }
+    let .Some(b) = all.der_of(LIST) else { return .None }
+    let _ = b.der_of(INTEGER)
+    let (.Some(n), .Some(e)) = (b.der_of(INTEGER), b.der_of(INTEGER)) else { return .None }
+    let public: Vec<u8> = []
+    push_string(mut public, std.bytes.of_str("ssh-rsa"))
+    push_string(mut public, e.all)
+    push_string(mut public, n.all)
+    ssh_note("PEM", public)
+}
+
+priv fn curve_of(object: Vec<u8>) -> Option<str> {
+    match std.enc.hex_str(object) { "2a8648ce3d030107" => .Some("nistp256"), "2b81040022" => .Some("nistp384"), "2b81040023" => .Some("nistp521"), _ => .None }
+}
+
+/// A key on a curve: `{ version, secret, [0] curve, [1] public point }`. In a PKCS #8 key, the curve stands outside.
+priv fn curved(bytes: Vec<u8>, outside: Option<str>) -> Option<Note> {
+    let all = Bytes { all: bytes.clone() }
+    let .Some(b) = all.der_of(LIST) else { return .None }
+    let curve = outside.clone()
+    let point: Vec<u8> = []
+    let _ = (b.der_of(INTEGER), b.der_of(OCTETS))
+    while b.der() is .Some(v) {
+        let inside = Bytes { all: v.1 }
+        if v.0 == 160 && inside.der_of(OBJECT) is .Some(o) { curve = curve_of(o.all) }
+        // The first byte of bits says how many of the last are unused.
+        if v.0 == 161 && inside.der_of(BITS) is .Some(p) && p.all.len() > 1 { point = p.all.slice(1, p.all.len()) }
+    }
+    let .Some(name) = curve else { return .Some(Note { about: "PEM, ECDSA" }) }
+    if point.is_empty() { return .Some(Note { about: "PEM, ECDSA P-${name["nistp".len()..]}" }) }
+    let public: Vec<u8> = []
+    push_string(mut public, std.bytes.of_str("ecdsa-sha2-$name"))
+    push_string(mut public, std.bytes.of_str(name))
+    push_string(mut public, point)
+    ssh_note("PEM", public)
+}
+
+/// A PKCS #8 key: `{ version, { algorithm, … }, key }`
+priv fn pkcs8(bytes: Vec<u8>) -> Option<Note> {
+    let all = Bytes { all: bytes.clone() }
+    let .Some(b) = all.der_of(LIST) else { return .None }
+    let _ = b.der_of(INTEGER)
+    let (.Some(kind), .Some(key)) = (b.der_of(LIST), b.der_of(OCTETS)) else { return .None }
+    let .Some(object) = kind.der_of(OBJECT) else { return .None }
+    match std.enc.hex_str(object.all) {
+        "2a864886f70d010101" => rsa(key.all),
+        "2a8648ce3d0201" => curved(key.all, match kind.der_of(OBJECT) { .Some(o) => curve_of(o.all), .None => .None }),
+        "2b6570" => .Some(Note { about: "PEM, Ed25519" }),
+        _ => .None,
+    }
+}
+
+/// A certificate: `{ { [0] version, serial, algorithm, issuer, { from, until }, … }, … }`
+priv fn certificate(bytes: Vec<u8>) -> Option<Note> {
+    let all = Bytes { all: bytes.clone() }
+    let .Some(whole) = all.der_of(LIST) else { return .None }
+    let .Some(b) = whole.der_of(LIST) else { return .None }
+    let .Some(first) = b.der() else { return .None }
+    if first.0 == 160 { let _ = b.der() }
+    let _ = (b.der(), b.der())
+    let .Some(times) = b.der_of(LIST) else { return .None }
+    let _ = times.der()
+    let .Some(end) = times.der() else { return .None }
+    let hex = std.text.ascii_upper_str(std.enc.hex_str(std.crypto.sha256(bytes)))
+    let pairs = [hex[i * 2..i * 2 + 2].clone() for i in 0..hex.len() / 2]
+    .Some(Note { about: "Certificate", fingerprint: std.text.join(pairs, ":"), until: time_of(end.0, std.text.from_utf8_lossy(end.1)) })
+}
+
+/// `YYMMDDHHMMSSZ`, or with 4 digits of the year after 2049.
+priv fn time_of(tag: u8, text: str) -> Option<i64> {
+    let full = if tag == 24 { text.clone() } else if text.starts_with("5") || text.starts_with("6") || text.starts_with("7") || text.starts_with("8") || text.starts_with("9") { "19$text" } else { "20$text" }
+    if full.len() != 15 { return .None }
+    for i in 0..14u64 { if !std.text.is_ascii_digit(full.byte(i)) { return .None } }
+    let (y, m, d) = (part(full, 0, 4), part(full, 4, 6), part(full, 6, 8))
+    // Days since 1970, in years that start in March.
+    let year = if m <= 2 { y - 1 } else { y }
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * ((m + 9) % 12) + 2) / 5 + d - 1 - 719468
+    .Some((((days * 24 + part(full, 8, 10)) * 60 + part(full, 10, 12)) * 60 + part(full, 12, 14)) * 1000)
+}
+
+priv fn part(digits: str, from: u64, to: u64) -> i64 { std.text.parse_i64(digits[from..to]) ?? 0 }
+
+// ---- GPG ----
+
+/// The first packet of a GPG key. It has the fingerprint.
+priv fn gpg(bytes: Vec<u8>) -> Option<Note> {
+    let b = Bytes { all: bytes.clone() }
+    let .Some(head) = b.number(1) else { return .None }
+    if head < 128 { return .None }
+    let size: Option<u64> = if head >= 192 {
+        match b.number(1) {
+            .Some(n) => if n < 192 { .Some(n) } else if n < 224 { match b.number(1) { .Some(m) => .Some((n - 192) * 256 + m + 192), .None => .None } } else if n == 255 { b.number(4) } else { .None },
+            .None => .None,
+        }
+    } else { match head % 4 { 0 => b.number(1), 1 => b.number(2), 2 => b.number(4), _ => .None } }
+    let .Some(n) = size else { return .None }
+    let .Some(body) = b.take(n) else { return .None }
+    let k = Bytes { all: body }
+    if k.number(1) != .Some(4) { return .None }
+    let _ = k.number(4)
+    let .Some(kind) = k.number(1) else { return .None }
+    let first = k.at
+    let about = match kind {
+        1 | 2 | 3 => {
+            let n = k.mpi()
+            let _ = k.mpi()
+            "RSA ${bits(n ?? [])}"
+        },
+        17 => {
+            for _ in 0..4u64 { let _ = k.mpi() }
+            "DSA"
+        },
+        19 | 22 => {
+            let curve = match k.number(1) { .Some(n) => k.take(n) ?? [], .None => [] }
+            let _ = k.mpi()
+            if kind == 19 { "ECDSA" } else if std.enc.hex_str(curve) == "2b06010401da470f01" { "Ed25519" } else { "EdDSA" }
+        },
+        27 => { let _ = k.take(32); "Ed25519" },
+        _ => return .None,
+    }
+    if k.at == first { return .None }
+    // Only the public part counts, which is the start of a secret key too.
+    let signed: Vec<u8> = [0x99, (k.at >> 8).to_u8(), (k.at & 255).to_u8()]
+    for x in k.all.slice(0, k.at) { signed.push(x) }
+    let hex = std.text.ascii_upper_str(std.enc.hex_str(std.crypto.sha1(signed)))
+    .Some(Note { about: "GPG, $about", fingerprint: std.text.join([hex[i * 4..i * 4 + 4].clone() for i in 0..hex.len() / 4], " ") })
+}
+
+/// A number with its length in bits before it.
+priv fn Bytes.mpi(mut b: Bytes) -> Option<Vec<u8>> {
+    let .Some(n) = b.number(2) else { return .None }
+    b.take((n + 7) / 8)
+}
+
+// ---- What is between BEGIN and END ----
+
+/// The first key or certificate in a file, which may have several.
+priv fn armored(text: str) -> Option<Note> {
+    let (label, lines): (str, Vec<str>) = ("", [])
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("-----BEGIN ") && line.ends_with("-----") && line.len() > 16 {
+            label = line["-----BEGIN ".len()..line.len() - 5].clone()
+            lines = []
+        } else if line.starts_with("-----END ") {
+            // What curve a key is on stands in it again.
+            if !label.ends_with("PARAMETERS") { break }
+        } else if !label.is_empty() { lines.push(line.clone()) }
+    }
+    if label.starts_with("PGP ") {
+        // Lines of its own, an empty one, the key, and its checksum.
+        let body = [l.clone() for l in lines if !l.is_empty() && !l.contains(":") && !l.starts_with("=")]
+        let found: Option<Note> = match unbase64(body) { .Some(bytes) => gpg(bytes), .None => .None }
+        return .Some(found ?? Note { about: "GPG" })
+    }
+    if label == "ENCRYPTED PRIVATE KEY" || lines.any({ l => l.contains("ENCRYPTED") }) { return .Some(Note { about: "PEM, encrypted" }) }
+    let .Some(bytes) = unbase64(lines) else { return .None }
+    match label {
+        "OPENSSH PRIVATE KEY" => openssh(bytes),
+        "RSA PRIVATE KEY" => .Some(rsa(bytes) ?? Note { about: "PEM, RSA" }),
+        "EC PRIVATE KEY" => curved(bytes, .None),
+        "PRIVATE KEY" => .Some(pkcs8(bytes) ?? Note { about: "PEM" }),
+        "CERTIFICATE" => .Some(certificate(bytes) ?? Note { about: "Certificate" }),
+        "CERTIFICATE REQUEST" => .Some(Note { about: "Certificate request" }),
+        "PUBLIC KEY" | "RSA PUBLIC KEY" => .Some(Note { about: "PEM public key" }),
+        _ => .Some(Note { about: "PEM" }),
+    }
+}

@@ -280,6 +280,7 @@ struct EntryTile: View {
             case .card: Icon(name: "card", side: side * 0.58).foregroundStyle(Color.link)
             case .note: Icon(name: "note", side: side * 0.58).foregroundStyle(.green)
             case .secret: Icon(name: "secrets", style: .color, side: side * 0.6)
+            case .key: Icon(name: "keyfile", style: .color, side: side * 0.66)
             }
         }
         .frame(width: side, height: side)
@@ -328,6 +329,7 @@ extension EntryKind {
         case .card: "Card"
         case .note: "Note"
         case .secret: "Secret"
+        case .key: "Key"
         }
     }
 
@@ -337,6 +339,7 @@ extension EntryKind {
         case .card: "card"
         case .note: "note"
         case .secret: "secrets"
+        case .key: "keyfile"
         }
     }
 }
@@ -344,7 +347,7 @@ extension EntryKind {
 extension Entry {
     /// What its row says under its title.
     var about: String? {
-        [username, key, hint, fields.first { $0.name == "number" }?.open ?? "", siteHost ?? ""]
+        [username, keyNote?.text ?? "", key, hint, fields.first { $0.name == "number" }?.open ?? "", siteHost ?? ""]
             .first { !$0.isEmpty && $0.localizedCaseInsensitiveCompare(title) != .orderedSame }
     }
 

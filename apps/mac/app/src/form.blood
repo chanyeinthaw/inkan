@@ -50,6 +50,7 @@ pub enum FormMsg {
     New { kind: str }
     Edit
     Type { name: str, text: str }
+    PickKey
     Generator { at: u64 }
     Again
     Length { length: u64, is_sliding: bool }
@@ -66,6 +67,7 @@ priv fn form_fields(kind: str) -> Vec<str> {
         "card" => ["title", "holder", "brand", "number", "expiry", "cvv", "note", "tags"],
         "note" => ["title", "note", "tags"],
         "secret" => ["title", "key", "note", "tags"],
+        "key" => ["title", "key", vault.KEY_FILE, "passphrase", "note", "tags"],
         _ => ["title", "username", "password", "otp", "note", "tags"],
     }
 }
@@ -116,6 +118,15 @@ pub fn form_failed(mut s: App, message: str) {
     s.form = .Some(f)
 }
 
+/// Takes the key file that was picked, whose name is a title until there is one.
+pub fn form_picked(mut s: App, name: str, text: str) {
+    let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    set(mut f, vault.KEY_FILE, text)
+    if (value_of(f.fields, "title") ?? "").is_empty() { set(mut f, "title", name) }
+    f.error = ""
+    s.form = .Some(f)
+}
+
 priv fn set(mut f: Form, name: str, text: str) { for i in 0..f.fields.len() { if f.fields[i].name == name { f.fields[i].value = text.clone() } } }
 
 priv fn make_again(mut f: Form) needs { std.sys.Random } {
@@ -140,6 +151,7 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
         },
         .Cancel => return s.form = .None,
         .Save => return form_save(mut s),
+        .PickKey => return s.wishes.push(.PickKey),
         _ => {},
     }
     let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
@@ -218,7 +230,7 @@ priv fn form_save(mut s: App) {
     for c in f.fields {
         if c.value == (value_of(f.before, c.name) ?? "") { continue }
         let value = c.value.clone()
-        if c.name != "note" && c.name != "password" { value = value.trim().clone() }
+        if c.name != "note" && c.name != "password" && c.name != "passphrase" && c.name != vault.KEY_FILE { value = value.trim().clone() }
         if c.name == "tags" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
         if c.name == "otp" && !value.is_empty() {
             value = try { logins.address(logins.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
@@ -229,6 +241,7 @@ priv fn form_save(mut s: App) {
     if urls != f.before_urls { changes.push(Change { name: "urls", value: std.text.join(urls, "\n") }) }
     extra_changes(mut f, mut changes)
     part_changes(mut f, mut changes)
+    if f.kind == "key" && (value_of(f.fields, vault.KEY_FILE) ?? "").trim().is_empty() { f.error = "Choose the key file" }
     if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
     if !f.error.is_empty() || !changes.is_empty() {
         if f.error.is_empty() { ask_for(mut s, .Save { id: f.id.clone(), changes }) }
@@ -341,11 +354,11 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
         card(k, mut v, "fields") { mut v =>
             let n: u64 = 0
             for c in f.fields {
-                if c.name == "note" || c.name == "tags" { continue }
+                if c.name == "note" || c.name == "tags" || c.name == vault.KEY_FILE { continue }
                 row(k, mut v, c.name, n == 0) { mut v =>
                     v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", field_label(c.name), 13.0, SANS, k.ink) }
                     let name = c.name.clone()
-                    field(k, mut v, "in", hint_of(name), c.value, if name == "password" { MONO } else { SANS }, false, |move t| .Form { m: .Type { name: name.clone(), text: t } })
+                    field(k, mut v, "in", hint_of(name), c.value, if name == "password" || name == "passphrase" { MONO } else { SANS }, false, |move t| .Form { m: .Type { name: name.clone(), text: t } })
                     if name == "password" { icon_button(k, mut v, "make", I_REFRESH, 15.0, .Form { m: .Generator { at: 0 } }) }
                 }
                 n += 1
@@ -353,6 +366,17 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
         }
         if f.kind == "secret" { parts_draw(k, mut v, f) } else if f.is_generating { generator_draw(k, mut v, f) }
         if f.kind == "login" { urls_draw(k, mut v, f) }
+        if value_of(f.fields, vault.KEY_FILE) is .Some(text) {
+            card(k, mut v, "key-file") { mut v =>
+                v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>
+                    area(s, mut v, Area { key: vault.KEY_FILE, hint: "Key file", value: text.clone(), min_lines: 3 }, s.width - 158.0 - 224.0 - 2.0 - 40.0 - 28.0, |move t| .Form { m: .Type { name: vault.KEY_FILE, text: t } })
+                }
+                row_button(k, mut v, "pick", false, .Form { m: .PickKey }) { mut v =>
+                    icon(mut v, "i", I_CLIP, 14.0, k.blue)
+                    line(mut v, "t", "Choose file", 13.0, MEDIUM, k.blue)
+                }
+            }
+        }
         if value_of(f.fields, "note") is .Some(note) {
             card(k, mut v, "note") { mut v =>
                 v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>

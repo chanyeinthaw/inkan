@@ -5,7 +5,14 @@ namespace vault
 @derive(std.Json)
 pub struct Plain { pub name: str, pub value: str, @std.Json(omit_empty) pub kind: str = "" }
 
-/// What to write into `field`. A card keeps its last digits in the open, to tell it from others. A field of one's own,
+/// The field of a key that holds its file.
+pub const KEY_FILE: str = "keyfile"
+
+/// What anyone may know of a key.
+pub fn Entry.key_note(e: Entry) -> Option<keys.Note> { (try std.json.decode<keys.Note>(e.open(KEY_FILE))).ok() }
+
+/// What to write into `field`. A card keeps its last digits in the open, to tell it from others, and a key file what it says
+/// of itself. A field of one's own,
 /// `x:<name>`, has a `kind` that anyone may see: `text` and `hidden` keep the value encrypted, `boolean` is `true` or
 /// `false` and `linked` is `username` or `password`, both in the open.
 pub fn text_of(field: str, value: str, kind: str) -> Text {
@@ -16,7 +23,7 @@ pub fn text_of(field: str, value: str, kind: str) -> Text {
             _ => Text { field: field.clone(), text: value.clone(), open: .Some(if kind == "hidden" { "hidden" } else { "text" }) },
         }
     }
-    Text { field: field.clone(), text: value.clone(), open: if field == "number" { .Some(card_end(value)) } else { .None } }
+    Text { field: field.clone(), text: value.clone(), open: if field == "number" { .Some(card_end(value)) } else if field == KEY_FILE { .Some(std.json.encode(keys.note_of(value))) } else { .None } }
 }
 
 priv fn card_end(number: str) -> str {

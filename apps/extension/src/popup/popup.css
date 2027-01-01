@@ -140,6 +140,10 @@ ul {
   mask-image: url('icons/generator.svg');
 }
 
+.icon.keyfile {
+  mask-image: url('icons/keyfile.svg');
+}
+
 .icon.note {
   mask-image: url('icons/note.svg');
 }
@@ -450,6 +454,10 @@ h2 {
 
 .tile.note {
   color: #34c759;
+}
+
+.tile.key {
+  color: #2c8a68;
 }
 
 .tile.secret,

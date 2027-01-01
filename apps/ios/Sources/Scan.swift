@@ -4,6 +4,8 @@ import VisionKit
 
 /// Reads a QR code, or takes what was copied. It closes once `found` accepts the text.
 struct ScanSheet: View {
+    /// Another page takes its place instead.
+    var stays = false
     let found: (String) async throws -> Void
     @Environment(\.dismiss) private var close
     @State private var action = Action()
@@ -31,9 +33,14 @@ struct ScanSheet: View {
         guard action.problem.isEmpty else { return }
         action.run {
             try await found(text)
-            close()
+            if !stays { close() }
         }
     }
+}
+
+/// What makes the codes of a website. Some show the bare key instead of an address.
+func codeAddress(_ text: String) -> String {
+    text.hasPrefix("otpauth://") ? text : "otpauth://totp/?secret=\(text.filter { !$0.isWhitespace }.uppercased())"
 }
 
 private struct Camera: UIViewControllerRepresentable {

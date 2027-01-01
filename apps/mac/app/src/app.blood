@@ -12,7 +12,7 @@ pub const VERSION: str = "0.0.0"
 pub enum Win { Setup, Main, Pop }
 
 @derive(Copy, Eq)
-pub enum Page { All, Logins, Cards, Notes, Secrets, Collections, Approvals, Devices, Generator, Activity, Health, Trash, Settings }
+pub enum Page { All, Logins, Cards, Notes, Secrets, Keys, Collections, Approvals, Devices, Generator, Activity, Health, Trash, Settings }
 
 /// Where this Mac stands.
 @derive(Copy, Eq)
@@ -35,6 +35,8 @@ pub enum Wish {
     ShowFile { path: str }
     ShowLog
     PickFile { entry: str }
+    /// A key file for the form.
+    PickKey
     PickExport
     PickBackup
     PickBackupPlace

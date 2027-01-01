@@ -40,7 +40,7 @@ struct NothingFound: View {
 
     var body: some View {
         EmptyPage(title: "No “\(search)”", icon: "search") { WideButton("New Login", icon: "plus", fits: true) { isAdding = true } }
-            .sheet(isPresented: $isAdding) { EntryForm(kind: .login, title: search) }
+            .sheet(isPresented: $isAdding) { EntryForm(kind: .login, fields: ["title": search]) }
     }
 }
 
@@ -50,6 +50,7 @@ extension EntryKind {
         switch self {
         case .login: "Logins"
         case .secret: "Secrets"
+        case .key: "Keys"
         case .card: "Cards"
         case .note: "Notes"
         }

@@ -14,22 +14,26 @@ inkan insert atlas/postgres --env < .env       # several values of one secret, a
 - After you save a `.env` file, ask before you delete it.
 - `inkan generate NAME --words 5` makes a password of words, for what a person has to type.
 
-## Logins, cards and notes
+## Logins, keys, cards and notes
 
-A new entry is a secret unless you say `--kind login`, `card` or `note`. `--username` or `--url` makes it a login.
+A new entry is a secret unless you say `--kind login`, `key`, `card` or `note`. `--username` or `--url` makes it a login.
 
 ```sh
 inkan generate github --username mika --url github.com
 inkan insert github:otp < totp-uri             # a one-time code, which `inkan otp github` prints
 inkan insert github:note < note.txt
+inkan insert github/ssh --kind key < id_ed25519   # SSH, GPG and PEM keys, and certificates
 inkan insert github:"Backup email" --visible   # a field of its own. Apps hide it without --visible
 ```
 
 | Kind | Fields |
 | --- | --- |
 | login | `password`, `otp`, `note` |
+| key | the file, `passphrase`, `note` |
 | card | `number`, `holder`, `expiry`, `cvv`, `note` |
 | note | `note` |
+
+`inkan info github/ssh` prints a key's public key and fingerprint, and when a certificate ends. This needs no approval.
 
 ## Change what is public
 

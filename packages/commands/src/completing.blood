@@ -84,7 +84,7 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
     let before = words[words.len() - 2].clone()
     if before == "--collection" { return collections_here() }
     if before == "--device" { return devices_here("cli") }
-    if before == "--kind" { return ["login", "secret", "card", "note"] }
+    if before == "--kind" { return ["login", "secret", "key", "card", "note"] }
     if before == "--channel" { return ["stable", "latest"] }
     if (option_size(before) ?? 0) > 0 { return [] }
     if typed.starts_with("-") {

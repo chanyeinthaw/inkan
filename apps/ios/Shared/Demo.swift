@@ -149,7 +149,17 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "otp.code":
             guard text("address").hasPrefix("otpauth://") else { throw Refusal(message: "That is not a one-time code") }
             let now = Int(Date.now.timeIntervalSince1970)
-            return try json(Code(code: String(format: "%06d", now / 30 % 999_983 * 48271 % 1_000_000), secondsLeft: 30 - now % 30))
+            // Each address has its own, and says whose it is.
+            let about = text("address").utf8.reduce(7) { ($0 * 31 + Int($1)) % 999_983 }
+            let label = (URLComponents(string: text("address"))?.path ?? "").dropFirst().split(separator: ":").map(String.init)
+            return try json(Code(code: String(format: "%06d", (now / 30 + about) % 999_983 * 48271 % 1_000_000), secondsLeft: 30 - now % 30, period: 30, issuer: label.count > 1 ? label[0] : "", account: label.last ?? ""))
+        case "codes.read":
+            struct Codes: Encodable { let codes: [CodeAddress] }
+            return try json(Codes(codes: stored.filter { !$0.entry.isTrashed }.compactMap { one in
+                one.versions.first { $0.field == "otp" }.flatMap { one.values[$0.version] }.map { CodeAddress(entry: one.entry.id, address: $0) }
+            }))
+        case "codes.copied": break
+        case "key.read": return try json(Self.keyNote(text("text")))
         case "match":
             let host = URL(string: text("page"))?.host() ?? text("page")
             return try json(["entries": stored.map(\.entry).filter { !$0.isTrashed && $0.urls.contains { host == $0 || host.hasSuffix("." + $0) } }.map(\.id)])
@@ -267,6 +277,13 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
 
     // MARK: Made-up data
 
+    private static func keyNote(_ text: String) -> KeyNote {
+        if text.contains("CERTIFICATE") { return KeyNote(about: "Certificate", fingerprint: "4F:1C:09:DE:77:A2:5B:30:C8:E1:96:42:0D:BB:57:F3", until: .now.addingTimeInterval(86400 * 70)) }
+        if text.contains("PGP") { return KeyNote(about: "GPG, Ed25519", fingerprint: "7F2A 91C4 0B6D 33E8 5C17 A9F0 D42E 6B81 08CC 54FA") }
+        if text.contains("RSA") { return KeyNote(about: "PEM, RSA 4096", public: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDmadeUpKeyForTheDemo0000000000000000000000000000000000000000", fingerprint: "SHA256:b7Qm0made0up0for0the0demo0Yx2Lw9Rk3TzVnE4c") }
+        return KeyNote(about: "SSH, Ed25519", public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImadeUpKeyForTheDemo000000000000000000", fingerprint: "SHA256:uT4x0made0up0for0the0demo0Jc8Wq1Fh5Pd7S9Qk")
+    }
+
     private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags", "brand"]
     private static let keys = Data("made-up keys".utf8).base64EncodedString()
     private static let phrase = "orbit velvet canoe amber ladder frost pigeon mellow anchor tunnel harvest quiz".split(separator: " ").map(String.init)
@@ -286,7 +303,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private func set(_ field: Value, in index: Int, device: String, at: Date) {
         let isPlain = field.kind == "boolean" || field.kind == "linked"
         let isOpen = Self.open.contains(field.name) || field.name.hasPrefix("format:") || isPlain
-        let shown: String? = if isPlain { "\(field.kind ?? ""):\(field.value)" } else if isOpen { field.value } else if field.name == "number" { "•••• \(field.value.suffix(4))" } else { field.kind }
+        let shown: String? = if isPlain { "\(field.kind ?? ""):\(field.value)" } else if isOpen { field.value } else if field.name == "number" { "•••• \(field.value.suffix(4))" } else if field.name == KeyNote.field { (try? json(Self.keyNote(field.value))).map { String(decoding: $0, as: UTF8.self) } } else { field.kind }
         for at in stored[index].versions.indices where stored[index].versions[at].field == field.name { stored[index].versions[at].isCurrent = false }
         let version = Version(version: Self.id(), field: field.name, at: at, device: device, open: shown, isCurrent: true, isConflict: false)
         stored[index].versions.insert(version, at: 0)
@@ -321,6 +338,11 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         stored[0].entry.agents = .unattended(["d2"])
         add(.note, ["title": "Router", "note": "Admin page: 192.168.1.1\nGuest network: teahouse\nMade-up password: green-kettle"])
         add(.login, ["title": "Figma", "username": "mika", "urls": "figma.com", "password": "fake-Figma-83!"])
+        add(.login, ["title": "Linear", "username": "mika", "urls": "linear.app", "password": "fake-Linear-52!", "otp": "otpauth://totp/Linear:mika?secret=JBSWY3DPEHPK3PXQ"])
+        add(.key, ["title": "example.com", "key": "web/example", "keyfile": "-----BEGIN CERTIFICATE-----\nmade up\n-----END CERTIFICATE-----"])
+        add(.key, ["title": "Jump server", "key": "servers/jump", "keyfile": "-----BEGIN RSA PRIVATE KEY-----\nmade up\n-----END RSA PRIVATE KEY-----"])
+        add(.key, ["title": "Mika Example", "key": "gpg/mika", "keyfile": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nmade up\n-----END PGP PRIVATE KEY BLOCK-----", "passphrase": "made-up words"])
+        add(.key, ["title": "GitHub SSH", "key": "github/ssh", "keyfile": "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n-----END OPENSSH PRIVATE KEY-----", "passphrase": "made-up words"])
         add(.card, ["title": "Visa", "holder": "Mika Example", "number": "4242424242424242", "expiry": "04/29", "cvv": "123"])
         add(.secret, ["title": "Cloudflare API token", "key": "cloudflare/api-token", "value": "made-up-token-5f2c9b", "format:value": "made-up-token-…"])
         add(.secret, ["title": "AWS", "key": "aws/deploy", "part:AWS_ACCESS_KEY_ID": "AKIAMADEUPEXAMPLE", "format:part:AWS_ACCESS_KEY_ID": "AKIA…", "part:AWS_SECRET_ACCESS_KEY": "made-up/secret+key/example"])

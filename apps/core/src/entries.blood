@@ -194,12 +194,45 @@ priv fn remove_file(q: FileRef) -> Nothing needs { crypto.Crypto, vault.Log, std
 priv struct Address { priv address: str }
 
 @derive(std.Json)
-priv struct Code { priv code: str, priv seconds_left: u64 }
+priv struct Code { priv code: str, priv seconds_left: u64, priv period: u64, priv issuer: str, priv account: str }
 
 priv fn one_time_code(q: Address) -> Code needs { std.sys.Clock } fails { vault.Problem } {
-    let c = try { logins.code(logins.parse(q.address)?, vault.now().to_u64())? } catch { _ => fail vault.problem("This is not a one-time code") }
-    Code { code: c.code.clone(), seconds_left: c.seconds_left }
+    try {
+        let otp = logins.parse(q.address)?
+        let c = logins.code(otp, vault.now().to_u64())?
+        Code { code: c.code.clone(), seconds_left: c.seconds_left, period: otp.period, issuer: otp.issuer.clone(), account: otp.account.clone() }
+    } catch { _ => fail vault.problem("This is not a one-time code") }
 }
+
+@derive(std.Json)
+priv struct ReadCodes { priv keys: str }
+
+@derive(std.Json)
+priv struct CodeAddress { priv entry: str, priv address: str }
+
+@derive(std.Json)
+priv struct Codes { priv codes: Vec<CodeAddress> }
+
+/// What makes the codes of all entries. Only one that is copied counts as opened.
+priv fn read_codes(q: ReadCodes) -> Codes needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let (s, me) = (vault.load()?, need_me()?)
+    let keys: Option<vault.Keys> = .Some(keys_of(mut s, me, q.keys)?)
+    let out = Codes { codes: [] }
+    for e in s.entries.values() {
+        let .Some(f) = e.fields.get_view("otp") else { continue }
+        if e.is_trashed() || !(f.current() is .Some(v) && !v.value.sealed.is_empty()) { continue }
+        out.codes.push(CodeAddress { entry: e.id.clone(), address: s.reveal(keys, e.id, "otp", .None)? })
+    }
+    out
+}
+
+priv fn copied_code(q: Ref) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    sync.note_seen(need_me()?, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["otp"] }])?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct KeyText { priv text: str }
 
 @derive(std.Json)
 priv struct Page { priv page: str }

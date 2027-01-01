@@ -36,8 +36,9 @@ Write
                                     Save a secret from standard input. A new entry needs no approval, a change
                                     does. A secret can have several values, each with the name of its variable:
                                     FIELD names one, and --env takes the lines of a .env file. Logins have password,
-                                    otp and note, cards holder, number, expiry, cvv and note, and any other FIELD
-                                    is one of your own, which apps hide without --visible
+                                    otp and note, cards holder, number, expiry, cvv and note, keys passphrase and
+                                    note, and any other FIELD is one of your own, which apps hide without --visible.
+                                    --kind key takes an SSH, GPG or PEM key file, or a certificate
   insert --json                     Save many, from a list on standard input:
                                     [{"name":"aws/prod","title":"AWS","values":{"KEY_ID":"...","SECRET":"..."}}]
   generate NAME[:FIELD] [LENGTH] [--words N] [--no-symbols] [--no-numbers]
@@ -435,7 +436,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     let found = find_entry(h.s, name)?
     let is_login = w.has("--username") || w.has("--url")
     let kind = match found { .Some(e) => e.open("kind"), .None => if w.has("--kind") { w.one("--kind") } else if is_login { "login" } else { "secret" } }
-    if !is_kind(kind) { fail failure("The kind is login, secret, card or note") }
+    if !is_kind(kind) { fail failure("The kind is login, secret, key, card or note") }
     if w.has("--env") && kind != "secret" { fail failure("Only a secret has several values") }
     let texts: Vec<vault.Text> = []
     let formats = w.all("--format")
@@ -466,13 +467,14 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
 /// Before the name of a field of one's own.
 priv const OWN: str = "x:"
 
-priv fn is_kind(kind: str) -> bool { match kind { "login" | "secret" | "card" | "note" => true, _ => false } }
+priv fn is_kind(kind: str) -> bool { match kind { "login" | "secret" | "key" | "card" | "note" => true, _ => false } }
 
 /// The fields that every entry of a kind can have.
 priv fn is_usual(kind: str, name: str) -> bool {
     match kind {
         "login" => name == "password" || name == "otp" || name == "note",
         "card" => name == "holder" || name == "number" || name == "expiry" || name == "cvv" || name == "note",
+        "key" => name == vault.KEY_FILE || name == "passphrase" || name == "note",
         _ => name == "note",
     }
 }

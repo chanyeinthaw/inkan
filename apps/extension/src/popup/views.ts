@@ -2,7 +2,7 @@ import { SEAL } from '../seal.ts'
 import type { Html } from 'effect/ui/html'
 import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
-import { passkeyNote, siteOf, type View } from '../wire.ts'
+import { keyNote, passkeyNote, siteOf, type View } from '../wire.ts'
 import { formOf, kindName, KINDS as NEW } from './form.ts'
 import { type Extra, Message, type Model, type Page, type Part } from './model.ts'
 
@@ -16,6 +16,7 @@ type Name =
   | 'edit'
   | 'eye'
   | 'generator'
+  | 'keyfile'
   | 'more'
   | 'note'
   | 'plus'
@@ -137,6 +138,8 @@ const LABELS = new Map([
   ['password', 'Password'],
   ['otp', 'Code'],
   ['note', 'Note'],
+  ['keyfile', 'Key file'],
+  ['passphrase', 'Passphrase'],
   ['value', 'Value'],
   ['number', 'Number'],
   ['expiry', 'Expires'],
@@ -251,8 +254,16 @@ const gettingView = (h: H, { progress, is_stuck }: NonNullable<View['getting']>)
 // ---- Entries ----
 
 /** What a row says under its title. */
+const keyNoteOf = (fields: Entry['fields']) =>
+  keyNote(fields.find(({ name }) => name === 'keyfile')?.open)
+
 const aboutOf = ({ username, key, hint, fields, kind }: Entry) =>
-  username || key || hint || fields.find(({ name }) => name === 'number')?.open || kindName(kind)
+  username ||
+  keyNoteOf(fields)?.about ||
+  key ||
+  hint ||
+  fields.find(({ name }) => name === 'number')?.open ||
+  kindName(kind)
 
 const about = (h: H, entry: Entry) =>
   h.span
@@ -267,6 +278,8 @@ const about = (h: H, entry: Entry) =>
 
 const COLORS = 6
 
+const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' })
+
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 /** An entry's picture, as on the iPhone: the icon of its website, a letter, or what kind it is. */
@@ -276,6 +289,7 @@ const tile = (h: H, model: Model, entry: Entry) => {
     if (picture !== undefined) return h.img.attrs({ src: picture, alt: '' })
     if (entry.kind === 'card') return icon(h, 'card')
     if (entry.kind === 'note') return icon(h, 'note')
+    if (entry.kind === 'key') return icon(h, 'keyfile')
     if (entry.kind !== 'login') return icon(h, 'secrets')
     return entry.title.slice(0, 1).toUpperCase()
   }
@@ -312,6 +326,7 @@ const KINDS = [
   ['login', 'Logins'],
   ['card', 'Cards'],
   ['secret', 'Secrets'],
+  ['key', 'Keys'],
   ['note', 'Notes'],
 ] as const
 
@@ -347,6 +362,7 @@ const add = (kind: string) => Message.ChoseKind({ kind })
 const nothing = (h: H, model: Model, view: View) => {
   if (model.kind === 'card') return empty(h, 'card', 'No Cards', 'New Card', add('card'))
   if (model.kind === 'note') return empty(h, 'note', 'No Notes', 'New Note', add('note'))
+  if (model.kind === 'key') return empty(h, 'keyfile', 'No Keys', 'New Key', add('key'))
   if (model.kind === 'secret') {
     return empty(h, { art: 'secrets' }, 'No Secrets', 'New Secret', add('secret'))
   }
@@ -475,7 +491,18 @@ function passkeyOf(text: string | undefined) {
   return [note?.user, note?.rp].filter(Boolean).join(' · ')
 }
 
-const ORDER = ['holder', 'number', 'expiry', 'cvv', 'password', 'otp', 'value', 'note']
+const ORDER = [
+  'holder',
+  'number',
+  'expiry',
+  'cvv',
+  'password',
+  'otp',
+  'keyfile',
+  'passphrase',
+  'value',
+  'note',
+]
 
 /** An encrypted field: its value or dots, and buttons to show and copy it. */
 const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string | undefined) => {
@@ -540,6 +567,7 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
   const passkeys = entry.fields.flatMap(({ name, open: note }) =>
     name.startsWith('passkey:') ? [[name, passkeyOf(note)] as const] : [],
   )
+  const note = keyNoteOf(entry.fields)
   const brand = entry.fields.find(({ name }) => name === 'brand')?.open ?? ''
   const hasMore = entry.urls.length > 0 || entry.tags.length > 0 || entry.files.length > 0
   return h.main.children(
@@ -561,14 +589,29 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
           )
         : null,
       h.ul.class('card').children(
-        entry.key === '' ? null : copyLine(h, model, entry.id, 'key', 'Key', entry.key),
+        entry.key === ''
+          ? null
+          : copyLine(h, model, entry.id, 'key', entry.kind === 'key' ? 'Path' : 'Key', entry.key),
         entry.username === ''
           ? null
           : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
         brand === '' ? null : stacked(h, 'Brand', brand),
         ...[...known, ...others].map(({ name, open: hint }) =>
-          sealedLine(h, model, entry, name, name.startsWith('x:') ? undefined : hint),
+          sealedLine(
+            h,
+            model,
+            entry,
+            name,
+            name.startsWith('x:') || name === 'keyfile' ? undefined : hint,
+          ),
         ),
+        note?.public === undefined
+          ? null
+          : copyLine(h, model, entry.id, 'public', 'Public key', note.public),
+        note?.fingerprint === undefined
+          ? null
+          : copyLine(h, model, entry.id, 'fingerprint', 'Fingerprint', note.fingerprint),
+        note?.until === undefined ? null : stacked(h, 'Until', DAY.format(note.until)),
         ...passkeys.map(([name, user]) =>
           h.li
             .key(name)

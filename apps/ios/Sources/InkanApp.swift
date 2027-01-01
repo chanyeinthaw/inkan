@@ -3,7 +3,7 @@ import SwiftUI
 /// Where the person is in the app.
 @Observable
 final class Navigator {
-    enum Place { case vault, approvals, more }
+    enum Place { case vault, codes, approvals, more }
     enum Page: Hashable { case entry(String), history(String), session(String), collection(String), activity(String?), health, devices, generator, unattended, generatorHistory, trash, settings, backup, importing }
 
     var place = Place.vault

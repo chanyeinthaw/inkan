@@ -10,6 +10,7 @@ func fieldName(_ name: String) -> String {
     case _ where name.hasPrefix(Passkey.prefix): "Passkey"
     case "urls": "Website"
     case "title": "Name"
+    case KeyNote.field: "Key File"
     case "trashed": "Trash"
     case _ where name.hasPrefix("file:"): "File"
     case _ where name.hasPrefix("part:") || name.hasPrefix("x:"): String(name.drop { $0 != ":" }.dropFirst())
@@ -42,7 +43,7 @@ struct EntryPage: View {
     @State private var leaving: Passkey?
     @State private var file: URL?
 
-    private static let sealed = ["holder", "number", "expiry", "cvv", "password", "otp", "value", "note"]
+    private static let sealed = ["holder", "number", "expiry", "cvv", "password", "otp", KeyNote.field, "passphrase", "value", "note"]
 
     var body: some View {
         Group { if let entry = vault.entry(id) { page(entry) } else { Color.clear } }
@@ -55,19 +56,26 @@ struct EntryPage: View {
             VStack(spacing: 6) {
                 EntryTile(entry: entry, side: 72).padding(.bottom, 6)
                 Text(entry.title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                if let about = entry.siteHost ?? (entry.key.isEmpty ? nil : entry.key) { Text(about).font(.subheadline).foregroundStyle(.secondary) }
+                if let about = entry.siteHost ?? entry.keyNote?.about ?? (entry.key.isEmpty ? nil : entry.key) { Text(about).font(.subheadline).foregroundStyle(.secondary) }
             }
             quick(entry)
             if !entry.conflicts.isEmpty {
                 Card { ForEach(entry.conflicts, id: \.self) { field in link(entry, "Conflict", fieldName(field), dot: true) } }
             }
             Card {
-                if !entry.key.isEmpty { open("Key", entry.key) }
+                if !entry.key.isEmpty { open(entry.kind == .key ? "Path" : "Key", entry.key) }
                 if !entry.username.isEmpty { open("Username", entry.username) }
                 if let brand = entry.fields.first(where: { $0.name == "brand" })?.open, !brand.isEmpty { open("Brand", brand) }
                 ForEach(sealed(entry), id: \.self) { field in
                     SealedLine(entry: entry, field: field)
                     if !entry.format(field).isEmpty { Stacked(label: "Format", value: entry.format(field)) {} }
+                }
+            }
+            if let note = entry.keyNote, note.fingerprint != nil || note.public != nil {
+                Card {
+                    if let until = note.until { Stacked(label: "Until", value: until.formatted(date: .long, time: .omitted)) {} }
+                    if let text = note.public { Stacked(label: "Public Key", value: text, lines: 2) { CopyButton(label: "Public Key") { text } } }
+                    if let text = note.fingerprint { Stacked(label: "Fingerprint", value: text, lines: 2) { CopyButton(label: "Fingerprint") { text } } }
                 }
             }
             if !entry.passkeys.isEmpty {
@@ -161,7 +169,7 @@ struct EntryPage: View {
                     }
                 }
             }
-            if !entry.key.isEmpty { QuickButton(label: "Key", icon: "copy") { copyText(entry.key); return true } } else if !entry.username.isEmpty, !entry.copied.contains("otp") {
+            if let text = entry.keyNote?.public { QuickButton(label: "Public Key", icon: "copy") { copyText(text); return true } } else if !entry.key.isEmpty { QuickButton(label: entry.kind == .key ? "Path" : "Key", icon: "copy") { copyText(entry.key); return true } } else if !entry.username.isEmpty, !entry.copied.contains("otp") {
                 QuickButton(label: "Username", icon: "copy") { copyText(entry.username); return true }
             }
             if let page = entry.page { QuickButton(label: "Open", icon: "globe") { openURL(page); return false } }
@@ -219,13 +227,15 @@ struct Stacked<End: View>: View {
     let label: String
     let value: String
     var isMono = false
+    /// How many it may take. The middle of a longer value is left out.
+    var lines: Int?
     @ViewBuilder let end: End
 
     var body: some View {
         HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(label).font(.footnote).foregroundStyle(.secondary)
-                Text(value).font(isMono ? .callout.monospaced() : .body).multilineTextAlignment(.leading).textSelection(.enabled)
+                Text(value).font(isMono ? .callout.monospaced() : .body).multilineTextAlignment(.leading).lineLimit(lines).truncationMode(.middle).textSelection(.enabled)
             }
             Spacer(minLength: 8)
             end
@@ -299,7 +309,7 @@ struct SealedLine: View {
 
     private var label: String { fieldName(field) }
     /// What anyone may see of the value, such as a card's last digits. Of a field of one's own that is only its kind.
-    private var hint: String? { field.hasPrefix("x:") ? nil : entry.fields.first { $0.name == field }?.open }
+    private var hint: String? { field.hasPrefix("x:") || field == KeyNote.field ? nil : entry.fields.first { $0.name == field }?.open }
 
     var body: some View {
         Group {
@@ -361,7 +371,7 @@ private struct CodeText: View {
     var body: some View {
         Group {
             if let code {
-                Text("\(code.code.prefix(3)) \(code.code.dropFirst(3))").font(.body.monospaced()).foregroundStyle(.primary)
+                Text(code.text).font(.body.monospaced()).foregroundStyle(.primary)
                 Text(code.secondsLeft, format: .number).font(.footnote.monospacedDigit()).frame(minWidth: 20, alignment: .trailing)
             } else { Text(problem) }
         }
@@ -645,7 +655,7 @@ private struct VersionSheet: View {
                         Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     } else {
                         Line(label: fieldName(version.field)) {
-                            Text(version.open ?? "•••••••••").accessibilityLabel("Hidden")
+                            Text((version.field == KeyNote.field ? nil : version.open) ?? "•••••••••").accessibilityLabel("Hidden")
                             if vault.keys.isHere { RowButton("Show", "eye") { action.run { value = try await vault.read(entry, [version.field], version: version.version, reason: "Show \(fieldName(version.field))")[version.field] ?? "" } } }
                         }
                     }
