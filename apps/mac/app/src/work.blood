@@ -58,6 +58,11 @@ pub enum Job {
     OpenMade { id: str }
     ClearMade
     Servers
+    /// Whether a server runs on this Mac.
+    Serving
+    /// Runs a server on this Mac that can take over from the primary.
+    Serve { reach: Reach, name: str }
+    StopServing
     Newest { is_stable: bool }
     Update { version: str }
 }
@@ -80,6 +85,7 @@ pub enum News {
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
     MadeOpened { id: str, password: str }
+    Serving { now: Option<Serving> }
     Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
     Saved { id: str }
@@ -130,7 +136,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers => .Quiet,
+        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
         .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
@@ -238,6 +244,34 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
         .KeepMade { password } => {
             vault.keep_made(vault.load()?, password)?
             tell(d, .PastMade { all: vault.past_made()? })
+        },
+        .Serving => tell(d, .Serving { now: Station.serving()? }),
+        .Serve { reach, name } => {
+            let url = sync.clean_url(reach.address)?
+            let s = vault.load()?
+            let me = need_me()?
+            // Its tunnel would take the address away from the primary.
+            if host_of(url) == host_of(s.primary.url) { fail vault.problem("The primary has this address. Choose another") }
+            let keys = keys_for(s, me, "run a server on this Mac")?
+            let link = Station.join(Invite { url: s.primary.url.clone(), id: s.id.clone(), name: name.clone() })?
+            if !link.is_empty() { sync.approve_join(mut s, me, keys, sync.read_link(link)?, false)? }
+            let device = Station.joined()?
+            Station.serve(reach)?
+            let _ = sync.run(mut s, me)?
+            s.set_standby(keys, device, url)?
+            wrote(d, s)?
+            tell(d, .Serving { now: Station.serving()? })
+        },
+        .StopServing => {
+            let .Some(now) = Station.serving()? else { return tell(d, .Serving { now: .None }) }
+            let s = vault.load()?
+            if now.is_primary || host_of(now.url) == host_of(s.primary.url) { fail vault.problem("This is the primary. Make another computer the primary first") }
+            for b in s.primary.standbys.clone() {
+                if host_of(b.url) == host_of(now.url) { s.set_standby(keys_for(s, need_me()?, "stop the server on this Mac")?, b.device, "")? }
+            }
+            Station.stop(Reach { address: now.url.clone() })?
+            wrote(d, s)?
+            tell(d, .Serving { now: .None })
         },
         .Servers => {
             let s = vault.load()?

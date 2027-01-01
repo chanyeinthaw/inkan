@@ -296,7 +296,8 @@ priv fn setup_field(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, name:
     }
 }
 
-priv fn reach_draw(s: App, mut v: ui.View<Msg>) {
+/// How the server on this Mac is reached, for the setup and the settings.
+pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     let u = s.setup
     option(s, mut v, "own", .Icon { code: I_GLOBE }, "My own address", !u.is_tunnel, .Setup { m: .Tunnel { on: false } })

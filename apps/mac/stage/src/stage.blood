@@ -53,6 +53,10 @@ layer Station: app.Station {
     fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
     fn stop(_reach: app.Reach) fails { vault.Problem } {}
     fn renew() fails { vault.Problem } {}
+    fn serving() -> Option<app.Serving> fails { vault.Problem } { .None }
+    fn join(_to: app.Invite) -> str fails { vault.Problem } { "" }
+    fn joined() -> str fails { vault.Problem } { "" }
+    fn serve(_reach: app.Reach) fails { vault.Problem } {}
 }
 
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {

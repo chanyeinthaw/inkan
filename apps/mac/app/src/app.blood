@@ -191,7 +191,7 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers }
+pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -210,6 +210,7 @@ pub fn go(mut s: App, page: Page) {
     s.page = page
     s.selected = ""
     if page == .Generator { ask_for(mut s, .PastMade) }
+    if page == .Settings { ask_for(mut s, .Serving) }
     if page == .Devices { ask_for(mut s, .Servers) }
 }
 
@@ -247,6 +248,13 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
         .Saved { id } => {
             s.form = .None
             s.selected = id.clone()
+        },
+        .Serving { now } => {
+            s.settings.serving = now.clone()
+            if now.is_some() {
+                s.settings.is_choosing = false
+                s.setup.token = ""
+            }
         },
         .Servers { all } => s.servers = all.clone(),
         .PastMade { all } => s.maker.past = all.clone(),
