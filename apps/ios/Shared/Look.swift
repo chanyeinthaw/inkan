@@ -198,17 +198,18 @@ struct RowButton: View {
     }
 }
 
-/// The wide buttons at the end of a page or sheet.
+/// The wide buttons at the end of a page or sheet. One that `fits` is as wide as its words.
 struct WideButton: View {
     enum Look { case main, quiet, link }
 
     let label: String
     var icon: String?
     var look = Look.main
+    var fits = false
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
-    init(_ label: String, icon: String? = nil, look: Look = .main, action: @escaping () -> Void) { (self.label, self.icon, self.look, self.action) = (label, icon, look, action) }
+    init(_ label: String, icon: String? = nil, look: Look = .main, fits: Bool = false, action: @escaping () -> Void) { (self.label, self.icon, self.look, self.fits, self.action) = (label, icon, look, fits, action) }
 
     var body: some View {
         Button(action: action) {
@@ -216,7 +217,7 @@ struct WideButton: View {
                 if let icon { Icon(name: icon, side: 21) }
                 Text(label).fontWeight(.semibold)
             }
-            .frame(maxWidth: .infinity).frame(height: 50)
+            .padding(.horizontal, fits ? 24 : 0).frame(maxWidth: fits ? nil : .infinity).frame(height: 50)
             .foregroundStyle(isEnabled ? ink : .secondary)
             .background(isEnabled ? back : .fill, in: .capsule)
             .contentShape(.capsule)

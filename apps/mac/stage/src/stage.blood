@@ -1,7 +1,7 @@
 /// The app with a vault, a primary and an enclave that are not real.
 ///
-/// `INKAN_STAGE` is `new` for a Mac without a vault, `join` for one beside a vault, `write` for a request to write, and
-/// else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
+/// `INKAN_STAGE` is `new` for a Mac without a vault, `join` for one beside a vault, `write` for a request to write, `empty` for
+/// a vault without anything, and else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
 /// `INKAN_SHOT` drive it: see `drive.blood` of the app.
 namespace stage
 
@@ -86,6 +86,7 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     let s = sync.create(URL, CODE, keys, "oxygen", "mac")?
     app.Enclave.keep(keys)?
     vault.Log.set_note("keys", "0")?
+    if (std.sys.Env.var("INKAN_STAGE") ?? "") == "empty" { return }
     let .Some(me) = sync.me()? else { return }
     let github = entry(mut s, me, "login", "GitHub", [("urls", "github.com"), ("username", "mika@example.com"), ("password", "first"), ("otp", "otpauth://totp/GitHub:mika?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")])?
     s.set(me, github, vault.Text { field: "password", text: "hV7!qRt2mZ-xKw94bE@u" })?

@@ -76,7 +76,6 @@ pub fn ask_list(s: App, mut v: ui.View<Msg>) {
                 n += 1
             }
         }
-        if n == 0 { nothing(k, mut v, "Nothing asked yet") }
         space(mut v, "end", 1.0, 8.0)
     }
 }
@@ -93,6 +92,9 @@ priv fn access_name(a: Ask) -> str { match a.ticket.request.want { "session" => 
 
 pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
     if s.access is .Some(f) { access_draw(s, mut v, f); return }
+    if s.asks.is_empty() {
+        return empty_draw(s, mut v, "", I_STAMP, s.look.ink, "No Requests", .Fill) { mut v => button(s.look, mut v, "new", "New Session", I_PLUS, .Go, .Hug, true, .Access { edit: .New { from: "" } }) }
+    }
     let .Some(a) = ask_now(s) else { return }
     page_body(mut v) { mut v => v.col("ask", ui.Box { w: .Fill, max_w: 420.0 }) { mut v => ask_draw(s, mut v, a, false) } }
 }

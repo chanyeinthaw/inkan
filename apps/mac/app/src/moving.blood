@@ -29,7 +29,11 @@ priv const HOUR: i64 = 3_600_000
 pub fn moving_update(mut s: App, m: MovingMsg) {
     if is_busy(s) { return }
     match m {
-        .Import => s.moving.at = .Programs { program: "" },
+        .Import => {
+            // An empty vault offers it too.
+            if s.page != .Settings { go(mut s, .Settings) }
+            s.moving.at = .Programs { program: "" }
+        },
         .Program { id } => s.moving.at = .Programs { program: id.clone() },
         .Back => s.moving.at = if s.moving.at is .Programs { program } && !program.is_empty() { .Programs { program: "" } } else { .Nowhere },
         .ChooseExport => s.wishes.push(.PickExport),

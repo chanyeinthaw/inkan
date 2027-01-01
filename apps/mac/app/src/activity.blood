@@ -14,7 +14,8 @@ pub fn activity_draw(s: App, mut v: ui.View<Msg>) {
     page_body(mut v) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", "Activity", 17.0, SEMIBOLD, k.ink) }
         let all = s.readings.items
-        if all.is_empty() { return line(mut v, "none", if s.readings.is_loaded { "No activity" } else if s.is_online { "Loading" } else { "Offline" }, 13.0, SANS, k.dim) }
+        if all.is_empty() && s.readings.is_loaded { return empty_draw(s, mut v, "schedules", 0, k.ink, "No Activity", px(460.0)) { mut _v => } }
+        if all.is_empty() { return line(mut v, "none", if s.is_online { "Loading" } else { "Offline" }, 13.0, SANS, k.dim) }
         let at: u64 = 0
         while at < all.len() {
             let day = day_of(s, all[at].seen.at)
@@ -83,7 +84,7 @@ pub fn health_draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if !is_any { line(mut v, "none", "Nothing to do", 13.0, SANS, k.dim) }
+        if !is_any { empty_draw(s, mut v, "", I_CHECK, k.ok, "All Good", px(460.0)) { mut _v => } }
     }
 }
 

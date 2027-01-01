@@ -27,8 +27,8 @@ priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, l
     sh.upload_image(p.pixels, PICTURE, PICTURE)
 }
 
-/// Pixels of a picture's side: enough for the largest, 62 points, on a dense screen.
-priv const PICTURE: u64 = 128
+/// Pixels of a picture's side: enough for the largest, 132 points, on a dense screen.
+priv const PICTURE: u64 = 264
 
 /// A QR code as pixels, eight to a module, so that it stays sharp.
 priv fn qr_pixels(q: Qr) -> Vec<u8> {
@@ -207,6 +207,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                 match win {
                     .Main => {
                         s.marks.main = icon
+                        for name in ARTS { s.arts.insert(name.clone(), upload(mut sh, "$assets/$name.svg")) }
                         for p in pixels { s.pictures.insert(p.site.clone(), sh.upload_image(p.pixels, host.ICON_SIDE, host.ICON_SIDE)) }
                     },
                     .Pop => {

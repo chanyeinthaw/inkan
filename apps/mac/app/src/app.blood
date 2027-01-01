@@ -120,6 +120,8 @@ pub struct App {
     /// Pictures of the setup.
     pub laptop: ui.ImageId = ui.ImageId.none()
     pub server: ui.ImageId = ui.ImageId.none()
+    /// Pictures of empty pages, in the main window.
+    pub arts: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     /// The app's icon, which every window has for itself.
     pub marks: Marks = Marks {}
     /// The icons of websites by name, in the main window.
@@ -631,6 +633,7 @@ priv fn close_on_press(mut v: ui.View<Msg>) {
 }
 
 priv fn detail(s: App, mut v: ui.View<Msg>) {
+    if is_bare(s) { return bare_draw(s, mut v) }
     match s.page {
         .Approvals => ask_detail(s, mut v),
         .Collections => if s.access is .Some(f) { access_draw(s, mut v, f) },

@@ -122,14 +122,16 @@ await cp(`${here}/icons`, `${dist}/icons`, { recursive: true })
 await Promise.all(
   [
     ...['more', 'search', 'secrets', 'settings'].map(name => `icons/line/${name}.svg`),
-    ...['card', 'eye', 'note', 'trash', 'vault'].map(name => `apps/ios/icons/line/${name}.svg`),
+    ...['card', 'eye', 'note', 'stamp', 'trash', 'vault'].map(
+      name => `apps/ios/icons/line/${name}.svg`,
+    ),
     'apps/mac/icons/generator.svg',
   ].map(file => cp(`${here}/../../${file}`, `${dist}/icons/${file.split('/').at(-1)}`)),
 )
 await mkdir(`${dist}/icons/color`, { recursive: true })
 await Promise.all(
   [
-    ...['attention', 'browser', 'devices', 'general', 'laptop', 'server'].map(
+    ...['attention', 'browser', 'devices', 'general', 'laptop', 'secrets', 'server'].map(
       name => `icons/color/${name}.svg`,
     ),
     'apps/ios/icons/color/trash.svg',

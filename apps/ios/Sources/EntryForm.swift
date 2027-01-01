@@ -41,11 +41,11 @@ struct EntryForm: View {
     /// The entry once it is made, so that a file that fails does not make it again.
     @State private var made: String?
 
-    init(kind: EntryKind) {
+    init(kind: EntryKind, title: String = "") {
         self.kind = kind
         id = nil
         before = [:]
-        fields = [:]
+        fields = title.isEmpty ? [:] : ["title": title]
         websites = [""]
         parts = [Part(), Part()]
         extras = []
@@ -473,7 +473,7 @@ struct GeneratorHistoryPage: View {
                 }
             }
         }
-        .overlay { if items.isEmpty { Text("No History").foregroundStyle(.secondary) } }
+        .overlay { if items.isEmpty { EmptyPage("No History", "generator", .color) } }
         .onPage()
         .acting(action)
         .navigationTitle("History")

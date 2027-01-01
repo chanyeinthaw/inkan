@@ -15,7 +15,13 @@ struct VaultPlace: View {
     var body: some View {
         Pages(place: .vault) {
             Group {
-                if filter == .collections { CollectionList(names: vault.entries.collectionNames.filter { search.isEmpty || $0.localizedStandardContains(search) }) } else { EntryList(entries: vault.entries.found(search).filter(fits)) }
+                if filter == .collections {
+                    let names = vault.entries.collectionNames.filter { search.isEmpty || $0.localizedStandardContains(search) }
+                    CollectionList(names: names).overlay { if names.isEmpty { empty } }
+                } else {
+                    let entries = vault.entries.found(search).filter(fits)
+                    EntryList(entries: entries).overlay { if entries.isEmpty { empty } }
+                }
             }
                 .refreshable { await vault.pull() }
                 // What is on top is solid, with a line under it.
@@ -67,6 +73,26 @@ struct VaultPlace: View {
         }
     }
 
+    @ViewBuilder private var empty: some View {
+        // The entries may still be on their way.
+        if vault.progress != nil {} else if filter == .collections {
+            if !search.isEmpty { EmptyPage("No “\(search)”", "search") } else {
+                EmptyPage(title: "No Collections", icon: "files", style: .color) { if vault.keys.isHere { WideButton("New Collection", icon: "plus", fits: true) { isCollecting = true } } }
+            }
+        } else if !search.isEmpty { NothingFound(search: search) } else if case .kind(let kind) = filter {
+            EmptyPage(title: "No \(kind.plural)", icon: kind.icon, style: kind == .secret ? .color : .line) { WideButton("New \(kind.name)", icon: "plus", fits: true) { new = kind } }
+        } else {
+            EmptyPage(title: "Empty Vault", icon: "secrets", style: .color) {
+                Card {
+                    Button { new = .login } label: { Line(label: "New Login", icon: "browser", style: .color) { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                    Button { new = .secret } label: { Line(label: "New Secret", icon: "secrets", style: .color) { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                    NavigationLink(value: Navigator.Page.importing) { Line(label: "Import Passwords", icon: "backups", style: .color) { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
     private func fits(_ entry: Entry) -> Bool {
         guard case .kind(let kind) = filter else { return true }
         return entry.kind == kind || kind == .secret && entry.kind == .pair
@@ -105,7 +131,6 @@ struct EntryList: View {
                 .contextMenu { menu(entry) }
         }
         .cardList()
-        .overlay(alignment: .top) { if entries.isEmpty { Text("No Entries").foregroundStyle(.secondary).padding(.top, 60) } }
         .sheet(item: $editing) { EntryForm(entry: $0.entry, values: $0.values) }
         .sensoryFeedback(.success, trigger: copies)
         .acting(action)
@@ -242,7 +267,7 @@ struct TrashPage: View {
         }
         .cardList()
         .environment(\.editMode, $editMode)
-        .overlay { if entries.isEmpty { Text("Trash Is Empty").foregroundStyle(.secondary) } }
+        .overlay { if entries.isEmpty { EmptyPage("Trash Is Empty", "trash", .color) } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelecting {
                 HStack(spacing: 10) {

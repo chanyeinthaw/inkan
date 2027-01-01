@@ -1,0 +1,72 @@
+/// What a page shows while it has nothing: blank cards behind its icon, and what to do about it, if anything.
+namespace app
+
+/// The coloured icons that empty pages show, from the bundled files. `blank` is the cards behind them.
+priv const ARTS: [str; 7] = ["blank", "backups", "browser", "files", "schedules", "secrets", "trash"]
+
+/// `art` is a coloured icon, or `code` one in a colour of the app. `h` is how tall the page is that it is in the middle of.
+pub fn empty_draw(s: App, mut v: ui.View<Msg>, art: str, code: u32, color: ui.Color, title: str, h: ui.Sizing, body: |mut ui.View<Msg>| -> ()) {
+    let k = s.look
+    v.col("empty", ui.Box { w: .Fill, h, gap: 14.0, align: .Center, justify: .Center, pad: pad(0.0, 0.0, 0.0, 28.0) }) { mut v =>
+        v.stack("art", ui.Box { w: px(132.0), h: px(118.0) }) { mut v =>
+            v.image("blank", ui.Size { w: 132.0, h: 132.0 }, s.arts.get_cloned("blank") ?? ui.ImageId.none())
+            v.row("front", ui.Box { w: px(132.0), h: px(132.0), align: .Center, justify: .Center }) { mut v =>
+                let st = v.style(ui.Style { radius: 21.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.08 })
+                v.row("card", ui.Box { style: st, w: px(76.0), h: px(76.0), align: .Center, justify: .Center }) { mut v =>
+                    if s.arts.get_cloned(art) is .Some(picture) { v.image("i", ui.Size { w: 38.0, h: 38.0 }, picture) } else { icon(mut v, "i", code, 34.0, color) }
+                }
+            }
+        }
+        line(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
+        body(mut v)
+    }
+}
+
+/// Whether the page has nothing to list, and then its two columns are one.
+pub fn is_bare(s: App) -> bool {
+    if s.form.is_some() || s.access.is_some() { return false }
+    match s.page {
+        .All | .Logins | .Cards | .Notes | .Secrets | .Trash => count(s, s.page) == 0,
+        .Collections => collection_names(s).is_empty(),
+        _ => false,
+    }
+}
+
+/// The page of `is_bare`.
+pub fn bare_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    match s.page {
+        .Logins => empty_draw(s, mut v, "", I_GLOBE, k.ink, "No Logins", .Fill) { mut v => add_button(k, mut v, "login") },
+        .Cards => empty_draw(s, mut v, "", I_CARD, k.ink, "No Cards", .Fill) { mut v => add_button(k, mut v, "card") },
+        .Notes => empty_draw(s, mut v, "", I_NOTE, k.ink, "No Notes", .Fill) { mut v => add_button(k, mut v, "note") },
+        .Secrets => empty_draw(s, mut v, "secrets", 0, k.ink, "No Secrets", .Fill) { mut v =>
+            v.row("acts", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                button(k, mut v, "pair", "New Pair", 0, .No, .Hug, true, .Form { m: .New { kind: "pair" } })
+                add_button(k, mut v, "secret")
+            }
+        },
+        .Trash => empty_draw(s, mut v, "trash", 0, k.ink, "Trash Is Empty", .Fill) { mut _v => },
+        .Collections => empty_draw(s, mut v, "files", 0, k.ink, "No Collections", .Fill) { mut v => button(k, mut v, "new", "New Collection", I_PLUS, .Go, .Hug, true, .Access { edit: .Group { name: "" } }) },
+        _ => empty_draw(s, mut v, "secrets", 0, k.ink, "Empty Vault", .Fill) { mut v =>
+            v.col("start", ui.Box { w: px(280.0) }) { mut v =>
+                card(k, mut v, "c") { mut v =>
+                    start_row(s, mut v, "login", true, "browser", "New Login", .Form { m: .New { kind: "login" } })
+                    start_row(s, mut v, "secret", false, "secrets", "New Secret", .Form { m: .New { kind: "secret" } })
+                    start_row(s, mut v, "import", false, "backups", "Import Passwords", .Moving { m: .Import })
+                }
+            }
+        },
+    }
+}
+
+priv fn add_button(k: Look, mut v: ui.View<Msg>, kind: str) {
+    button(k, mut v, kind, "New ${kind_name(kind)}", I_PLUS, .Go, .Hug, true, .Form { m: .New { kind: kind.clone() } })
+}
+
+priv fn start_row(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, art: str, label: str, move msg: Msg) {
+    row_button(s.look, mut v, key, is_first, move msg) { mut v =>
+        v.image("art", ui.Size { w: 22.0, h: 22.0 }, s.arts.get_cloned(art) ?? ui.ImageId.none())
+        line_fill(mut v, "l", label, 13.0, MEDIUM, s.look.ink)
+        icon(mut v, "i", I_CHEVRON, 14.0, s.look.dim)
+    }
+}

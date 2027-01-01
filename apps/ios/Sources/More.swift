@@ -19,7 +19,10 @@ struct MorePlace: View {
                         }
                         .padding(.horizontal, 16).padding(.vertical, 8)
                     }
-                } else { EntryList(entries: vault.entries.found(search)) }
+                } else {
+                    let found = vault.entries.found(search)
+                    EntryList(entries: found).overlay { if found.isEmpty { NothingFound(search: search) } }
+                }
             }
             .background(Color.page.ignoresSafeArea())
             .dock { SearchField(text: $search) }
@@ -64,7 +67,7 @@ struct UnattendedPage: View {
             .cardRow(entry, of: results)
         }
         .cardList()
-        .overlay { if results.isEmpty { Text("No Entries").foregroundStyle(.secondary) } }
+        .overlay { if results.isEmpty { EmptyPage(search.isEmpty ? "Nothing Unattended" : "No “\(search)”", search.isEmpty ? "server" : "search", search.isEmpty ? .color : .line) } }
         .refreshable { await vault.pull() }
         .scrollDismissesKeyboard(.immediately)
         .scrollEdgeEffectHidden(true, for: .top)

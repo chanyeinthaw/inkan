@@ -23,9 +23,13 @@ type Name =
   | 'search'
   | 'secrets'
   | 'settings'
+  | 'stamp'
   | 'trash'
   | 'vault'
   | 'x'
+
+/** The coloured icons that `build.ts` copies. */
+type Art = 'browser' | 'secrets' | 'trash'
 
 const icon = (h: H, name: Name) => h.span.attrs({ 'aria-hidden': 'true' }).class('icon', name)
 
@@ -57,6 +61,40 @@ const standing = (h: H, view: View) => {
 
 const button = (h: H, label: string, className: string, message: Message) =>
   h.button.attrs({ type: 'button' }).class(className).on('click', message).children(label)
+
+/** What a view shows while it has nothing: blank cards behind its icon, and the button for it, if there is one. */
+const empty = (
+  h: H,
+  picture: Name | { art: Art },
+  title: string,
+  action: string,
+  message: Message | null,
+) =>
+  h.div.class('empty').children(
+    h.div
+      .attrs({ 'aria-hidden': 'true' })
+      .class('blank')
+      .children(
+        h.span.class('front').children(
+          typeof picture === 'string'
+            ? icon(h, picture)
+            : h.img.attrs({
+                src: `icons/color/${picture.art}.svg`,
+                width: '34',
+                height: '34',
+                alt: '',
+              }),
+        ),
+      ),
+    h.p.class('t').children(title),
+    message === null
+      ? null
+      : h.button
+          .attrs({ type: 'button' })
+          .class('go')
+          .on('click', message)
+          .children(icon(h, 'plus'), h.span.class('t').children(action)),
+  )
 
 const open = (page: Page, id = '') => Message.Opened({ page, id })
 
@@ -304,6 +342,25 @@ const newMenu = (h: H) =>
         ),
     )
 
+const add = (kind: string) => Message.ChoseKind({ kind })
+
+/** The list without any entry of the kind that is chosen. A login is for the page beside it. */
+const nothing = (h: H, model: Model, view: View) => {
+  if (model.kind === 'card') return empty(h, 'card', 'No Cards', 'New Card', add('card'))
+  if (model.kind === 'note') return empty(h, 'note', 'No Notes', 'New Note', add('note'))
+  if (model.kind === 'secret') {
+    return empty(h, { art: 'secrets' }, 'No Secrets', 'New Secret', add('secret'))
+  }
+  const title = model.kind === 'login' ? 'No Logins' : 'Empty Vault'
+  return empty(
+    h,
+    { art: 'browser' },
+    title,
+    view.host ? `Save ${view.host}` : 'New Login',
+    add('login'),
+  )
+}
+
 const listView = (h: H, model: Model, view: View) => {
   const words = model.search.trim().toLowerCase()
   const found = view.entries
@@ -338,7 +395,9 @@ const listView = (h: H, model: Model, view: View) => {
         h.ul.children(others.map(entry => row(h, model, entry, false))),
         found.length > 0
           ? null
-          : h.p.class('empty').children(words === '' ? 'No entries yet' : 'Nothing found'),
+          : words === ''
+            ? nothing(h, model, view)
+            : empty(h, 'search', `No “${model.search.trim()}”`, '', null),
       ),
     h.footer.children(
       h.label.class('find').children(
@@ -804,7 +863,7 @@ const approvalsView = (h: H, model: Model, view: View) => {
     bar(h, 'Approvals', [h, 'back', 'Back', open('more')]),
     problem(h, model),
     h.div.class('scroll', 'pad').children(
-      view.requests.length === 0 ? h.p.class('empty').children('No requests') : null,
+      view.requests.length === 0 ? empty(h, 'stamp', 'No Requests', '', null) : null,
       group(
         'Requests',
         view.requests.filter(r => r.state === 'waiting'),
@@ -828,7 +887,7 @@ const trashView = (h: H, model: Model, view: View) => {
     problem(h, model),
     h.div.class('scroll').children(
       gone.length === 0
-        ? h.p.class('empty').children('The trash is empty')
+        ? empty(h, { art: 'trash' }, 'Trash Is Empty', '', null)
         : h.ul.children(
             gone.map(entry =>
               h.li

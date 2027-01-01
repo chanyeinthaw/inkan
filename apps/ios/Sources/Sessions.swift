@@ -142,7 +142,6 @@ struct CollectionList: View {
             .cardRow(isFirst: name == names.first, isLast: name == names.last)
         }
         .cardList()
-        .overlay(alignment: .top) { if names.isEmpty { Text("No Collections").foregroundStyle(.secondary).padding(.top, 60) } }
     }
 }
 

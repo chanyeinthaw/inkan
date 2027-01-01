@@ -31,7 +31,11 @@ struct ActivityPage: View {
             if hasMore, !items.isEmpty { Color.clear.frame(height: 1).bareRow().task(id: items.count) { await more() } }
         }
         .cardList()
-        .overlay { if items.isEmpty, !hasMore || !problem.isEmpty { Text(problem.isEmpty ? "No Activity" : problem).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(32) } }
+        .overlay {
+            if items.isEmpty {
+                if !problem.isEmpty { Text(problem).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(32) } else if !hasMore { EmptyPage("No Activity", "schedules", .color) }
+            }
+        }
         .onPage()
         .navigationTitle("Activity")
         .refreshable { await reload() }
@@ -117,8 +121,8 @@ struct HealthPage: View {
         }
         .cardList()
         .overlay {
-            if findings != nil, kinds.isEmpty { Text("Nothing to do").foregroundStyle(.secondary) }
-            if findings == nil { WideButton("Check Passwords", icon: "face", action: check).padding(.horizontal, 60).disabled(!vault.keys.isHere) }
+            if findings != nil, kinds.isEmpty { EmptyPage("All Good", "check", tint: .green) }
+            if findings == nil { EmptyPage(title: "Health", icon: "tasks", style: .color) { WideButton("Check Passwords", icon: "face", fits: true, action: check).disabled(!vault.keys.isHere) } }
         }
         .onPage()
         .acting(action)

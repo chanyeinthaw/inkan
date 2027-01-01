@@ -96,7 +96,7 @@ if [ ! -d "$fonts" ]; then
   mv "$fonts.tmp/out" "$fonts"
   rm -rf "$fonts.tmp"
 fi
-for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg icons/color/laptop.svg icons/color/server.svg; do cp "$f" "$bin/assets/"; done
+for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg apps/mac/blank.svg icons/color/laptop.svg icons/color/server.svg icons/color/backups.svg icons/color/browser.svg icons/color/files.svg icons/color/schedules.svg icons/color/secrets.svg apps/ios/icons/color/trash.svg; do cp "$f" "$bin/assets/"; done
 (cd "$stage" && "$blood" pkg lock >/dev/null && "$blood" build --release "$entry.main" -o "$root/$bin/inkan-mac")
 
 if [ "$(uname -s)" = Darwin ]; then

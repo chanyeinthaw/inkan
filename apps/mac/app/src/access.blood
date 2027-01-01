@@ -115,7 +115,6 @@ pub fn collection_list(s: App, mut v: ui.View<Msg>) {
     }
     v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let names = collection_names(s)
-        if names.is_empty() { nothing(k, mut v, "No collections") }
         let open = if s.access is .Some(f) && f.existing { f.title.clone() } else { "" }
         for i in 0..names.len() {
             let n = members_of(s, names[i]).len()

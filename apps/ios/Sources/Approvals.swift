@@ -192,10 +192,10 @@ struct ApprovalsPlace: View {
                     switch part {
                     case .requests:
                         CardPage { ForEach(waiting) { request in RequestCard(request: request) { vault.asked = .request(request) } } }
-                            .overlay { if waiting.isEmpty { empty("No Requests") } }
+                            .overlay { if waiting.isEmpty { EmptyPage(title: "No Requests", icon: "stamp") { WideButton("Scan", icon: "scan", look: .quiet, fits: true) { isScanning = true } } } }
                     case .sessions:
                         CardPage { if !active.isEmpty { Card { ForEach(active) { row($0, clock.date) } } } }
-                            .overlay { if active.isEmpty { empty("No Sessions") } }
+                            .overlay { if active.isEmpty { EmptyPage(title: "No Sessions", icon: "terminal", style: .color) { if vault.keys.isHere { WideButton("New Session", icon: "plus", fits: true) { isCreating = true } } } } }
                     case .history: HistoryList(requests: vault.requests.sessions.filter { !$0.isActive(clock.date) } + vault.requests.past)
                     }
                 }
@@ -228,8 +228,6 @@ struct ApprovalsPlace: View {
     private var best: Part { !vault.requests.waiting.isEmpty ? .requests : !active(.now).isEmpty ? .sessions : .history }
 
     private func active(_ now: Date) -> [Request] { vault.requests.sessions.filter { $0.isActive(now) } }
-
-    private func empty(_ text: String) -> some View { Text(text).foregroundStyle(.secondary) }
 
     private func row(_ session: Request, _ now: Date) -> some View {
         let (number, unit) = left(session.until ?? now, from: now)
@@ -267,7 +265,7 @@ private struct HistoryList: View {
             }
         }
         .cardList()
-        .overlay { if requests.isEmpty { Text("No History").foregroundStyle(.secondary) } }
+        .overlay { if requests.isEmpty { EmptyPage("No History", "schedules", .color) } }
     }
 
     @ViewBuilder private func picture(_ request: Request) -> some View {

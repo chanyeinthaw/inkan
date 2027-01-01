@@ -2,7 +2,7 @@
 import Foundation
 
 /// A stand-in for the core with made-up data, for the simulator. It forgets changes when the app ends.
-/// The app counts as set up while its keys are there. `-stage removed` at launch shows that stage.
+/// The app counts as set up while its keys are there. `-stage removed` at launch shows that stage, and `-empty YES` a vault without anything.
 nonisolated final class Demo: Engine, @unchecked Sendable {
     private struct Stored {
         var entry: Entry
@@ -32,7 +32,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         self.dir = dir
         stage = FileManager.default.fileExists(atPath: dir.appending(path: "keys").path) ? .ready : .new
         if let forced = UserDefaults.standard.string(forKey: "stage").flatMap(Stage.init) { stage = forced }
-        fill()
+        if !UserDefaults.standard.bool(forKey: "empty") { fill() }
     }
 
     func reply(to name: String, with input: Data) throws -> Data {

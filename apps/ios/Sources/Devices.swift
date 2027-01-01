@@ -51,7 +51,11 @@ struct DevicesPage: View {
             }
         }
         .refreshable { await vault.pull() }
-        .overlay { if devices.isEmpty { Text("No Devices").foregroundStyle(.secondary) } }
+        .overlay {
+            if devices.isEmpty {
+                EmptyPage(title: "No Devices", icon: "devices", style: .color) { if vault.keys.isHere { WideButton("Add Device", icon: "scan", fits: true) { isScanning = true } } }
+            }
+        }
         .onPage()
         .navigationTitle("Devices")
         .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("Add Device", "scan") { isScanning = true } } } }
