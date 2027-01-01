@@ -17,6 +17,8 @@ nonisolated struct Status: Codable, Equatable {
     var url: String?
     /// The devices that did not get the new phrase yet.
     var waiting: [String]
+    /// Whether the vault holds something that only a newer version can read.
+    var hasNewer: Bool
 }
 
 nonisolated struct Entry: Codable, Identifiable, Hashable {

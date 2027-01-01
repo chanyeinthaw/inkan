@@ -136,7 +136,7 @@ export const makeHub = Effect.gen(function* () {
   let session = yield* store.session
   let status: Status = yield* core
     .call('status')
-    .pipe(Effect.orElseSucceed((): Status => ({ stage: 'new' })))
+    .pipe(Effect.orElseSucceed((): Status => ({ stage: 'new', has_newer: false })))
   let entries: ReadonlyArray<Entry> = []
   let made: ReadonlyArray<Past> = []
   let trashed: ReadonlyArray<Entry> = []
@@ -986,6 +986,7 @@ export const makeHub = Effect.gen(function* () {
       joining: session.joining,
       getting,
       is_offline: isOffline,
+      has_newer: status.has_newer,
       entries: [...entries, ...trashed],
       devices,
       requests,

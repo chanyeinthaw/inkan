@@ -9,7 +9,7 @@ pub fn unsent() -> Set<str> needs { vault.Log } fails { Trouble } {
     let out: Set<str> = Set.new()
     try {
         for row in vault.Log.unsent(MOST_UNSENT)? {
-            let entry = vault.entry_of(vault.read<vault.Item>(row.signed.text)?)
+            let entry = vault.entry_of(vault.read_item(row.signed.text)?)
             let _ = out.insert(if entry.is_empty() { row.id.clone() } else { entry })
         }
     } catch { e => fail trouble(e) }

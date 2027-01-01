@@ -65,7 +65,7 @@ Items by `owner`. An approver signs them with its own key. The phrase signs only
 | `point` | `at`, `device`, `url`, `rank`, `is_on` | Makes a computer a meeting point that answers at `url`, or ends that. The latest `at` counts for each device. Devices try the lowest `rank` first |
 | `primary` | `term`, `device`, `url`, `standbys` | From before there were meeting points. Its computers are some until a `point` says otherwise |
 
-Items by a device. Any device may write `add` and `ack`, and only an approver those marked ◆:
+Items by a device. Any device may write `add`, `ack` and `can`, and only an approver those marked ◆:
 
 | Type | Fields | |
 | --- | --- | --- |
@@ -76,6 +76,17 @@ Items by a device. Any device may write `add` and `ack`, and only an approver th
 | `erase` ◆ | `entry` | Removes an entry and its history for good |
 | `own` ◆ | `at`, `sign`, `box`, `proof` | The approver's own public keys. `proof` is the signature of any of the vault's phrases over `<device>\|<sign>\|<box>` with domain `own`. Of several the latest gets secrets, and all go on signing |
 | `ack` | `phrase` | The device has the phrase that this item made |
+| `can` | `count`, `names` | What the device's version of Inkan can do. The highest `count` counts for each device |
+
+### Versions of Inkan
+
+A device keeps an item that it cannot read, and passes it on, when an approver signed it with its own key. Any other is refused. Its app asks for an update, after which it reads the item from its own log.
+
+| Name in `can` | |
+| --- | --- |
+| `carry` | Keeps items that it cannot read |
+
+A new name is for what an older version would do wrong, and is not used before the devices that have to know it have said it. What concerns encryption, signatures, the phrase, removals or who may write what has no name. It raises the protocol number, which keeps older versions out.
 
 ### Changing the phrase
 

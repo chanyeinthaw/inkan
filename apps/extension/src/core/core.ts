@@ -89,6 +89,8 @@ export const Status = Schema.Struct({
   is_let_in: Schema.optional(Schema.Boolean),
   name: Schema.optional(Schema.String),
   url: Schema.optional(Schema.String),
+  /** Whether the vault holds something that only a newer version can read. */
+  has_newer: Schema.Boolean,
 })
 export type Status = typeof Status.Type
 

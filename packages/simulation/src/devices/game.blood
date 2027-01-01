@@ -233,9 +233,34 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, syn
             w.words.push(phrase)
             "ok: changes the phrase"
         },
+        .Later { .. } => {
+            let keys = w.current_keys(who, mut s, me)?
+            let item = Later { id: vault.new_id()?, vault: s.id.clone(), by: vault.OWNER.clone(), own: keys.by.clone(), body: LaterBody { type: "later", what: "new" } }
+            if !s.take([vault.sign(keys.own, "item", item)?], false)?.refused.is_empty() { fail simulation.broken("what a newer version wrote is kept", p.name) }
+            w.later.insert(item.id.clone(), who)
+            "ok: writes what others do not know"
+        },
+        .Forge { owner, what, .. } => {
+            let now = s.owners[s.epoch()].item.clone()
+            let own = w.people[owner].device.clone()
+            let id = vault.new_id()?
+            let secret = vault.unbase64(me.sign)?
+            let forged = match what {
+                0 => vault.sign(secret, "item", vault.Item { id, vault: s.id.clone(), by: me.device.clone(), own, body: .Merge { loser: now, lock: "", kept: [] } })?,
+                1 => vault.sign(secret, "item", vault.Item { id, vault: s.id.clone(), by: me.device.clone(), own: own.clone(), body: .Hold { device: own, name: now, lock: "" } })?,
+                _ => vault.sign(secret, "item", Later { id, vault: s.id.clone(), by: me.device.clone(), own, body: LaterBody { type: "later", what: "evil-" } })?,
+            }
+            judge(s.take([forged], true)?.refused.is_empty(), false, "only an approver writes as the owner", "forges")?
+        },
         _ => "ok",
     }
 }
+
+@derive(std.Json)
+priv struct LaterBody { priv type: str, priv what: str }
+
+@derive(std.Json)
+priv struct Later { priv id: str, priv vault: str, priv by: str, priv own: str, priv body: LaterBody }
 
 /// An approver's keys, renewed when another device changed the phrase.
 pub fn World.current_keys(w: World, who: u64, mut s: vault.State, me: vault.Me) -> vault.Keys needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
@@ -277,6 +302,11 @@ priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto
             let keys = w.current_keys(owner, mut s, me)?
             let done = try { if is_yes { sync.approve_request(mut s, me, keys, t.request, 2)? } else { sync.deny_request(mut s, me, t.request)? } }
             // It is written also when the answer does not arrive.
+            // A new phrase came while the owner answered, so that the keys are old. The next try has the new ones.
+            if done is .Err(e) && e.status == 1 && is_yes {
+                let fresh = w.current_keys(owner, mut s, me)?
+                done = try { sync.approve_request(mut s, me, fresh, t.request, 2)? }
+            }
             if is_yes && is_write { w.note_edit(before, s, entry, field, text, owner)? }
             if done is .Err(t) { fail t.clone() }
         }
@@ -351,7 +381,7 @@ pub fn act_on(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, cryp
         return if !url.is_empty() && Net.is_off(url) { "ok: is off" } else { ask(mut w, act, folder)? }
     }
     let who = match act {
-        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Point { who, .. } | .First { who, .. } | .Remove { who, .. } | .ChangePhrase { who } => who,
+        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Point { who, .. } | .First { who, .. } | .Remove { who, .. } | .ChangePhrase { who } | .Later { who } | .Forge { who, .. } => who,
         _ => 0,
     }
     let p = w.people[who].clone()

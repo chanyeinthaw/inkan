@@ -48,6 +48,8 @@ pub struct Field { pub versions: Vec<Version> = [], pub heads: Vec<str> = [], pr
 
 pub struct Entry { pub id: str, pub fields: std.OrderedMap<str, Field> }
 
+priv struct Said { priv count: u64, priv item: str, priv names: Vec<str> }
+
 pub struct State {
     /// Empty before the first item.
     pub id: str = ""
@@ -70,12 +72,16 @@ pub struct State {
     priv held: Map<str, str>
     /// Which devices have which phrase, by `<phrase>|<device>`.
     priv acks: Set<str>
+    /// What devices said last that they can do.
+    priv can: Map<str, Said>
+    /// Whether there is something here that only a newer version can read.
+    pub has_newer: bool = false
     /// Ids of all items that were applied.
     pub known: Set<str>
 }
 
 pub fn State.new() -> State {
-    State { devices: std.OrderedMap.new(), primary: Primary {}, places: Map.new(), entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), removed: Set.new(), own: Map.new(), held: Map.new(), acks: Set.new(), known: Set.new() }
+    State { devices: std.OrderedMap.new(), primary: Primary {}, places: Map.new(), entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), removed: Set.new(), own: Map.new(), held: Map.new(), acks: Set.new(), can: Map.new(), known: Set.new() }
 }
 
 /// Why an item is not taken. The one who sent it does not try again.
@@ -102,7 +108,7 @@ pub fn is_open_field(field: str) -> bool {
 /// `is_vouched` says that a meeting point or an approver passes it on, which lets in what a removed device or a phrase
 /// that was replaced signed before.
 pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { crypto.Crypto } fails { Refusal } {
-    let item = read<Item>(signed.text) catch { _ => fail Refusal.Damaged }
+    let item = read_item(signed.text) catch { _ => fail Refusal.Damaged }
     if !is_id(item.id) { fail Refusal.Damaged }
     if item.body is .Genesis { owner, .. } {
         if !s.id.is_empty() || item.vault != item.id || item.by != OWNER || item.epoch != 0 { fail Refusal.OtherVault }
@@ -110,6 +116,8 @@ pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { c
         return item
     }
     if s.id.is_empty() || item.vault != s.id { fail Refusal.OtherVault }
+    // Rules take `own` for the owner's word, and below only an item by the owner is checked against that key.
+    if item.by != OWNER && !item.own.is_empty() { fail Refusal.NotAllowed }
     if item.by == OWNER && !item.own.is_empty() {
         let .Some(author) = s.devices.get_view(item.own) else { fail Refusal.UnknownAuthor }
         // It took Touch ID or Face ID, so it counts from whoever passes it on, also after the device was removed.
@@ -201,7 +209,8 @@ priv fn check_rules(s: State, item: Item, is_vouched: bool) needs { crypto.Crypt
             if !is_proven { fail Refusal.BadSignature }
         },
         .Ack { phrase } => if is_owner || s.place_of(phrase).is_none() { fail Refusal.NotAllowed },
-        .Hold { .. } => if item.own.is_empty() { fail Refusal.NotAllowed },
+        .Hold { .. } | .Newer => if item.own.is_empty() { fail Refusal.NotAllowed },
+        .Can { count, .. } => if is_owner || !is_time(count.to_i64()) { fail Refusal.NotAllowed },
         // The one thing that agents may write by themselves. What decides how agents read it is not theirs to say.
         .Add { at, fields } => {
             if !is_time(at) { fail Refusal.Damaged }
@@ -269,6 +278,11 @@ pub fn State.apply(mut s: State, item: Item) {
             s.own.insert(item.by.clone(), all)
         },
         .Ack { phrase } => { let _ = s.acks.insert("$phrase|${item.by}") },
+        .Can { count, names } => {
+            let is_old = s.can.get_cloned(item.by) is .Some(c) && !is_newer((0, count, item.id.clone()), (0, c.count, c.item.clone()))
+            if !is_old { s.can.insert(item.by.clone(), Said { count, item: item.id.clone(), names: names.clone() }) }
+        },
+        .Newer => s.has_newer = true,
         .Hold { device, name, lock } => s.held.insert("$name|$device", lock.clone()),
         .Point { at, device, url, rank, is_on } => {
             let is_old = s.places.get_cloned(device) is .Some(p) && !is_newer((item.epoch, at.to_u64(), item.id.clone()), (p.epoch, p.at.to_u64(), p.item.clone()))
@@ -424,6 +438,22 @@ pub fn State.behind(s: State) -> Vec<str> {
     let o = s.owners[s.epoch()].clone()
     if o.number == 0 { return [] }
     [d.id.clone() for d in s.devices.values() if !d.is_removed && !s.acks.contains("${o.item}|${d.id}")]
+}
+
+/// The devices that did not say that they can do `name`. What an older version would do wrong is not used before those
+/// that have to know it are not among them.
+pub fn State.cannot(s: State, name: str) -> Vec<str> {
+    [d.id.clone() for d in s.devices.values() if !d.is_removed && !(s.can.get_view(d.id) is .Some(c) && c.names.contains(name))]
+}
+
+/// Whether a device has something to say that `acknowledge` says.
+pub fn State.has_to_say(s: State, device: str) -> bool { s.behind().contains(device) || s.is_updated(device) }
+
+/// Whether this device runs another version than the one that said what it can do.
+pub fn State.is_updated(s: State, device: str) -> bool {
+    if !(s.devices.get_view(device) is .Some(d) && !d.is_removed) { return false }
+    let said = match s.can.get_cloned(device) { .Some(c) => c.names, .None => [] }
+    said.len() != CAN.len() || !CAN.all({ name => said.contains(name) })
 }
 
 @derive(std.Json)

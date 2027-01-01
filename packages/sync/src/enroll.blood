@@ -77,7 +77,7 @@ pub fn set_up(mut s: vault.State, me: vault.Me, keys: vault.Keys, url: str, code
     // What the owner signed is enough to let this device sign in there, and then it sends the rest.
     let items: Vec<vault.Signed> = []
     for row in vault.Log.rows() catch { e => fail trouble(e) } {
-        let item = vault.read<vault.Item>(row.signed.text) catch { e => fail trouble(e) }
+        let item = vault.read_item(row.signed.text) catch { e => fail trouble(e) }
         if item.by == vault.OWNER || item.body is .Own { .. } { items.push(row.signed.clone()) }
     }
     let _ = call_at<Setup, Empty>(url, "setup", "", Setup { code: code.clone(), items })?

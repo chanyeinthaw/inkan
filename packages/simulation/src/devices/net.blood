@@ -53,7 +53,7 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
         if name == "sync" && Net.take_refusal() {
             let push = std.json.decode<sync.Push>(body) catch { std.json.Bad { .. } => fail gone }
             let ids: Vec<str> = []
-            for signed in push.items { if (try vault.read<vault.Item>(signed.text)).ok() is .Some(item) { ids.push(item.id.clone()) } }
+            for signed in push.items { if (try vault.read_item(signed.text)).ok() is .Some(item) { ids.push(item.id.clone()) } }
             return refuse(push.log, ids, push.after)
         }
         let .Some(h) = Net.take(url) else { fail gone }

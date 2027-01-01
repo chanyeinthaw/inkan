@@ -323,7 +323,7 @@ priv fn inkan_line(args: Vec<str>) -> Vec<str> {
 
 /// What `inkan status --json` prints.
 @derive(std.Json)
-priv struct StatusInfo { priv computer: str, priv point: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str> }
+priv struct StatusInfo { priv computer: str, priv point: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str>, priv has_newer: bool }
 
 /// `inkan status`
 priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Stdio } fails { Failure, sync.Trouble } {
@@ -333,11 +333,12 @@ priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vau
     let waiting = sync.unsent()?
     let unsent = [name_of(e) for e in h.s.entries.values() if waiting.contains(e.id)]
     let name = if h.s.devices.get_view(h.me.device) is .Some(d) { if d.is_removed { "${d.name}, which was removed" } else { d.name.clone() } } else { "waiting for approval" }
-    let info = StatusInfo { computer: name, point: sync.point_now(h.s)?, is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent }
+    let info = StatusInfo { computer: name, point: sync.point_now(h.s)?, is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent, has_newer: h.s.has_newer }
     if is_json { return print("${std.json.encode(info)}\n")? }
     let last = if info.synced_at == 0 { "never" } else { std.time.format_rfc3339(std.time.Timestamp { ns: info.synced_at / 1000 * 1_000_000_000 }) }
     print("Computer: ${info.computer}\nMeeting point: ${info.point}\nEntries: ${info.entries}\nSync: ${if is_online { "up to date" } else { "$problem. Last synced $last" }}\n")?
     if !info.unsent.is_empty() { print("To send: ${std.text.join(info.unsent, ", ")}\n")? }
+    if info.has_newer { print("Run inkan update: the vault holds something that only a newer version can read\n")? }
 }
 
 /// `inkan show NAME[:FIELD]`. What follows a pipe wants one value, and would take the first line of several for it.

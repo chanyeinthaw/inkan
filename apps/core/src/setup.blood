@@ -11,6 +11,8 @@ priv struct Status {
     @std.Json(omit_empty) priv point: Option<str> = .None
     /// The devices that did not get the new phrase yet.
     priv waiting: Vec<str> = []
+    /// Whether the vault holds something that only a newer version can read.
+    priv has_newer: bool = false
     /// While joining: an approver said yes, and the vault is on its way.
     priv is_let_in: bool = false
     /// When this device had the same as a meeting point last, or 0.
@@ -28,7 +30,7 @@ priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Troub
     for p in s.points() { if p.url == url { point = p.device.clone() } }
     Status {
         stage: if is_out { "removed" } else { "ready" }, device: .Some(d.id.clone()), name: .Some(d.name.clone()),
-        url: .Some(url.clone()), point: .Some(point), waiting: sync.behind(s), synced_at: sync.synced_at()?
+        url: .Some(url.clone()), point: .Some(point), waiting: sync.behind(s), has_newer: s.has_newer, synced_at: sync.synced_at()?
     }
 }
 

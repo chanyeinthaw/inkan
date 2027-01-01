@@ -23,6 +23,8 @@ pub struct World {
     /// Entries that were erased, with who did it.
     pub erased: Map<str, u64>
     pub words: Vec<str> = []
+    /// Items of a type that only a newer version knows, with who wrote them.
+    pub later: Map<str, u64>
     pub count: u64 = 0
     pub has_skew: bool = false
 }

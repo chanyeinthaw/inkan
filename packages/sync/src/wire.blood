@@ -1,8 +1,9 @@
 /// What devices and meeting points send each other over a WebSocket: calls with a name and JSON, and files as they are.
 namespace sync
 
-/// Raise it when a call or reply changes for programs already out there. `status` has to keep working across it.
-pub const PROTOCOL: u64 = 3
+/// Raise it only when an older program would do harm: it then has to update before it syncs again. Anything else that is
+/// new has a name in `vault.CAN`, and new fields of calls are optional.
+pub const PROTOCOL: u64 = 4
 
 pub struct Answer { pub status: u32, pub body: Vec<u8> }
 

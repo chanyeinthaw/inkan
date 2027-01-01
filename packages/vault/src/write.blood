@@ -203,10 +203,15 @@ pub fn State.change_phrase(mut s: State, me: Me, own: Keys, new: Keys) needs { c
     } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
 }
 
-/// Says that this device has the phrase that counts, if it did not yet. Answers whether it said so now.
+/// Says what others have to know of this device and do not yet: that it has the phrase that counts, and what it can do.
+/// Answers whether there was any.
 pub fn State.acknowledge(mut s: State, me: Me) -> bool needs { crypto.Crypto, Log } fails { Problem } {
-    if !s.behind().contains(me.device) { return false }
-    s.write_mine(me, .Ack { phrase: s.owners[s.epoch()].item.clone() })?
+    if !s.has_to_say(me.device) { return false }
+    if s.behind().contains(me.device) { s.write_mine(me, .Ack { phrase: s.owners[s.epoch()].item.clone() })? }
+    if s.is_updated(me.device) {
+        let last = match s.can.get_view(me.device) { .Some(c) => c.count, .None => 0u64 }
+        s.write_mine(me, .Can { count: last + 1, names: [name.clone() for name in CAN] })?
+    }
     true
 }
 

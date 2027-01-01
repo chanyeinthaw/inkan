@@ -18,6 +18,10 @@ pub enum Act {
     First { who: u64, machine: u64 },
     Remove { who: u64, device: u64 },
     ChangePhrase { who: u64 },
+    /// An approver that runs a newer version writes an item of a type that no other device knows.
+    Later { who: u64 },
+    /// A hacked computer says that an approver wrote what it wrote.
+    Forge { who: u64, owner: u64, what: u64 },
     Wait { seconds: i64 },
 }
 
@@ -36,7 +40,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
     let has: u64 = if w.entries.is_empty() { 0 } else { 1 }
     let entry = if has == 1 { w.entries[r.below(w.entries.len())].clone() } else { "" }
     let machine = pick(mut r, machines)
-    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 4, 2, 1, 1, 1, 3, 8 * has, 1]) {
+    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 4, 2, 1, 1, 1, 3, 8 * has, 1, 1, 1]) {
         0 => .Add { who },
         1 => .Edit { who, entry, field: FIELDS[r.below(FIELDS.len())].clone() },
         2 => .Trash { who, entry, is_in: r.below(3) > 0 },
@@ -57,7 +61,12 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
         10 => .Point { who: owner, machine, is_on: r.below(3) > 0 },
         11 => .Remove { who: owner, device: who },
         12 => .ChangePhrase { who: owner },
-        14 => .First { who: owner, machine },
+        15 => .First { who: owner, machine },
+        16 => .Later { who: owner },
+        17 => {
+            let agents: Vec<u64> = [i for i in there if !w.people[i].is_approver]
+            .Forge { who: pick(mut r, agents), owner, what: r.below(3) }
+        },
         13 => .Wait { seconds: 1 + r.below(100000).to_i64() },
         _ => {
             let agents: Vec<u64> = [i for i in 0..n if !w.people[i].is_approver]
@@ -83,6 +92,8 @@ pub fn describe(a: Act, w: World) -> simulation.Move {
         .First { who, machine } => said(w, who, "puts ${w.people[machine].name} first"),
         .Remove { who, device } => said(w, who, "removes ${w.people[device].name}"),
         .ChangePhrase { who } => said(w, who, "changes the phrase"),
+        .Later { who } => said(w, who, "writes what only a newer version knows"),
+        .Forge { who, what, .. } => said(w, who, "forges ${if what == 0 { "the end of the phrase" } else if what == 1 { "an approver's secrets" } else { "what a newer version would write" }}"),
         .Wait { seconds } => simulation.Move { who: "time", does: "passes, ${simulation.length(seconds)}" },
     }
 }

@@ -15,6 +15,7 @@ priv fn picture(s: vault.State) -> str {
         lines.push("${short(e.id)}: trash ${e.is_trashed()}")
     }
     for d in s.devices.values() { lines.push("${short(d.id)} ${d.name}: ${d.is_approver} ${d.is_removed}") }
+    lines.push("newer ${s.has_newer}")
     lines.push("points ${std.text.join([p.url.clone() for p in s.points()], " ")}, phrase ${std.enc.hex_str(s.owners[s.epoch()].box)[0..8]}, erased ${s.erased.len()}")
     lines.sort()
     std.text.join(lines, "\n")
@@ -44,6 +45,10 @@ pub fn settle(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, s
                 first = .Some(mine)
                 let missing: Vec<str> = [d.clone() for d in s.behind() if w.people.any({ p => p.device == d && !p.is_removed })]
                 if !missing.is_empty() { fail simulation.broken("every device says that it has the phrase", "${w.people[i].name} misses ${sync.behind(s).len()}") }
+                for d in s.cannot("carry") { if w.people.any({ p => p.device == d && !p.is_removed }) { fail simulation.broken("every device says what it can do", "${w.people[i].name} does not know it of ${short(d)}") } }
+                for id in w.later.keys_view() {
+                    if !s.known.contains(id) && !w.people[w.later.get_cloned(id) ?? 0].is_removed { fail simulation.broken("what a newer version wrote is kept", "${w.people[i].name} misses ${short(id)}") }
+                }
                 check(mut w, i, s)?
             }
         } catch {

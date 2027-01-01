@@ -1131,6 +1131,7 @@ const settingsView = (h: H, model: Model, view: View) => {
             h.span.children('Sync now'),
             h.span.class('v').children(view.is_offline ? 'Offline' : 'Synced'),
           ),
+        view.has_newer ? h.div.class('line').children(h.span.children('Update Inkan')) : null,
       ),
       h.div.class('card').children(
         toggle(

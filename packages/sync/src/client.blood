@@ -373,10 +373,10 @@ priv fn take_pull(mut s: vault.State, url: str, out: Outgoing, pull: Pull) -> St
     let taken = try {
         let done = s.take([p.signed.clone() for p in pull.items], true)?
         let ids: Vec<str> = []
-        for signed in out.push.items { ids.push(vault.read<vault.Item>(signed.text)?.id.clone()) }
+        for signed in out.push.items { ids.push(vault.read_item(signed.text)?.id.clone()) }
         ids.retain { id => !pull.refused.contains(id) }
         let given: Set<str> = Set.new()
-        for p in pull.items { if (try vault.read<vault.Item>(p.signed.text)).ok() is .Some(item) { let _ = given.insert(item.id.clone()) } }
+        for p in pull.items { if (try vault.read_item(p.signed.text)).ok() is .Some(item) { let _ = given.insert(item.id.clone()) } }
         for id in given.items_view() { ids.push(id.clone()) }
         vault.Log.settle(ids)?
         // What just came from there does not have to go back.

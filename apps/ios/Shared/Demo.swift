@@ -60,7 +60,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         let id = text("id")
         switch name {
-        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, waiting: waiting))
+        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, waiting: waiting, hasNewer: UserDefaults.standard.bool(forKey: "newer")))
         case "forget": stage = .new
         case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])

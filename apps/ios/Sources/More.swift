@@ -128,6 +128,7 @@ struct SettingsPage: View {
             }
             Card {
                 Line("Version", Bundle.main.object(forInfoDictionaryKey: "InkanVersion") as? String ?? "")
+                if vault.status?.hasNewer == true { Line("Update Inkan", "") }
                 if FileManager.default.fileExists(atPath: vault.core.log.path) {
                     ShareLink(item: vault.core.log) { Line(label: "Share Log") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
                 }

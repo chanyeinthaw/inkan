@@ -35,7 +35,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `status` | | `{ stage, device?, name?, url?, point?, waiting, synced_at }`. `url` and `point` are the meeting point that this device uses now. `waiting` names the devices that did not get a changed phrase yet. `synced_at` is when this device had the same as a meeting point last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
+| `status` | | `{ stage, device?, name?, url?, point?, waiting, has_newer, synced_at }`. `url` and `point` are the meeting point that this device uses now. `waiting` names the devices that did not get a changed phrase yet. `has_newer` says that the vault holds something that only a newer version can read. `synced_at` is when this device had the same as a meeting point last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
 | `forget` | | `{}`. Forgets a vault that this device was removed from, or stops joining one. `vault.create`, `vault.recover` and `join.start` do this too, unless the device is in a vault |
 | `keys.renew` | `keys` | `{ keys }`, this device's own keys, for an app that still has those of a phrase, from before approvers had their own |
 | `phrase.new` | | `{ words: [12] }` |

@@ -36,6 +36,8 @@ pub enum Body {
     Hold { device: str, name: str, lock: str }
     /// A device has the phrase that the item `phrase` made. Each says so once.
     Ack { phrase: str }
+    /// What the version of Inkan on a device can do, by the names in `CAN`. The highest `count` counts.
+    Can { count: u64, names: Vec<str> }
     /// A computer that devices sync and ask through, which answers at `url`, or does not anymore when that is empty.
     Point { at: i64, device: str, url: str, rank: i64, is_on: bool }
     /// From before there were several. Its computers are points until a `Point` says otherwise.
@@ -45,7 +47,13 @@ pub enum Body {
     Restore { entry: str, field: str, at: i64, base: Vec<str>, version: str }
     Grant { change: str, field: str, device: str, lock: str }
     Erase { entry: str }
+    /// What an approver with a newer version wrote, and this one cannot read. It is kept and passed on.
+    Newer
 }
+
+/// What this version can do that others may have to know. `carry` is to keep a `Newer` item. A name is never used again for something
+/// else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
+pub const CAN: [str; 1] = ["carry"]
 
 /// What a field holds: text that anyone with the log can read, encrypted text, or both.
 @derive(std.Json)
@@ -110,6 +118,17 @@ pub fn verify<T: std.Json>(public: [u8], domain: str, signed: Signed) -> T needs
 
 pub fn read<T: std.Json>(text: str) -> T fails { Problem } {
     std.json.decode<T>(text) catch { _ => fail problem("The data is damaged") }
+}
+
+@derive(std.Json)
+priv struct Outside { priv id: str, priv vault: str, priv by: str, priv epoch: u64 = 0, priv phrase: str = "", priv own: str = "" }
+
+/// Reads an item, and of one from a newer version what is around its body.
+pub fn read_item(text: str) -> Item fails { Problem } {
+    std.json.decode<Item>(text) catch { _ => {
+        let o = read<Outside>(text)?
+        Item { id: o.id.clone(), vault: o.vault.clone(), by: o.by.clone(), epoch: o.epoch, phrase: o.phrase.clone(), own: o.own.clone(), body: .Newer }
+    } }
 }
 
 /// The first 4 bytes of a public key's hash, as `7F2A 91C4`.

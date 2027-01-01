@@ -27,7 +27,7 @@ pub service Log {
 /// What the stored log adds up to. Its items were checked when they were stored.
 pub fn load() -> State needs { Log } fails { Problem } {
     let s = State.new()
-    for row in Log.rows()? { s.apply(read<Item>(row.signed.text)?) }
+    for row in Log.rows()? { s.apply(read_item(row.signed.text)?) }
     s
 }
 
@@ -39,7 +39,7 @@ pub fn entry_of(item: Item) -> str {
 /// The items that hold versions of an entry.
 pub fn items_of(entry: str) -> Vec<str> needs { Log } fails { Problem } {
     let ids: Vec<str> = []
-    for row in Log.rows()? { if entry_of(read<Item>(row.signed.text)?) == entry { ids.push(row.id.clone()) } }
+    for row in Log.rows()? { if entry_of(read_item(row.signed.text)?) == entry { ids.push(row.id.clone()) } }
     ids
 }
 
@@ -64,7 +64,7 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
     let erased: Vec<str> = []
     for signed in items {
         // One that cannot be read has no id to name it by.
-        let id = (read<Item>(signed.text) catch { Problem { .. } => {
+        let id = (read_item(signed.text) catch { Problem { .. } => {
             out.refused.push("")
             continue
         } }).id
@@ -86,7 +86,7 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
     }
     // Of an erased entry nothing is kept.
     let kept: Vec<Row> = []
-    for row in rows { if !s.erased.contains(entry_of(read<Item>(row.signed.text)?)) { kept.push(row.clone()) } }
+    for row in rows { if !s.erased.contains(entry_of(read_item(row.signed.text)?)) { kept.push(row.clone()) } }
     Log.put(kept)?
     for entry in erased { Log.remove(items_of(entry)?)? }
     out
@@ -95,31 +95,25 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
 /// Forgets what a meeting point refused because its author was removed before it came there. Only an approver or another
 /// meeting point could still pass it on. What a hacked server refused without need comes back, since all others count
 /// anew in a log with another id. Answers whether there was any.
-pub fn State.drop_strays(mut s: State, me: Me, refused: Vec<str>) -> bool needs { Log } fails { Problem } {
+pub fn State.drop_strays(mut s: State, me: Me, refused: Vec<str>) -> bool needs { crypto.Crypto, Log } fails { Problem } {
     if s.point(me.device).is_some() || (s.devices.get_view(me.device) is .Some(d) && d.is_approver) { return false }
     let gone: Vec<str> = []
     for id in refused {
         if !s.known.contains(id) { continue }
         let .Some(signed) = Log.get(id)? else { continue }
-        if s.devices.get_view(read<Item>(signed.text)?.by) is .Some(author) && author.is_removed { gone.push(id.clone()) }
+        let item = read_item(signed.text)?
+        // With an approver's own key would go everything that it signed for the owner.
+        if item.body is .Own { .. } { continue }
+        if s.devices.get_view(item.by) is .Some(author) && author.is_removed { gone.push(id.clone()) }
     }
     if gone.is_empty() { return false }
     Log.remove(gone)?
-    Log.set_note(LOG_ID, "")?
-    s = load()?
+    s = recheck()?
     true
 }
 
-/// Takes what changes the phrase. What an older phrase signed without this one knowing is out, so the log is checked
-/// again.
-priv fn State.renew_log(mut s: State, signed: Signed, change: Item) needs { crypto.Crypto, Log } fails { Problem } {
-    s.apply(change)
-    let gone: Vec<str> = []
-    for x in s.owned { if s.is_ended(x.1, x.0) { gone.push(x.0.clone()) } }
-    Log.put([Row { place: 0, id: change.id.clone(), signed: signed.clone() }])?
-    if gone.is_empty() { return }
-    Log.remove(gone)?
-    // What was by a device that is out now goes too.
+/// Checks the log again after some of it went, and forgets what built on that or does not count anymore.
+priv fn recheck() -> State needs { crypto.Crypto, Log } fails { Problem } {
     let fresh = State.new()
     let strays: Vec<str> = []
     for row in Log.rows()? {
@@ -132,5 +126,18 @@ priv fn State.renew_log(mut s: State, signed: Signed, change: Item) needs { cryp
     Log.remove(strays)?
     // What others counted in this log does not hold anymore.
     Log.set_note(LOG_ID, "")?
-    s = fresh
+    fresh
+}
+
+/// Takes what changes the phrase. What an older phrase signed without this one knowing is out, so the log is checked
+/// again.
+priv fn State.renew_log(mut s: State, signed: Signed, change: Item) needs { crypto.Crypto, Log } fails { Problem } {
+    s.apply(change)
+    let gone: Vec<str> = []
+    for x in s.owned { if s.is_ended(x.1, x.0) { gone.push(x.0.clone()) } }
+    Log.put([Row { place: 0, id: change.id.clone(), signed: signed.clone() }])?
+    if gone.is_empty() { return }
+    Log.remove(gone)?
+    // What was by a device that is out now goes too.
+    s = recheck()?
 }

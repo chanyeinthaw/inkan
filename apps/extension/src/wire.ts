@@ -232,6 +232,8 @@ export const View = Schema.Struct({
   /** The vault on its way. `is_stuck` when the last try failed. */
   getting: Schema.NullOr(Schema.Struct({ progress: Progress, is_stuck: Schema.Boolean })),
   is_offline: Schema.Boolean,
+  /** Whether the vault holds something that only a newer version can read. */
+  has_newer: Schema.Boolean,
   /** Those in the trash too. */
   entries: Schema.Array(Entry),
   devices: Schema.Array(Device),

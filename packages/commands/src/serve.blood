@@ -153,16 +153,16 @@ priv fn answer_requests(mut h: sync.Host) needs { logs.Log, Icons, crypto.Crypto
         let took = (std.sys.Clock.now() - started) / 1_000_000
         if a.status == 200 { logs.Log.info("${c.name} 200 in $took ms") } else { logs.Log.warn("${c.name} ${a.status} in $took ms: ${std.text.from_utf8_lossy(a.body)}") }
         // A device says this when it syncs, and the only meeting point never does.
-        let has_said = has_phrase(mut h) catch { e => { warn(e.message); false } }
+        let has_said = say_own(mut h) catch { e => { warn(e.message); false } }
         if has_said || h.revision() != before { host.Server.wake("news") }
         if was_empty && !h.state.id.is_empty() { announce("The vault is set up") }
         host.Server.answer(q.id, host.Answer { status: a.status.to_i64(), body: a.body })
     }
 }
 
-/// Says that this machine has the phrase that counts, if it did not yet.
-priv fn has_phrase(mut h: sync.Host) -> bool needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    if !h.state.behind().contains(h.me.device) { return false }
+/// Says what others have to know of this machine, as `acknowledge` does.
+priv fn say_own(mut h: sync.Host) -> bool needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    if !h.state.has_to_say(h.me.device) { return false }
     let me = sync.me() catch { t => fail vault.problem(t.message) }
     if me is .Some(m) { h.state.acknowledge(m)? } else { false }
 }
