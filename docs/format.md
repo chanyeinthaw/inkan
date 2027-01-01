@@ -63,7 +63,7 @@ Items by a device. Any device may write `add`, and only an approver those marked
 
 | Type | Fields | |
 | --- | --- | --- |
-| `add` | `at`, `fields` | A new entry. Its id is the item's id. `fields` lists `{ field, value }`, the first versions. Only an approver may add `agents` or `trashed` |
+| `add` | `at`, `fields` | A new entry. Its id is the item's id. `fields` lists `{ field, value }`, the first versions. Only an approver may add `agents`, `collections` or `trashed` |
 | `set` ◆ | `entry`, `field`, `at`, `base`, `value` | A new version of a field |
 | `restore` ◆ | `entry`, `field`, `at`, `base`, `version` | Makes an older `version` of the field current again |
 | `grant` ◆ | `change`, `field`, `device`, `lock` | Lets a device read one version by itself |
@@ -89,7 +89,8 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 | `urls`, `tags` | open | One per line. A line of `urls` may start with `host:`, `exact:` or `never:`: how to match it. The default is the host and its subdomains |
 | `brand` | open | A card's brand, such as `Visa` |
 | `x:<name>` | see right | A custom field of one's own. Its `open` text says what it is: `text` and `hidden` keep their value encrypted in `sealed`; `boolean:true` or `boolean:false` and `linked:username` or `linked:password` have no `sealed`, because there is nothing to hide. `name` is what people call it, and is public like the type |
-| `agents` | open | `ask` (the default), `cache:<hours>` or `unattended:<device>,<device>` |
+| `agents` | open | `ask` (the default) or `unattended:<device>,<device>` |
+| `collections` | open | JSON array of `{ name, devices }`. Each listed device has live unattended access in addition to direct grants. Snapshot grants go into `agents` |
 | `trashed` | open | `1` or empty |
 | `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
 | `part:<name>` | sealed | One value of a pair. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID` |
@@ -125,9 +126,15 @@ These are signed like items, with another domain, and are not in the log.
 | Domain | Fields | |
 | --- | --- | --- |
 | `session` | `device`, `nonce` | Signs in to the primary. `device` is `owner` during recovery |
-| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `box`, `command`, `folder`, `site` | Asks for something. `want` is `read`, `write`, or `vault` for the extension's PIN. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
-| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
-| `revoke` | `request`, `device` | Ends the caching of an answer |
+| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?` | Asks for something. `want` is `read`, `write`, `session`, `renewable`, `expand` or `vault` for the extension's PIN. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
+| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
+| `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
+| `session.use` | `session`, `entry`, `at` | Requesting device reports the latest use of an entry |
+| `sessions` | `device`, `vault`, `at`, `end` | Enrolled extension asks its local Mac bridge to list or end sessions |
+
+A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. The primary accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys.
+
+For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. An ephemeral credential file holds a keeper token. A renewable file holds the session private key. Both require a current grant from the primary. A dishonest primary could withhold revocations or replay a previously signed grant until expiry.
 
 A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
 

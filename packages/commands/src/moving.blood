@@ -45,7 +45,7 @@ priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.C
     let reads: Vec<approval.Read> = []
     for e in entries { if !sealed_fields(e).is_empty() { for r in approval.reads_of(h.s, e.id, sealed_fields(e))? { reads.push(r.clone()) } } }
     if reads.is_empty() { fail failure("There is nothing to export") }
-    // What is cached does not count: writing all of it down is for the owner to allow each time.
+    // Session access does not count: writing all of it down is for the owner to allow each time.
     let (pending, answer) = ask_owner(mut h, dir, reads, [], purpose(inkan_line(args)))?
     let values: Map<str, str> = Map.new()
     for k in pending.keys(answer)? { values.insert("${k.read.entry}|${k.read.field}", k.open(h.s)?) }

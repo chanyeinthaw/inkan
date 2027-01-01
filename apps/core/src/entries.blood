@@ -22,6 +22,7 @@ priv struct Entry {
     priv urls: Vec<str>
     priv tags: Vec<str>
     priv agents: str
+    priv collections: Vec<vault.Collection>
     priv is_trashed: bool
     /// Whether only this device has its latest changes.
     priv is_unsent: bool
@@ -63,7 +64,7 @@ priv fn entry_of(s: vault.State, e: vault.Entry, unsent: Set<str>) -> Entry {
     let agents = e.open("agents")
     let out = Entry {
         id: e.id.clone(), kind: e.open("kind"), title: e.open("title"), key: e.open("key"), username: e.open("username"), hint: e.open("hint"),
-        urls: lines_of(e, "urls"), tags: lines_of(e, "tags"), agents: if agents.is_empty() { "ask" } else { agents },
+        collections: e.collections(), urls: lines_of(e, "urls"), tags: lines_of(e, "tags"), agents: if agents.is_empty() { "ask" } else { agents },
         is_trashed: e.is_trashed(), is_unsent: unsent.contains(e.id), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0, added_by: added_by(s, e)
     }
     for name in e.fields.keys() {
@@ -207,4 +208,14 @@ priv struct Matches { priv entries: Vec<str> }
 
 priv fn match_page(q: Page) -> Matches needs { vault.Log } fails { vault.Problem } {
     Matches { entries: [e.id.clone() for e in vault.load()?.entries.values() if e.open("kind") == "login" && !e.is_trashed() && logins.matches(e.open("urls"), q.page)] }
+}
+
+@derive(std.Json)
+priv struct SetCollection { priv name: str, priv members: Vec<str>, priv devices: Vec<str>, priv snapshot: bool, priv keys: str }
+
+priv fn set_collection(q: SetCollection) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    s.set_collection(me, keys_of(s, me, q.keys)?, vault.Collection { name: q.name.clone(), devices: q.devices.clone() }, q.members, q.snapshot)?
+    Nothing {}
 }

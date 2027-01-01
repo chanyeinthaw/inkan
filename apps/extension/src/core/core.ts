@@ -27,6 +27,9 @@ export const Entry = Schema.Struct({
   urls: Schema.Array(Schema.String),
   tags: Schema.Array(Schema.String),
   agents: Schema.String,
+  collections: Schema.Array(
+    Schema.Struct({ name: Schema.String, devices: Schema.Array(Schema.String) }),
+  ),
   changed_at: Schema.Finite,
   files: Schema.Array(
     Schema.Struct({ id: Schema.String, name: Schema.String, size: Schema.Finite }),
@@ -67,7 +70,8 @@ export const Request = Schema.Struct({
   id: Schema.String,
   device: Schema.String,
   at: Schema.Finite,
-  want: Schema.Literals(['read', 'write', 'vault']),
+  command: Schema.String,
+  want: Schema.Literals(['read', 'write', 'vault', 'session', 'renewable', 'expand']),
   titles: Schema.Array(Schema.String),
   state: Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired']),
   until: Schema.optional(Schema.Finite),
@@ -95,8 +99,6 @@ const state = Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expi
 const Answered = Schema.Struct({
   state,
   values: Schema.optional(Schema.Array(Value)),
-  hours: Schema.Finite,
-  until: Schema.optional(Schema.Finite),
 })
 export type Answered = typeof Answered.Type
 
@@ -113,9 +115,10 @@ const replies = {
   hear: Schema.Struct({ has_changed: Schema.Boolean }),
   entries: Schema.Struct({ entries: Schema.Array(Entry) }),
   devices: Schema.Struct({ devices: Schema.Array(Device) }),
+  'session.manage': Schema.Struct({ text: Schema.String, sig: Schema.String }),
   requests: Schema.Struct({
     waiting: Schema.Array(Request),
-    cached: Schema.Array(Request),
+    sessions: Schema.Array(Request),
     past: Schema.Array(Request),
   }),
   'entry.save': Schema.Struct({ id: Schema.String }),

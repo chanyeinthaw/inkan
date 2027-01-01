@@ -3,7 +3,7 @@
  * A page is told only what belongs to the address that the browser gives for it.
  */
 import { Clock, Effect, Option } from 'effect'
-import { approveHere } from './bridge.ts'
+import { approveHere, manageSessions } from './bridge.ts'
 import {
   type Device,
   type Request,
@@ -54,10 +54,6 @@ function website(address: string): string | undefined {
 }
 
 const hostOf = (origin: string) => new URL(origin).host.replace(/^www\./, '')
-
-/** How long the vault's owner suggests to cache an entry. */
-const hoursOf = (entry: Entry) =>
-  entry.agents.startsWith('cache:') ? Number(entry.agents.slice('cache:'.length)) || 0 : 0
 
 const has = (entry: Entry, name: string) => entry.fields.some(field => field.name === name)
 const valueOf = (values: ReadonlyArray<Value>, name: string) =>
@@ -272,9 +268,7 @@ export const makeHub = Effect.gen(function* () {
       const { request } = asking
       return approveHere(request).pipe(
         Effect.flatMap(answer => core.call('ask.take', { request, answer })),
-        Effect.catch(() =>
-          Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired', hours: 0 }),
-        ),
+        Effect.catch(() => Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired' })),
         Effect.flatMap(answer => settle(asking, answer)),
         Effect.ignore,
         Effect.ensuring(
@@ -323,7 +317,6 @@ export const makeHub = Effect.gen(function* () {
       entry: entry.id,
       names,
       title: entry.title,
-      hours: hoursOf(entry),
       request,
       target,
       pin: '',
@@ -336,7 +329,7 @@ export const makeHub = Effect.gen(function* () {
   /** Approvals for once end with their first use. */
   const use = (entry: string) =>
     Effect.suspend(() => {
-      const once = session.grants.filter(grant => grant.entry === entry && grant.isOnce)
+      const once = session.grants.filter(grant => grant.entry === entry)
       return once.length === 0 ? Effect.void : dropGrants(new Set(once.map(grant => grant.request)))
     })
 
@@ -387,8 +380,7 @@ export const makeHub = Effect.gen(function* () {
         entry: asking.entry,
         request: asking.request,
         values: answer.values ?? [],
-        until: answer.until ?? now + ONCE_MS,
-        isOnce: answer.until === undefined,
+        until: now + ONCE_MS,
       }
       if (!isCurrent(asking)) return
       yield* keep({
@@ -500,8 +492,8 @@ export const makeHub = Effect.gen(function* () {
     const found = yield* obtain(entry, hostOf(sender.origin), target, isApproval)
     if (found.is === 'locked') return { state: 'locked' } satisfies Filling
     if (found.is === 'asking') {
-      const { title, hours } = found.asking
-      return { state: 'asking', title, hours } satisfies Filling
+      const { title } = found.asking
+      return { state: 'asking', title } satisfies Filling
     }
     yield* deliver(entry, found.values, target)
     return { state: 'filled' } satisfies Filling
@@ -579,7 +571,6 @@ export const makeHub = Effect.gen(function* () {
       entry: entry.id,
       names: [],
       title: entry.title,
-      hours: 0,
       request,
       target: null,
       pin: '',
@@ -676,7 +667,6 @@ export const makeHub = Effect.gen(function* () {
       entry: '',
       names: [],
       title: 'PIN',
-      hours: 0,
       request,
       target: null,
       pin,
@@ -815,9 +805,21 @@ export const makeHub = Effect.gen(function* () {
         yield* sync
         yield* refresh
         return null
+      case 'end-session':
       case 'requests': {
-        const { waiting, cached: kept, past } = yield* core.call('requests')
-        requests = [...waiting, ...kept, ...past]
+        const ending = ask.ask === 'end-session' ? ask.id : ''
+        const manage = yield* core.call('session.manage', { end: ending })
+        const active = yield* manageSessions(manage).pipe(
+          Effect.catch(() =>
+            ending === ''
+              ? Effect.succeed([])
+              : Effect.fail(
+                  new CoreError({ message: 'Could not end the session. Check Inkan on your Mac.' }),
+                ),
+          ),
+        )
+        const { waiting, past } = yield* core.call('requests')
+        requests = [...waiting, ...active, ...past]
         return null
       }
       case 'generate': {
@@ -883,9 +885,7 @@ export const makeHub = Effect.gen(function* () {
       made,
       pin: !isPinSet ? 'off' : session.keys === null ? 'locked' : 'open',
       asking:
-        asking === null
-          ? null
-          : { want: asking.want, title: asking.title, hours: asking.hours, state: asking.state },
+        asking === null ? null : { want: asking.want, title: asking.title, state: asking.state },
     } satisfies View
   })
 

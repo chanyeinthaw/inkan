@@ -41,6 +41,7 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     var urls: [String]
     var tags: [String]
     var agents: Agents
+    var collections: [SecretCollection]?
     var isTrashed: Bool
     /// Whether only this iPhone has its latest changes.
     var isUnsent = false
@@ -57,15 +58,18 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     func format(_ field: String) -> String { fields.first { $0.name == "format:\(field)" }?.open ?? "" }
 }
 
-/// What agents may do with an entry: `ask`, `cache:<hours>` or `unattended:<device>,<device>`.
+nonisolated struct SecretCollection: Codable, Hashable {
+    var name: String
+    var devices: [String]
+}
+
 nonisolated enum Agents: Codable, Hashable {
-    case ask, cache(Int), unattended([String])
+    case ask, unattended([String])
 
     init(from decoder: any Decoder) throws {
         let text = try decoder.singleValueContainer().decode(String.self)
         let parts = text.split(separator: ":", maxSplits: 1)
         switch parts.first {
-        case "cache": self = .cache(parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
         case "unattended": self = .unattended(parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : [])
         default: self = .ask
         }
@@ -79,7 +83,6 @@ nonisolated enum Agents: Codable, Hashable {
     var text: String {
         switch self {
         case .ask: "ask"
-        case .cache(let hours): "cache:\(hours)"
         case .unattended(let devices): "unattended:\(devices.joined(separator: ","))"
         }
     }
@@ -107,7 +110,7 @@ nonisolated struct Version: Codable, Identifiable, Hashable {
 }
 
 nonisolated struct Request: Codable, Identifiable, Hashable {
-    enum Want: String, Codable { case read, write, vault }
+    enum Want: String, Codable { case read, write, vault, session, renewable, expand }
     enum State: String, Codable { case waiting, approved, denied, revoked, expired }
 
     var id: String
@@ -115,6 +118,11 @@ nonisolated struct Request: Codable, Identifiable, Hashable {
     var deviceKind: DeviceKind
     var at: Date
     var want: Want
+    struct Read: Codable, Hashable { var entry: String, field: String }
+    struct Use: Codable, Hashable { var entry: String, at: Date }
+    var usage: [Use]?
+    var reads: [Read]?
+    var members: [String]?
     var titles: [String]
     var entry: String?
     /// What a `write` changes.
@@ -130,7 +138,7 @@ nonisolated struct Request: Codable, Identifiable, Hashable {
 
 nonisolated struct Requests: Codable, Equatable {
     var waiting: [Request] = []
-    var cached: [Request] = []
+    var sessions: [Request] = []
     var past: [Request] = []
 }
 

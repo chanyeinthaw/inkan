@@ -70,6 +70,10 @@ priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: V
 /// Has the machine `it` ask for something, and answers the request. `hours` approves it.
 priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let p = approval.ask(s, it, reads, writes, command, "~/Projects/atlas", "")?
+    if hours.is_some() {
+        p.request.want = "session"
+        p.signed = vault.sign(vault.unbase64(it.sign)?, "request", p.request)?
+    }
     let token = sync.sign_in(URL, it.device, vault.unbase64(it.sign)?)?
     let _ = sync.call_at<sync.Carried, sync.Empty>(URL, "ask", token, sync.Carried { signed: p.signed })?
     if hours is .Some(n) { sync.approve_request(mut s, me, keys, p.request, n)? }
@@ -84,7 +88,6 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     let .Some(me) = sync.me()? else { return }
     let github = entry(mut s, me, "login", "GitHub", [("urls", "github.com"), ("username", "mika@example.com"), ("password", "first"), ("otp", "otpauth://totp/GitHub:mika?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")])?
     s.set(me, github, vault.Text { field: "password", text: "hV7!qRt2mZ-xKw94bE@u" })?
-    s.set_agents(me, keys, github, "cache:8")?
     let _ = entry(mut s, me, "login", "Cloudflare", [("urls", "cloudflare.com"), ("username", "mika@example.com"), ("password", "x")])?
     let token = entry(mut s, me, "secret", "Cloudflare API token", [("key", "cloudflare/api-token"), ("value", "token")])?
     let _ = entry(mut s, me, "card", "Visa", [("number", "4242 4242 4242 4242"), ("expiry", "08/29"), ("cvv", "123"), ("holder", "Mika Example")])?

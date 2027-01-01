@@ -24,13 +24,13 @@ struct Shown {
         (request.state, request.answeredAt, request.hours) = (state, .now, hours)
         if state == .approved, hours > 0 {
             request.until = .now.addingTimeInterval(Double(hours) * 3600)
-            requests.cached.insert(request, at: 0)
+            requests.sessions.insert(request, at: 0)
         } else { requests.past.insert(request, at: 0) }
     }
 
     mutating func revoke(_ id: String) {
-        guard let at = requests.cached.firstIndex(where: { $0.id == id }) else { return }
-        var request = requests.cached.remove(at: at)
+        guard let at = requests.sessions.firstIndex(where: { $0.id == id }) else { return }
+        var request = requests.sessions.remove(at: at)
         (request.state, request.until, request.answeredAt) = (.revoked, nil, .now)
         requests.past.insert(request, at: 0)
     }

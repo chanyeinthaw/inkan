@@ -230,7 +230,6 @@ const about = (h: H, entry: Entry) =>
 const COLORS = 6
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const TIME = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 
 /** An entry's picture, as on the iPhone: the icon of its website, a letter, or what kind it is. */
 const tile = (h: H, model: Model, entry: Entry) => {
@@ -455,10 +454,12 @@ const fact = (h: H, label: string, value: string) =>
     .class('line')
     .children(h.span.children(label), h.span.class('v', 't').children(value))
 
-const agentsOf = ({ agents }: Entry, view: View) => {
-  if (agents.startsWith('cache:')) return `Ask, then cache ${agents.slice('cache:'.length)} h`
-  if (!agents.startsWith('unattended:')) return 'Ask'
-  const ids = agents.slice('unattended:'.length).split(',')
+const agentsOf = ({ agents, collections }: Entry, view: View) => {
+  const direct = agents.startsWith('unattended:')
+    ? agents.slice('unattended:'.length).split(',')
+    : []
+  const ids = [...new Set([...direct, ...collections.flatMap(group => group.devices)])]
+  if (!ids.length) return 'Ask'
   return `Unattended: ${ids.map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed').join(', ')}`
 }
 
@@ -750,17 +751,20 @@ const STATES = {
   expired: 'Nobody answered',
 } as const
 
-const approvalsView = (h: H, model: Model, view: View) =>
-  h.main.children(
-    bar(h, 'Approvals', [h, 'back', 'Back', open('more')]),
-    problem(h, model),
-    h.div.class('scroll', 'pad').children(
-      view.requests.length === 0
-        ? h.p.class('empty').children('No requests')
-        : h.ul.class('card').children(
-            view.requests.map(({ id, titles, device, want, state, until, at, answered_at }) => {
-              const isCached = until !== undefined && until > Date.now()
-              const title = want === 'vault' ? 'Turn on PIN' : titles.join(', ')
+const approvalsView = (h: H, model: Model, view: View) => {
+  const now = Date.now()
+  const group = (label: string, requests: View['requests']) =>
+    requests.length === 0
+      ? null
+      : h.section.key(label).children(
+          h.h2.children(label),
+          h.ul.class('card').children(
+            requests.map(({ id, titles, device, want, state, until, at, answered_at, command }) => {
+              const active = until !== undefined && until > now
+              const title = active ? command : want === 'vault' ? 'Turn on PIN' : titles.join(', ')
+              const detail = active
+                ? `${device} · Ends ${WHEN.format(until)}`
+                : `${want === 'write' ? 'Change' : 'Read once'} · ${device} · ${WHEN.format(answered_at ?? at)}`
               return h.li
                 .key(id)
                 .class('line', 'device')
@@ -769,20 +773,40 @@ const approvalsView = (h: H, model: Model, view: View) =>
                     .class('grow')
                     .children(
                       h.span.class('t').children(title),
-                      h.span
-                        .class('s')
-                        .children(
-                          `${want === 'write' ? 'Change' : 'Read'} · ${device} · ${WHEN.format(answered_at ?? at)}`,
-                        ),
+                      h.span.class('s').children(detail),
+                      active ? h.span.class('s').children(titles.join(', ')) : null,
                     ),
-                  h.span
-                    .class('role')
-                    .children(isCached ? `Until ${TIME.format(until)}` : STATES[state]),
+                  active
+                    ? h.button
+                        .attrs({ type: 'button' })
+                        .class('text')
+                        .on('click', Message.Asked({ what: { ask: 'end-session', id, page: '' } }))
+                        .children('End session')
+                    : h.span.class('role').children(STATES[state]),
                 )
             }),
           ),
+        )
+  return h.main.children(
+    bar(h, 'Approvals', [h, 'back', 'Back', open('more')]),
+    problem(h, model),
+    h.div.class('scroll', 'pad').children(
+      view.requests.length === 0 ? h.p.class('empty').children('No requests') : null,
+      group(
+        'Waiting',
+        view.requests.filter(r => r.state === 'waiting'),
+      ),
+      group(
+        'Sessions',
+        view.requests.filter(r => (r.until ?? 0) > now),
+      ),
+      group(
+        'History',
+        view.requests.filter(r => r.state !== 'waiting' && (r.until ?? 0) <= now),
+      ),
     ),
   )
+}
 
 const trashView = (h: H, model: Model, view: View) => {
   const gone = view.entries.filter(entry => entry.is_trashed)
@@ -1137,10 +1161,7 @@ const askingView = (h: H, view: View, asking: NonNullable<View['asking']>) =>
             asking.want === 'read'
               ? h.div
                   .class('line')
-                  .children(
-                    h.span.children('Cache'),
-                    h.span.class('v').children(asking.hours === 0 ? 'Once' : `${asking.hours} h`),
-                  )
+                  .children(h.span.children('Cache'), h.span.class('v').children('Once'))
               : null,
           ),
       ),

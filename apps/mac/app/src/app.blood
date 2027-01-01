@@ -80,6 +80,7 @@ pub struct App {
     /// Whether the requests were read once. Those from before raise no alert.
     pub has_asks: bool = false
     /// The request that shows, on the page and in the popover.
+    pub access: Option<Access> = .None
     pub asking: str = ""
     /// What the request that shows would write, once that was opened, and when it hides again.
     pub writes: Option<Shown> = .None
@@ -175,6 +176,8 @@ pub enum Msg {
     /// An entry of the popover: copies what people want of it, or opens it where there is no such thing.
     PopPick { id: str }
     PopGo { page: Page }
+    Access { edit: AccessEdit }
+    Omit { id: str }
     ShowAsk { id: str }
     ShowWrites
     HideWrites
@@ -229,6 +232,7 @@ pub fn leave(mut s: App) {
 }
 
 pub fn go(mut s: App, page: Page) {
+    s.access = .None
     leave(mut s)
     s.page = page
     s.selected = ""
@@ -320,6 +324,7 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             settle(mut s)
             if outcome != .Revoked && s.asking == id { s.asking = next_ask(s, id) }
         },
+        .AccessSaved => s.access = .None,
         .Answered { id } => s.settling.retain { x => x.id != id },
         .Unsettled { ask } => {
             s.settling.retain { x => x.id != ask.id() }
@@ -499,7 +504,10 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             // A whole link is pasted, not typed.
             if (try sync.read_link(s.link)).is_ok() { ask_for(mut s, .OpenRequest { link: s.link.clone() }) }
         },
+        .Access { edit } => access_update(mut s, edit),
+        .Omit { id } => for i in 0..s.asks.len() { if s.asks[i].id() == s.asking { flip_id(mut s.asks[i].omitted, id) } },
         .ShowAsk { id } => {
+            s.access = .None
             s.asking = id.clone()
             s.writes = .None
         },

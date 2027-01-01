@@ -13,16 +13,22 @@ priv fn purpose(args: Vec<str>) -> Purpose needs { std.sys.Env } {
 }
 
 /// The texts of fields, which may be read already, or are asked for.
-priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purpose) -> Vec<str> needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purpose) -> Vec<str> needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let keys: Vec<approval.Key> = []
+    if std.sys.Env.var("INKAN_SESSION").is_some() {
+        let (p, secret, answer) = active_session(mut h, dir)?
+        for r in wanted { if !p.request.reads.contains(r) { fail failure("Outside this session. Request access with inkan session add") } }
+        p.request.reads = wanted.clone()
+        keys = p.request.open_keys(secret, answer) catch { e => fail failure(e.message) }
+        sync.report_use(mut h.s, h.me, p.request.id, wanted) catch {
+            sync.Trouble { message, .. } | vault.Problem { message } => fail Failure { message },
+        }
+    }
     let missing: Vec<approval.Read> = []
     for read in wanted {
+        if keys.any({ k => k.read == read }) { continue }
         let own = if h.s.version(read.entry, read.field, read.change) is .Some(v) { h.s.unattended_key(h.me, read.entry, read.field, v) catch { e => fail failure(e.message) } } else { Option<Vec<u8>>.None }
         if own is .Some(key) { keys.push(approval.Key { read: read.clone(), key: vault.base64(key) }) } else { missing.push(read.clone()) }
-    }
-    if !missing.is_empty() {
-        for k in ask_keeper(dir, .Keys { reads: missing.clone() }).keys { keys.push(k.clone()) }
-        missing.retain { r => !keys.any({ k => k.read == r }) }
     }
     if !missing.is_empty() {
         let (pending, answer) = ask_owner(mut h, dir, missing, [], why)?
@@ -55,11 +61,7 @@ priv fn ask_owner(mut h: Here, dir: str, reads: Vec<approval.Read>, writes: Vec<
     if writes.is_empty() { let _ = ask_keeper(dir, .Drop { request: pending.request.id.clone() }) }
     let who = if h.s.devices.get_view(answer.device) is .Some(d) { d.name.clone() } else { "the owner" }
     if !answer.approved { fail failure("Denied by $who") }
-    note("Approved by $who${if answer.hours > 0 { ", cached for ${answer.hours} h" } else { "" }}")
-    if answer.hours > 0 && !reads.is_empty() {
-        let keys = pending.keys(answer) catch { e => fail failure(e.message) }
-        tell_keeper(dir, .Keep { request: pending.request.id.clone(), until: vault.now() + answer.hours.to_i64() * 3_600_000, keys })
-    }
+    note("Approved by $who")
     (pending, answer)
 }
 

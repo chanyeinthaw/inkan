@@ -2,9 +2,9 @@
 import Logo from './Logo.astro'
 
 const steps = [
-  { name: 'Request', caption: 'The agent signs a request for aws/prod and sends a one-time public key.', detail: 'The request names the device, command, folder and field versions. Inkan verifies both signatures.', algorithm: 'Ed25519 + ML-DSA-65' },
-  { name: 'Approve', caption: 'Your phone locks the approved field keys to that one-time key.', detail: 'The signed reply travels through your server. Each lock binds the field, version, vault and request ID.', algorithm: 'X25519 + ML-KEM-768' },
-  { name: 'Deploy', caption: 'Inkan decrypts the credentials locally and passes them to Terraform.', detail: 'Each field version has its own random 256-bit key. The command receives the AWS credentials as environment variables.', algorithm: 'XChaCha20-Poly1305' },
+  { name: 'Request', caption: 'The agent signs a session request for aws/prod and sends a public key for that session.', detail: 'The request names the device, command, folder and field versions. Inkan verifies both signatures.', algorithm: 'Ed25519 + ML-DSA-65' },
+  { name: 'Approve', caption: 'Your phone locks the approved field keys to the session key.', detail: 'The signed reply travels through your server. Each lock binds the field, version, vault and request ID.', algorithm: 'X25519 + ML-KEM-768' },
+  { name: 'Deploy', caption: 'Inkan checks the session on each read and passes the credentials to Terraform locally.', detail: 'Each field version has its own random 256-bit key. The command receives the AWS credentials as environment variables.', algorithm: 'XChaCha20-Poly1305' },
 ]
 ---
 

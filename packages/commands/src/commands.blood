@@ -9,7 +9,15 @@ Find
   find TEXT [--json]                Search names, websites, tags and hints
   info NAME [--json]                What is public of an entry, such as its format
 
-Read, which asks the owner unless it is cached or unattended
+Sessions
+  session start TITLE REF... [--collection NAME] [--renewable]
+                                    Wait for approval and print the private session file path.
+                                    Set INKAN_SESSION to that path to use a session.
+  session add REF... [--collection NAME]
+  session list|claim ID             Find and claim a session created in the app
+  session status|end
+
+Read, which asks the owner unless a session or unattended grant allows it
   env REF... [--file|--stdin] -- COMMAND
                                     Run a command with secrets in its environment.
                                     REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD
@@ -60,8 +68,8 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
-        "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
+        "--renewable" | "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--collection" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
     }
@@ -88,7 +96,7 @@ priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
 }
 
 pub fn Words.has(w: Words, name: str) -> bool { w.options.contains(name) }
-priv fn Words.all(w: Words, name: str) -> Vec<str> { w.options.get_cloned(name) ?? [] }
+pub fn Words.all(w: Words, name: str) -> Vec<str> { w.options.get_cloned(name) ?? [] }
 priv fn Words.one(w: Words, name: str) -> str { match w.options.get_cloned(name) { .Some(v) => if v.is_empty() { "" } else { v[v.len() - 1].clone() }, .None => "" } }
 
 /// The word at `at`, which the command needs.
@@ -179,13 +187,14 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
+        "session" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
     if command == "status" { status(mut h, w.has("--json"))?; return 0 }
     refresh(mut h)?
     match command {
+        "session" => session_command(mut h, w, dir)?,
         "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"))?,
         "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"))?,
         "info" => describe(h, w.need(0, "a name")?, w.has("--json"))?,
@@ -258,7 +267,7 @@ priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vau
 }
 
 /// `inkan show NAME[:FIELD]`
-priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let r = read_ref(w.need(0, "a name")?)
     let e = need_entry(h.s, r.name)?
     let fields = fields_of(e, r.field)?
@@ -269,14 +278,20 @@ priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cry
 
 /// `inkan env REF... -- COMMAND`: the values never show in the output or in the list of processes.
 priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
-    if w.plain.is_empty() || w.rest.is_empty() { fail failure("Write: inkan env NAME -- COMMAND") }
+    if (w.plain.is_empty() && !w.has("--collection")) || w.rest.is_empty() { fail failure("Write: inkan env NAME -- COMMAND") }
     let reads: Vec<approval.Read> = []
     let names: Vec<str> = []
-    for text in w.plain {
-        let r = read_ref(text)
+    let refs = w.plain.clone()
+    for name in w.all("--collection") {
+        let before = refs.len()
+        for e in listed(h.s) { if e.collections().any({ c => c.name == name }) { refs.push(e.id.clone()) } }
+        if refs.len() == before { fail failure("No entries in collection $name") }
+    }
+    for i in 0..refs.len() {
+        let r = read_ref(refs[i])
         let e = need_entry(h.s, r.name)?
         for read in approval.reads_of(h.s, e.id, fields_of(e, r.field)?)? {
-            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else { variable_of(r.name) })
+            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else if i < w.plain.len() { variable_of(r.name) } else { variable_of(name_of(e)) })
             reads.push(read.clone())
         }
     }
@@ -495,4 +510,3 @@ priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.
     tunnel.create(token, hostname, port.to_u16(), dir) catch { e => fail failure(e.message) }
     note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
 }
-

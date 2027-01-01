@@ -1,5 +1,6 @@
 /** The Mac app on this computer, which approves with Touch ID. Chrome starts its program for each message. */
 import { Effect, Schema } from 'effect'
+import { Request } from './core/core.ts'
 
 const HOST = 'app.inkan.bridge'
 
@@ -19,4 +20,15 @@ export const approveHere = Effect.fn('approveHere')(function* (request: string) 
     chrome.runtime.sendNativeMessage(HOST, { signed }),
   )
   return (yield* decodeReply(reply)).answer
+})
+
+const decodeSessions = Schema.decodeUnknownEffect(
+  Schema.Struct({ sessions: Schema.Array(Request) }),
+)
+
+export const manageSessions = Effect.fn('manageSessions')(function* (manage: typeof Signed.Type) {
+  const reply: unknown = yield* Effect.tryPromise(() =>
+    chrome.runtime.sendNativeMessage(HOST, { manage }),
+  )
+  return (yield* decodeSessions(reply)).sessions
 })

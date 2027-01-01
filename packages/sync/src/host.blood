@@ -139,6 +139,7 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
         "ask" => h.ask(device, vault.read<Carried>(body)?.signed)?,
         "requests" => std.json.encode(AskedList { requests: h.requests(device)? }),
         "request" => std.json.encode(h.find_request(vault.read<Id>(body)?.id)?),
+        "session.use" => h.record_use(device, vault.read<Proof>(body)?.items)?,
         "answer" => h.take_answer(vault.read<Carried>(body)?.signed)?,
         "revoke" => h.take_revoke(vault.read<Carried>(body)?.signed)?,
         "serving" => {
@@ -311,7 +312,7 @@ priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.
 
 priv fn Host.ask(mut h: Host, device: str, signed: vault.Signed) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     let r = approval.read_request(h.state, signed)?
-    if r.device != device { fail fault(403, "This is another device's request") }
+    if (if r.issuer.is_empty() { r.device } else { r.issuer }) != device { fail fault(403, "This is another device's request") }
     if Desk.get("request", r.id)?.is_some() { return std.json.encode(Empty {}) }
     let now = vault.now()
     Desk.remove_before("request", now - KEEP_MS)?
@@ -339,10 +340,14 @@ priv fn Host.find_request(h: Host, id: str) -> Asked needs { Desk } fails { Faul
 priv fn Host.take_answer(mut h: Host, signed: vault.Signed) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     let id = vault.read<approval.Answer>(signed.text)?.request
     let a = h.find_request(id)?
-    let _ = approval.read_answer(h.state, id, signed)?
-    if a.answer.is_some() { fail fault(409, "This request was answered already") }
-    if a.at + approval.WAIT_MS < vault.now() { fail fault(409, "This request is too old") }
-    Desk.put("request", id, a.at, std.json.encode(Asked { answer: .Some(signed.clone()), ..a }))?
+    let answer = approval.read_answer(h.state, id, signed)?
+    if a.answer.is_some() {
+        let old = read_ticket(h.state, a, vault.now())?
+        if !old.request.is_session() || !old.is_active(vault.now()) || !answer.approved || answer.previous != old.answered_at {
+            fail fault(409, "This request was answered or changed already")
+        }
+    } else if a.at + approval.WAIT_MS < vault.now() { fail fault(409, "This request is too old") }
+    Desk.put("request", id, vault.now(), std.json.encode(Asked { answer: .Some(signed.clone()), ..a }))?
     h.news += 1
     std.json.encode(Empty {})
 }
@@ -350,7 +355,7 @@ priv fn Host.take_answer(mut h: Host, signed: vault.Signed) -> str needs { crypt
 priv fn Host.take_revoke(mut h: Host, signed: vault.Signed) -> str needs { crypto.Crypto, Desk } fails { Fault, vault.Problem } {
     let id = vault.read<approval.Revoke>(signed.text)?.request
     let a = h.find_request(id)?
-    let _ = approval.read_revoke(h.state, id, signed)?
+    approval.check_end(h.state, approval.read_request(h.state, a.request)?, signed)?
     Desk.put("request", id, a.at, std.json.encode(Asked { revoke: .Some(signed.clone()), ..a }))?
     h.news += 1
     std.json.encode(Empty {})
@@ -373,4 +378,23 @@ priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } f
 priv fn Host.joined(h: Host, id: str) -> Joined needs { Desk } fails { Fault, vault.Problem } {
     let .Some(text) = Desk.get("join", id)? else { fail fault(404, "This link is not valid anymore") }
     Joined { sealed: vault.read<Asking>(text)?.answered }
+}
+
+priv fn Host.record_use(mut h: Host, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
+    let .Some(first) = items.get_view(0) else { fail fault(400, "No entries") }
+    let id = vault.read<Used>(first.text)?.session
+    let a = h.find_request(id)?
+    let t = read_ticket(h.state, a, vault.now())?
+    if t.request.device != device || !t.is_active(vault.now()) { fail fault(409, "Session ended") }
+    let latest: Map<str, vault.Signed> = Map.new()
+    for signed in a.usage { latest.insert(vault.read<Used>(signed.text)?.entry.clone(), signed.clone()) }
+    for signed in items {
+        let used = usage_of(h.state, t.request, signed)?
+        if !t.request.reads.any({ r => r.entry == used.entry }) { fail fault(409, "Outside this session") }
+        latest.insert(used.entry.clone(), signed.clone())
+    }
+    a.usage = latest.values()
+    Desk.put("request", id, vault.now(), std.json.encode(a))?
+    h.news += 1
+    std.json.encode(Empty {})
 }

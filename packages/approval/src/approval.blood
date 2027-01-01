@@ -17,7 +17,7 @@ pub struct Request {
     pub vault: str
     pub device: str
     pub at: i64
-    /// `read`, `write`, or `vault` for the secret that opens everything, which an extension needs for its PIN.
+    /// A single read or write, session, renewable session, expansion, or extension PIN.
     pub want: str
     pub reads: Vec<Read>
     pub writes: Vec<Write>
@@ -25,7 +25,12 @@ pub struct Request {
     pub command: str = ""
     pub folder: str = ""
     pub site: str = ""
+    @std.Json(omit_empty) pub parent: str = ""
+    @std.Json(omit_empty) pub issuer: str = ""
+    @std.Json(omit_empty) pub delivery: str = ""
 }
+
+pub fn Request.is_session(r: Request) -> bool { r.want == "session" || r.want == "renewable" }
 
 /// Whether this device has all the entries that a request is about.
 pub fn Request.is_known(r: Request, s: vault.State) -> bool {
@@ -38,15 +43,19 @@ pub fn Request.is_known(r: Request, s: vault.State) -> bool {
 pub struct Unlocked { pub change: str, pub field: str, pub box: str }
 
 @derive(std.Json)
-pub struct Answer { pub request: str, pub device: str, pub at: i64, pub approved: bool, pub hours: u64, pub locks: Vec<Unlocked> }
+pub struct Answer { pub request: str, pub device: str, pub at: i64, pub approved: bool, pub hours: u64, pub locks: Vec<Unlocked>
+    @std.Json(omit_empty) pub scope: Vec<Read> = []
+    pub previous: i64 = 0
+    pub deadline: i64 = 0
+}
 
 @derive(std.Json)
 pub struct Revoke { pub request: str, pub device: str }
 
 /// How long a request waits for its answer.
 pub const WAIT_MS: i64 = 600_000
-/// The longest that an answer may be cached.
-pub const MAX_HOURS: u64 = 168
+/// The longest session duration.
+pub const MAX_HOURS: u64 = 720
 priv const VAULT: str = "vault"
 
 /// A request that this device made, with the secret that opens the answer.
@@ -90,11 +99,29 @@ pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, writes: Vec<Write>, c
     Pending { request, signed, secret: vault.base64(secret) }
 }
 
+pub fn invite(s: vault.State, me: vault.Me, device: str, title: str, reads: Vec<Read>, renewable: bool) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let .Some(d) = s.devices.get_view(device) else { fail vault.problem("Unknown device") }
+    if d.is_removed || d.kind != "cli" || reads.is_empty() { fail vault.problem("Choose a command line device and secrets") }
+    let p = ask(s, me, reads, [], title, "", "")?
+    p.request.want = if renewable { "renewable" } else { "session" }
+    p.request.issuer = me.device.clone()
+    p.request.device = device.clone()
+    let context = std.bytes.of_str("session|${s.id}|${p.request.id}|$device")
+    let secret = vault.unbase64(p.secret)?
+    p.request.delivery = vault.base64(crypto.Crypto.lock(d.box, secret, context) catch { e => fail broken(e) })
+    p.signed = vault.sign(vault.unbase64(me.sign)?, "request", p.request)?
+    p
+}
+
 /// Reads a request after checking that a device of the vault signed it.
 pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { crypto.Crypto } fails { vault.Problem } {
     let claimed = vault.read<Request>(signed.text)?
     let .Some(d) = s.devices.get_view(claimed.device) else { fail vault.problem("An unknown device asked") }
     if d.is_removed || claimed.vault != s.id || !claimed.is_plain(d.kind) { fail vault.problem("This device may not ask for that") }
+    if !claimed.issuer.is_empty() {
+        if !claimed.is_session() || claimed.delivery.is_empty() { fail vault.problem("Invalid session invitation") }
+        return vault.verify<Request>(approver(s, claimed.issuer)?, "request", signed)?
+    }
     vault.verify<Request>(d.sign, "request", signed)?
 }
 
@@ -102,12 +129,13 @@ pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { cry
 /// or it is an extension's for its PIN. How agents may read an entry is never theirs to change.
 priv fn Request.is_plain(r: Request, kind: str) -> bool {
     let is_whole = match r.want {
+        "session" | "renewable" | "expand" => !r.reads.is_empty() && r.writes.is_empty() && !r.command.is_empty() && (if r.want == "expand" { vault.is_id(r.parent) } else { r.parent.is_empty() }),
         "read" => !r.reads.is_empty() && r.writes.is_empty(),
-        "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "kind" }),
+        "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "collections" || w.field == "kind" }),
         "vault" => r.reads.is_empty() && r.writes.is_empty() && kind == "extension",
         _ => false,
     }
-    is_whole && vault.is_id(r.id) && is_line(r.command) && is_line(r.folder) && is_line(r.site)
+    is_whole && vault.is_time(r.at) && vault.is_id(r.id) && is_line(r.command) && is_line(r.folder) && is_line(r.site)
 }
 
 /// Text that shows as one line, without anything that could move or hide other text.
@@ -131,6 +159,11 @@ priv fn answer_context(r: Request, change: str, field: str) -> Vec<u8> { std.byt
 /// Approves a request. What it wants to read is opened and locked again for its one-time key, and what it wants to
 /// write is written, to be synced before the answer is sent.
 pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    grant(mut s, me, keys, r, hours, 0, 0)?
+}
+
+pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64, previous: i64, deadline: i64) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if r.is_session() && (hours == 0 || hours > MAX_HOURS || r.reads.is_empty()) { fail vault.problem("Choose a session duration and at least one secret") }
     let box = vault.unbase64(r.box)?
     let locks: Vec<Unlocked> = []
     if r.want == VAULT {
@@ -142,12 +175,18 @@ pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, h
         if !s.known.contains(w.id) { s.set_value(me, w.id, w.entry, w.field, w.value)? }
     }
     for read in r.reads {
+        // Expansion has already updated the parent grant. This answer is only its receipt.
+        if r.want == "expand" { break }
         let .Some(v) = s.version(read.entry, read.field, read.change) else { fail vault.problem("It is not in this vault anymore") }
         let key = s.field_key(keys, read.entry, read.field, v)?
         let lock = crypto.Crypto.lock(box, key, answer_context(r, read.change, read.field)) catch { e => fail broken(e) }
         locks.push(Unlocked { change: read.change.clone(), field: read.field.clone(), box: vault.base64(lock) })
     }
-    let answer = Answer { request: r.id.clone(), device: me.device.clone(), at: vault.now(), approved: true, hours: std.num.min(hours, MAX_HOURS), locks }
+    let answer = Answer {
+        request: r.id.clone(), device: me.device.clone(), at: std.num.max(vault.now(), previous + 1), approved: true,
+        hours: if r.is_session() { hours } else { 0 }, locks, previous, deadline,
+        scope: if r.is_session() || r.want == "expand" { r.reads.clone() } else { [] }
+    }
     vault.sign(vault.unbase64(me.sign)?, "answer", answer)?
 }
 
@@ -191,23 +230,36 @@ pub fn read_revoke(s: vault.State, request: str, signed: vault.Signed) -> Revoke
     vault.verify<Revoke>(approver(s, claimed.device)?, "revoke", signed)?
 }
 
+/// A session can also be ended by the device that started it.
+pub fn check_end(s: vault.State, r: Request, signed: vault.Signed) needs { crypto.Crypto } fails { vault.Problem } {
+    let end = vault.read<Revoke>(signed.text)?
+    if r.is_session() && end.device == r.device && end.request == r.id {
+        let .Some(d) = s.devices.get_view(r.device) else { fail vault.problem("Unknown session device") }
+        let _ = vault.verify<Revoke>(d.sign, "revoke", signed)?
+    } else { let _ = read_revoke(s, r.id, signed)? }
+}
+
 /// A field's key, which opens one version of it.
 @derive(std.Json)
 pub struct Key { pub read: Read, pub key: str }
 
 /// The keys in an approval, for the device that asked.
 pub fn Pending.keys(p: Pending, answer: Answer) -> Vec<Key> needs { crypto.Crypto } fails { vault.Problem } {
-    let secret = vault.unbase64(p.secret)?
+    p.request.open_keys(p.secret, answer)?
+}
+
+pub fn Request.open_keys(r: Request, credential: str, answer: Answer) -> Vec<Key> needs { crypto.Crypto } fails { vault.Problem } {
+    let secret = vault.unbase64(credential)?
     let out: Vec<Key> = []
-    for read in p.request.reads {
+    for read in r.reads {
         for lock in answer.locks {
             if lock.change != read.change || lock.field != read.field { continue }
             let box = vault.unbase64(lock.box)?
-            let key = crypto.Crypto.unlock(secret, box, answer_context(p.request, read.change, read.field)) catch { e => fail broken(e) }
+            let key = crypto.Crypto.unlock(secret, box, answer_context(r, read.change, read.field)) catch { e => fail broken(e) }
             out.push(Key { read: read.clone(), key: vault.base64(key) })
         }
     }
-    if out.len() != p.request.reads.len() { fail vault.problem("The answer is not complete") }
+    if out.len() != r.reads.len() { fail vault.problem("The answer is not complete") }
     out
 }
 
@@ -227,3 +279,20 @@ pub fn Key.open(k: Key, s: vault.State) -> str needs { crypto.Crypto } fails { v
     let .Some(v) = s.version(k.read.entry, k.read.field, k.read.change) else { fail vault.problem("It is not in this vault anymore") }
     s.open(k.read.entry, k.read.field, v, vault.unbase64(k.key)?)?
 }
+
+/// Preserve existing field selections and versions. Only newly selected entries grant all non-file fields.
+pub fn session_reads(s: vault.State, members: Vec<str>, before: Vec<Read>) -> Vec<Read> fails { vault.Problem } {
+    let reads = [x.clone() for x in before if members.contains(x.entry)]
+    for id in members {
+        if !reads.any({ x => x.entry == id }) {
+            let add = reads_of(s, id, [])?
+            if add.is_empty() { fail vault.problem("This entry has no secret fields") }
+            for x in add { reads.push(x.clone()) }
+        }
+    }
+    reads
+}
+
+/// A browser on the Mac can list active sessions or ask the Mac to end one with Touch ID.
+@derive(std.Json)
+pub struct Manage { pub device: str, pub vault: str, pub at: i64, pub end: str }

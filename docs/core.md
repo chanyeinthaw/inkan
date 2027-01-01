@@ -57,6 +57,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
 | `entry.trash`, `entry.untrash`, `entry.erase` | `id` | `{}` |
+| `collection.set` | `name`, `members`, `devices`, `snapshot`, `keys` | `{}` replaces collection membership and live access. Snapshot copies grants to each member directly |
 | `entry.agents` | `id`, `agents`, `keys` | `{}` |
 | `entry.history` | `id` | `{ versions: [{ id, field, at, device, open?, is_current, is_conflict }] }`, the latest first |
 | `entry.rollback` | `id`, `field`, `version` | `{}`. Also settles a conflict |
@@ -75,7 +76,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 
 ```
 Entry = {
-  id, kind, title, key, username, hint, urls: [str], tags: [str], agents, is_trashed, changed_at,
+  id, kind, title, key, username, hint, urls: [str], tags: [str], agents, collections: [{ name, devices: [str] }], is_trashed, changed_at,
   fields: [{ name, open?, is_sealed }],      a sealed field may have open text too, such as a card's last digits
   format of a field is in the open field `format:<name>`, and the two values of a pair are the fields `part:<name>`
   files: [{ id, name, size }], conflicts: [field], versions,
@@ -100,20 +101,24 @@ Entry = {
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `requests` ⇅ | | `{ waiting: [Request], cached: [Request], past: [Request] }` |
+| `requests` ⇅ | | `{ waiting: [Request], sessions: [Request], past: [Request] }` |
 | `request.open` ⇅ | `link` | `Request`, from a scanned or pasted link |
 | `request.values` ⇅ | `id`, `keys` | `{ values: [{ name, value }] }`, what a `write` request would write |
-| `request.answer` ⇅ | `id`, `is_approved`, `hours`, `keys?` | `{}`. 0 hours is once. Approving needs `keys` |
+| `request.answer` ⇅ | `id`, `is_approved`, `hours`, `members?`, `keys?` | `{}`. Approving needs `keys`. Supply selected entry IDs for a partial session approval |
 | `request.revoke` ⇅ | `id` | `{}` |
+| `session.create` ⇅ | `title`, `device`, `members`, `renewable`, `hours`, `keys` | `{ id }` for the target CLI to claim |
+| `session.edit` ⇅ | `id`, `revision`, `members`, `hours`, `keys` | `{}`. Pass the last `answered_at` as revision. Zero hours keeps the deadline. Positive hours renew a renewable session |
+| `session.manage` | `end` | Signed extension request for the Mac bridge. Empty lists sessions, otherwise supply the ID to end |
 
 ```
 Request = {
   id, device, device_kind, at, want, titles: [str], entry?, fields: [str], command, folder, site, hours,
+  members: [str], reads: [{ change, entry, field }], usage: [{ session, entry, at }],
   state, until?, answered_at?               state is waiting, approved, denied, revoked or expired
 }
 ```
 
-`hours` suggests how long to cache it, from the entry's `agents`. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. Only `read` has a duration to choose. The device is verified. `command`, `folder` and `site` are what that device says.
+For `session` and `renewable`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
 
 ### Devices
 
@@ -133,7 +138,7 @@ Request = {
 | Call | Input | Reply |
 | --- | --- | --- |
 | `ask` ⇅ | `id`, `names`, `site`, `is_local` | `{ request, link }`. `request` is a text with the secret that opens the answer: keep it in memory only |
-| `ask.poll` ⇅ | `request` | `{ state, values?, hours, until? }`. Asking again after an approval tells whether it was revoked |
+| `ask.poll` ⇅ | `request` | `{ state, values? }`. Asking again after an approval tells whether it was revoked |
 | `ask.take` | `request`, `answer` | The same as `ask.poll`, from the signed answer of an approver on the same computer |
 | `ask.write` ⇅ | `id`, `fields: [{ name, value }]`, `site` | `{ request, link }`. `ask.poll` tells when it is done |
 | `ask.vault` ⇅ | | `{ request, link }`, for the PIN |

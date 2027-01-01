@@ -1,0 +1,121 @@
+/// A capability is selected explicitly. An ephemeral file holds only a random keeper token.
+namespace commands
+
+@derive(std.Json)
+priv struct SessionFile { priv id: str, priv token: str = "", priv secret: str = "" }
+
+priv fn active_session(mut h: Here, dir: str) -> (sync.Ticket, str, approval.Answer) needs { crypto.Crypto, vault.Log, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Failure } {
+    let .Some(path) = std.sys.Env.var("INKAN_SESSION") else { fail failure("Set INKAN_SESSION to the file printed by inkan session start") }
+    let file = std.json.decode<SessionFile>(std.sys.Fs.read_text(path) catch { _ => fail failure("Cannot read the session file") }) catch { _ => fail failure("Invalid session file") }
+    let (t, answer) = sync.session(mut h.s, h.me, file.id) catch { e => fail failure(e.message) }
+    let r = t.request
+    if r.device != h.me.device { fail failure("This session belongs to another device") }
+    if r.want == "session" { let _ = ask_keeper(dir, .Refresh { request: r.id.clone(), until: t.until() }) }
+    let secret = if r.want == "renewable" { file.secret.clone() } else { ask_keeper(dir, .Unlock { token: file.token.clone() }).secret }
+    if secret.is_empty() { fail failure("The session is no longer in memory") }
+    let raw = vault.unbase64(secret) catch { e => fail failure(e.message) }
+    let box = crypto.Crypto.box_public(raw) catch { e => fail failure(e.message) }
+    if vault.base64(box) != r.box { fail failure("Invalid session credential") }
+    (t, secret, answer)
+}
+
+priv fn selected_reads(s: vault.State, w: Words, start: u64) -> Vec<approval.Read> fails { Failure, vault.Problem } {
+    let out: Vec<approval.Read> = []
+    for name in w.all("--collection") {
+        let members = [e.clone() for e in s.entries.values() if !e.is_trashed() && e.collections().any({ c => c.name == name })]
+        if members.is_empty() { fail failure("No entries in collection $name") }
+        for e in members {
+            for x in approval.reads_of(s, e.id, [])? { if !out.contains(x) { out.push(x.clone()) } }
+        }
+    }
+    for i in start..w.plain.len() {
+        let r = read_ref(w.plain[i])
+        let e = need_entry(s, r.name)?
+        for x in approval.reads_of(s, e.id, fields_of(e, r.field)?)? { if !out.contains(x) { out.push(x.clone()) } }
+    }
+    if out.is_empty() { fail failure("Choose at least one secret or --collection NAME") }
+    out
+}
+
+priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, vault.Log, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem, sync.Trouble } {
+    let op = w.need(0, "start, add, status or end")?
+    if op == "list" {
+        for t in sync.tickets(mut h.s, h.me)? {
+            if t.request.is_session() && t.request.device == h.me.device && t.is_active(vault.now()) {
+                let state = if !t.request.issuer.is_empty() && !(std.sys.Fs.exists("$dir/sessions/${t.request.id}.key") ?? false) { "  available to claim" } else { "" }
+                print("${t.request.id}  ${t.request.command}  ${t.request.want}$state\n")?
+            }
+        }
+        return
+    }
+    if op == "claim" {
+        let (t, _) = sync.session(mut h.s, h.me, w.need(1, "the session id from inkan session list")?)?
+        let r = t.request
+        if r.device != h.me.device || r.issuer.is_empty() { fail failure("No invitation for this computer") }
+        let context = std.bytes.of_str("session|${h.s.id}|${r.id}|${r.device}")
+        let (mine, delivery) = (vault.unbase64(h.me.box)?, vault.unbase64(r.delivery)?)
+        let secret = crypto.Crypto.unlock(mine, delivery, context) catch { e => fail failure(e.message) }
+        return save_session(dir, t, vault.base64(secret))?
+    }
+    let p = if op == "start" {
+        let title = w.need(1, "a session name")?.trim()
+        if title.is_empty() { fail failure("Choose a session name") }
+        let start = approval.ask(h.s, h.me, selected_reads(h.s, w, 2)?, [], title, purpose([]).folder, "")?
+        start.request.want = if w.has("--renewable") { "renewable" } else { "session" }
+        start.signed = vault.sign(vault.unbase64(h.me.sign)?, "request", start.request)?
+        start
+    } else {
+        let (active, secret, _) = active_session(mut h, dir)?
+        if op == "status" {
+            let until = active.until()
+            print("${active.request.command} · ${active.request.want} · ${(until - vault.now()) / 60000} min left\n")?
+            for x in active.request.reads { if h.s.entries.get_view(x.entry) is .Some(e) { print("${name_of(e)}:${short_name(x.field)}\n")? } }
+            return
+        }
+        if op == "end" {
+            sync.revoke_request(mut h.s, h.me, active.request.id)?
+            let _ = ask_keeper(dir, .Drop { request: active.request.id.clone() })
+            std.sys.Fs.remove("$dir/sessions/${active.request.id}.key") ?? ()
+            note("Session ended")
+            return
+        }
+        if op != "add" { fail failure("Use session start, add, status or end") }
+        let reads = selected_reads(h.s, w, 1)?
+        reads.retain { r => !active.request.reads.contains(r) }
+        if reads.is_empty() { note("Already approved"); return }
+        active.request.issuer = ""
+        active.request.delivery = ""
+        active.request.parent = active.request.id.clone()
+        active.request.id = vault.new_id()?
+        active.request.want = "expand"
+        active.request.at = vault.now()
+        active.request.reads = reads
+        let signed = vault.sign(vault.unbase64(h.me.sign)?, "request", active.request)?
+        approval.Pending { request: active.request.clone(), signed, secret }
+    }
+    let link = sync.send_request(mut h.s, h.me, p)?
+    note("Waiting for approval on your iPhone or Mac")
+    note(link)
+    let answer = wait_answer(mut h, p.request)?
+    if !answer.approved { fail failure("Session request denied") }
+    if op == "add" { note("Session updated"); return }
+    let (t, _) = sync.session(mut h.s, h.me, p.request.id)?
+    save_session(dir, t, p.secret)?
+}
+
+priv fn save_session(dir: str, t: sync.Ticket, secret: str) needs { crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let file = SessionFile { id: t.request.id.clone() }
+    make_dir("$dir/sessions")?
+    let path = "$dir/sessions/${file.id}.key"
+    if std.sys.Fs.exists(path) ?? false { fail failure("Session already claimed at $path") }
+    if t.request.want == "renewable" {
+        file.secret = secret.clone()
+        tell_keeper(dir, .Keep { request: file.id.clone(), until: t.until(), token: "", secret: "" })
+    } else {
+        file.token = vault.new_id()?
+        tell_keeper(dir, .Keep { request: file.id.clone(), until: t.until(), token: file.token.clone(), secret: secret.clone() })
+        if ask_keeper(dir, .Unlock { token: file.token.clone() }).secret.is_empty() { fail failure("Cannot keep the session in memory") }
+    }
+    write_private(path, std.json.encode(file))?
+    print("$path\n")?
+}

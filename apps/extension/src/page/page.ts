@@ -115,13 +115,7 @@ async function choose(id: string, is_approval = false): Promise<Filling | undefi
   switch (filling?.state) {
     case 'asking':
       show(
-        box(
-          'row',
-          line(
-            'Approve on iPhone or Mac',
-            filling.hours === 0 ? filling.title : `${filling.title}, for ${filling.hours} h`,
-          ),
-        ),
+        box('row', line('Approve on iPhone or Mac', filling.title)),
         actions(menu.button('', cancel, 'Cancel')),
       )
       break

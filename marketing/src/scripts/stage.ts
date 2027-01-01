@@ -20,8 +20,8 @@ const secrets = [...document.querySelectorAll<HTMLElement>('.env dd')].map(el =>
   open: el.dataset.open ?? '',
 }))
 
-/** How many hours the approval is cached, or nothing when the next run has to ask. */
-let cached = 0
+/** The selected duration, or zero when no session is active. */
+let sessionHours = 0
 let pressedAt = 0
 
 type Spot = { x: number; y: number }
@@ -58,6 +58,7 @@ function offerAgain() {
 }
 
 async function run() {
+  say('inkan env aws/prod -- terraform apply', 'cmd')
   await pause(450)
   for (const s of secrets) settle(s.el, s.open)
   await pause(900)
@@ -72,7 +73,7 @@ function show(state: 'waiting' | 'approved' | 'denied', text = '') {
   answer.hidden = state !== 'waiting'
   answered.hidden = state === 'waiting'
   hours.disabled = state !== 'waiting'
-  revoke.hidden = cached === 0
+  revoke.hidden = sessionHours === 0
   verdict.textContent = text
 }
 
@@ -83,11 +84,12 @@ async function seal(spot: Spot, ms: number) {
   impression.style.opacity = String(Math.min(1, 0.8 + ms / 2500))
   impression.hidden = false
   const picked = hours.querySelector<HTMLInputElement>('input:checked')
-  cached = Number(picked?.value ?? 0)
-  show('approved', cached ? `Cached for ${cached} h` : 'Approved once')
+  sessionHours = Number(picked?.value ?? 0)
+  show('approved', sessionHours ? `Session · ${sessionHours} h` : 'Approved once')
   rest()
   await pause(350)
-  say(`Approved by iPhone${cached ? `, cached for ${cached} h` : ''}`, 'yes')
+  say(`Session approved for ${sessionHours} h`, 'yes')
+  say('export INKAN_SESSION', 'cmd')
   await run()
 }
 
@@ -161,8 +163,9 @@ deny.addEventListener('click', () => {
 })
 
 revoke.addEventListener('click', () => {
-  cached = 0
-  show('approved', 'Revoked')
+  sessionHours = 0
+  show('approved', 'Session ended')
+  say('Session ended on iPhone')
   impression.classList.add('void')
   if (!again.hidden) offerAgain()
 })
@@ -170,8 +173,8 @@ revoke.addEventListener('click', () => {
 again.addEventListener('click', () => {
   again.hidden = true
   output.replaceChildren()
-  say('inkan env aws/prod -- terraform apply', 'cmd')
-  if (cached) return void run()
+  if (sessionHours) return void run()
+  say('INKAN_SESSION=$(inkan session start Deploy aws/prod)', 'cmd')
   impression.hidden = true
   impression.classList.remove('void')
   show('waiting')

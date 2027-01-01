@@ -62,7 +62,7 @@ pub fn State.device_lock(s: State, field: str, v: Version, device: str) -> Optio
 /// The key of one version for this device, when the entry is unattended for it.
 pub fn State.unattended_key(s: State, me: Me, entry: str, field: str, v: Version) -> Option<Vec<u8>> needs { crypto.Crypto } fails { Problem } {
     let .Some(e) = s.entries.get_view(entry) else { return .None }
-    if !unattended(e.open("agents")).contains(me.device) { return .None }
+    if !e.allowed_devices().contains(me.device) { return .None }
     let .Some(lock) = s.device_lock(field, v, me.device) else { return .None }
     let secret = unbase64(me.box)?
     let box = unbase64(lock)?

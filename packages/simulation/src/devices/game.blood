@@ -161,6 +161,8 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vau
             let to = w.people[reader].device.clone()
             if !s.entries.contains(entry) || !(s.devices.get_view(to) is .Some(d) && !d.is_removed) { return "ok: does not have it yet" }
             if !p.is_approver {
+                let grant: Option<str> = try { s.add(me, [vault.Text { field: "collections", text: "[]" }])? }
+                judge(grant.is_some(), false, "agents cannot add collection grants", "allows")?
                 let outcome: Option<()> = try { s.set(me, entry, vault.Text { field: "agents", text: "unattended:$to" })? }
                 return judge(outcome.is_some(), false, "agents cannot give themselves more", "allows")?
             }

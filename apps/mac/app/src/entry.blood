@@ -38,7 +38,7 @@ pub fn fields_of(kind: str) -> Vec<str> {
 }
 
 /// Fields that have their own place on the page.
-priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "collections" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
 
 pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
     for c in values { if c.name == name { return .Some(c.value.clone()) } }
@@ -91,7 +91,7 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
             card(k, mut v, "more-card") { mut v =>
                 row_button(k, mut v, "agents", true, .Menu { name: "agents" }) { mut v =>
                     line(mut v, "n", "Agents", 13.0, SANS, k.ink)
-                    line_end(mut v, "v", agents_text(s, e.open("agents")), 13.0, SANS, k.dim)
+                    line_end(mut v, "v", agents_text(s, "unattended:${std.text.join(e.allowed_devices(), ",")}"), 13.0, SANS, k.dim)
                     icon(mut v, "i", I_SORT, 14.0, k.dim)
                 }
                 row_button(k, mut v, "history", false, .History { on: true }) { mut v =>
@@ -100,7 +100,7 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
                     icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
                 }
             }
-            if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e.open("agents"))) }
+            if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e)) }
         }
         files_draw(s, mut v, e)
     }
@@ -220,19 +220,15 @@ priv fn version_text(x: vault.Version) -> str {
 priv fn file_name(note: str) -> str { match (try std.json.decode<sync.FileNote>(note)) { .Ok(n) => n.name.clone(), .Err(_) => note.clone() } }
 
 pub fn agents_text(s: App, agents: str) -> str {
-    let hours = vault.cache_hours(agents)
-    if hours > 0 { return "Ask, then cache $hours h" }
     let names = [device_name(s, d) for d in vault.unattended(agents)]
     if names.is_empty() { "Ask" } else { "Unattended on ${std.text.join(names, ", ")}" }
 }
 
-/// Asking with or without a cache, or devices that need not ask. Those can be several.
-priv fn agents_choices(s: App, agents: str) -> Vec<(str, bool, Msg)> {
-    let hours = vault.cache_hours(agents)
-    let free = vault.unattended(agents)
-    let out: Vec<(str, bool, Msg)> = [("Ask", hours == 0 && free.is_empty(), .Agents { agents: "ask" })]
-    let steps: [u64; 3] = [1, 8, 24]
-    for n in steps { out.push(("Ask, then cache $n h", hours == n, .Agents { agents: "cache:$n" })) }
+/// Asking once, or devices that need not ask. Those can be several.
+priv fn agents_choices(s: App, e: vault.Entry) -> Vec<(str, bool, Msg)> {
+    let free = vault.unattended(e.open("agents"))
+    let reset = if e.collections().any({ c => !c.devices.is_empty() }) { "Clear direct access" } else { "Ask" }
+    let out: Vec<(str, bool, Msg)> = [(reset, free.is_empty(), .Agents { agents: "ask" })]
     for d in s.state.devices.values() {
         if d.is_removed || d.is_approver { continue }
         let is_free = free.contains(d.id)

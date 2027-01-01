@@ -46,16 +46,16 @@ struct UnattendedPage: View {
     @State private var search = ""
 
     var body: some View {
-        let entries = vault.entries.filter { !$0.isTrashed && !$0.agents.allowed.isEmpty }
-        let allowed = Set(entries.flatMap { $0.agents.allowed })
+        let entries = vault.entries.filter { !$0.isTrashed && !$0.effectiveAccess.allowed.isEmpty }
+        let allowed = Set(entries.flatMap { $0.effectiveAccess.allowed })
         let devices = vault.devices.computers.filter { $0.hasAccess(allowed) }
         let filter = devices.first { $0.id == selected }
-        let results = entries.found(search).filter { filter?.hasAccess($0.agents.allowed) ?? true }
+        let results = entries.found(search).filter { filter?.hasAccess($0.effectiveAccess.allowed) ?? true }
 
         List(results) { entry in
             Button { opened = entry } label: {
                 EntryRow(entry: entry, showsArrow: true) {
-                    access(entry.agents, devices)
+                    access(entry.effectiveAccess, devices)
                 }
             }
             .buttonStyle(.plain)

@@ -148,6 +148,37 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "match":
             let host = URL(string: text("page"))?.host() ?? text("page")
             return try json(["entries": stored.map(\.entry).filter { !$0.isTrashed && $0.urls.contains { host == $0 || host.hasSuffix("." + $0) } }.map(\.id)])
+        case "collection.set":
+            let group = text("name")
+            let members = input["members"] as? [String] ?? []
+            let targets = input["devices"] as? [String] ?? []
+            let snapshot = input["snapshot"] as? Bool == true
+            for i in stored.indices {
+                var list = (stored[i].entry.collections ?? []).filter { $0.name != group }
+                if members.contains(stored[i].entry.id) {
+                    list.append(SecretCollection(name: group, devices: snapshot ? [] : targets))
+                    if snapshot && !targets.isEmpty {
+                        var ids = targets
+                        if case .unattended(let old) = stored[i].entry.agents { ids += old }
+                        stored[i].entry.agents = .unattended(Array(Set(ids)))
+                    }
+                }
+                stored[i].entry.collections = list
+            }
+        case "session.create", "session.edit":
+            let members = input["members"] as? [String] ?? []
+            let titles = stored.filter { members.contains($0.entry.id) }.map { $0.entry.title }
+            let hours = input["hours"] as? Int ?? 0
+            if name == "session.create" {
+                let device = devices.first { $0.id == text("device") }?.name ?? ""
+                let want: Request.Want = input["renewable"] as? Bool == true ? .renewable : .session
+                requests.sessions.insert(Request(id: Self.id(), device: device, deviceKind: .cli, at: .now, want: want, members: members, titles: titles, fields: [], command: text("title"), folder: "", site: "", hours: hours, state: .approved, until: .now.addingTimeInterval(Double(hours) * 3600), answeredAt: .now), at: 0)
+            } else if let i = requests.sessions.firstIndex(where: { $0.id == id }) {
+                requests.sessions[i].members = members
+                requests.sessions[i].titles = titles
+                requests.sessions[i].answeredAt = .now
+                if hours > 0 { requests.sessions[i].until = .now.addingTimeInterval(Double(hours) * 3600) }
+            }
         case "requests": return try json(requests)
         case "request.open":
             guard let request = requests.waiting.first else { throw Refusal(message: "The request is no longer waiting") }
@@ -162,12 +193,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             if request.want == .write, request.state == .approved, let entry = request.entry {
                 set(Value(name: "value", value: "postgres://atlas:made-up-2@db.example.com/atlas"), in: try index(entry), device: request.device, at: .now)
             }
-            if hours > 0 {
+            if hours > 0 && request.state == .approved {
                 request.until = .now.addingTimeInterval(Double(hours) * 3600)
-                requests.cached.insert(request, at: 0)
+                requests.sessions.insert(request, at: 0)
+            } else { requests.past.insert(request, at: 0) }
+        case "request.revoke":
+            if let i = requests.sessions.firstIndex(where: { $0.id == id }) {
+                var ended = requests.sessions.remove(at: i)
+                ended.state = .revoked
+                requests.past.insert(ended, at: 0)
             }
-            requests.past.insert(request, at: 0)
-        case "request.revoke": requests.cached.removeAll { $0.id == id }
         case "devices": return try json(["devices": devices])
         case "join.open":
             guard text("link").contains("/j/") else { throw Refusal(message: "That is not a link to join") }
@@ -291,20 +326,19 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         for (name, value, kind) in [("Security question", "Blue kettle", "hidden"), ("Region", "eu-west", "text"), ("Remember me", "true", "boolean"), ("Sign-in name", "username", "linked")] {
             set(Value(name: "x:\(name)", value: value, kind: kind), in: 0, device: "iPhone", at: .now)
         }
-        stored[0].entry.agents = .cache(8)
         let codes = Data("made-up-code-1\nmade-up-code-2\n".utf8)
         let file = Entry.File(id: Self.id(), name: "recovery-codes.txt", size: codes.count)
         files[file.id] = codes
         stored[0].entry.files = [file]
 
         func request(_ title: String, _ device: String, _ kind: DeviceKind, want: Request.Want = .read, minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
-            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: kind == .extension ? ["password"] : ["value"],
+            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, members: stored.filter { $0.entry.title == title }.map { $0.entry.id }, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: kind == .extension ? ["password"] : ["value"],
                     command: kind == .cli ? "wrangler deploy" : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
                     until: left.map { .now.addingTimeInterval($0 * 60) }, answeredAt: state == .waiting ? nil : .now.addingTimeInterval(-minutes * 60))
         }
         requests = Requests(
-            waiting: [request("Cloudflare API token", "silicon", .cli, minutes: 0, state: .waiting), request("Postgres", "silicon", .cli, want: .write, minutes: 2, state: .waiting)],
-            cached: [request("Postgres", "silicon", .cli, minutes: 180, hours: 8, left: 300), request("GitHub", "Chrome", .extension, minutes: 20, hours: 1, left: 40)],
+            waiting: [request("Cloudflare API token", "silicon", .cli, want: .session, minutes: 0, hours: 1, state: .waiting), request("Postgres", "silicon", .cli, want: .write, minutes: 2, state: .waiting)],
+            sessions: [request("Postgres", "silicon", .cli, want: .renewable, minutes: 180, hours: 8, left: 300), request("GitHub", "silicon", .cli, want: .session, minutes: 20, hours: 1, left: 40)],
             past: [request("Figma", "Chrome", .extension, minutes: 1), request("Postgres", "silicon", .cli, minutes: 2), request("Visa", "Chrome", .extension, minutes: 3, state: .denied)])
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),

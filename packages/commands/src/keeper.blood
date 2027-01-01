@@ -6,17 +6,18 @@ namespace commands
 @derive(std.Json)
 @std.Json(tag: "op", rename_all: "lowercase")
 priv enum Order {
-    Keys { reads: Vec<approval.Read> }
-    Keep { request: str, until: i64, keys: Vec<approval.Key> }
+    Unlock { token: str }
+    Refresh { request: str, until: i64 }
+    Keep { request: str, until: i64, token: str, secret: str }
     Pending { reads: Vec<approval.Read>, writes: Vec<str> }
     Hold { pending: approval.Pending, link: str }
     Drop { request: str }
 }
 
 @derive(std.Json)
-priv struct KeeperReply { priv keys: Vec<approval.Key> = [], priv pending: Option<approval.Pending> = .None, priv link: str = "" }
+priv struct KeeperReply { priv secret: str = "", priv pending: Option<approval.Pending> = .None, priv link: str = "" }
 
-priv struct Kept { priv request: str, priv until: i64, priv key: approval.Key }
+priv struct Kept { priv request: str, priv until: i64, priv token: str, priv secret: str }
 
 priv struct Waiting { priv pending: approval.Pending, priv link: str }
 
@@ -32,12 +33,15 @@ priv fn write_marks(r: approval.Request) -> Vec<str> { [ "${w.entry}|${w.field}"
 
 priv fn Memory.answer(mut m: Memory, order: Order, now: i64) -> KeeperReply {
     m.used_at = now
-    m.kept.retain { k => k.until > now }
     m.waiting.retain { w => w.pending.request.at + approval.WAIT_MS > now }
     let out = KeeperReply {}
     match order {
-        .Keys { reads } => out.keys = [k.key.clone() for k in m.kept if reads.contains(k.key.read)],
-        .Keep { request, until, keys } => for key in keys { m.kept.push(Kept { request: request.clone(), until, key: key.clone() }) },
+        .Unlock { token } => for k in m.kept { if !token.is_empty() && k.token == token && k.until > now { out.secret = k.secret.clone() } },
+        .Refresh { request, until } => for i in 0..m.kept.len() { if m.kept[i].request == request { m.kept[i].until = until } },
+        .Keep { request, until, token, secret } => {
+            m.kept.retain { k => k.request != request }
+            m.kept.push(Kept { request: request.clone(), until, token: token.clone(), secret: secret.clone() })
+        },
         .Pending { reads, writes } => for w in m.waiting {
             if w.pending.request.reads == reads && write_marks(w.pending.request) == writes {
                 out.pending = .Some(w.pending.clone())
@@ -94,7 +98,7 @@ priv service Held {
     fn answer(order: Order, now: i64) -> KeeperReply
     /// Requests whose keys are kept.
     fn requests() -> Vec<str>
-    fn is_idle(now: i64) -> bool
+    fn expire(now: i64) -> bool
 }
 
 priv layer Held.Live: Held {
@@ -107,7 +111,13 @@ priv layer Held.Live: Held {
             out
         }
     }
-    fn is_idle(now: i64) -> bool { memory.with { m => m.kept.is_empty() && m.waiting.is_empty() && m.used_at + IDLE_MS < now } }
+    fn expire(now: i64) -> bool {
+        memory.with { m =>
+            m.waiting.retain { w => w.pending.request.at + approval.WAIT_MS > now }
+            m.kept.retain { k => k.until > now }
+            m.kept.is_empty() && m.waiting.is_empty() && m.used_at + IDLE_MS < now
+        }
+    }
 }
 
 /// `inkan keeper`, which other commands start.
@@ -131,22 +141,23 @@ priv const FORGET_MS: u64 = 60_000
 
 /// Drops keys whose approval the owner ended, and ends when nothing is kept. While the primary cannot be reached,
 /// keys stay until their time is over.
-priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
     loop {
         std.tasks.sleep(std.time.millis(3000)) catch { std.tasks.Cancelled { .. } => return }
         let now = vault.now()
-        // This also forgets what is over.
-        let _ = Held.answer(.Keys { reads: [] }, now)
-        if Held.is_idle(now) { return }
         let kept = Held.requests()
-        if kept.is_empty() { continue }
+        if kept.is_empty() { if Held.expire(now) { return }; continue }
         let gone: Vec<str> = try {
             provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
                 let h = open_here()?
                 let ended: Vec<str> = []
-                for t in sync.tickets(mut h.s, h.me)? { if t.outcome != .Approved && kept.contains(t.request.id) { ended.push(t.request.id.clone()) } }
-                news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)?
+                for t in sync.tickets(mut h.s, h.me)? {
+                    if !kept.contains(t.request.id) { continue }
+                    if t.is_active(vault.now()) { let _ = Held.answer(.Refresh { request: t.request.id.clone(), until: t.until() }, now) }
+                    else { ended.push(t.request.id.clone()) }
+                }
+                if ended.is_empty() { news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)? }
                 ended
             }
         } catch {
@@ -156,5 +167,8 @@ priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held
             e => { note("The database does not work: $e"); [] },
         }
         for request in gone { let _ = Held.answer(.Drop { request: request.clone() }, now) }
+        let _ = Held.expire(now)
+        let remaining = Held.requests()
+        for id in kept { if !remaining.contains(id) && vault.is_id(id) { std.sys.Fs.remove("$dir/sessions/$id.key") ?? () } }
     }
 }

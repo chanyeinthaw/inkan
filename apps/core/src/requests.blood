@@ -9,6 +9,9 @@ priv struct Request {
     priv at: i64
     priv want: str
     priv titles: Vec<str>
+    priv members: Vec<str>
+    priv reads: Vec<approval.Read>
+    priv usage: Vec<sync.Used>
     @std.Json(omit_empty) priv entry: Option<str> = .None
     priv fields: Vec<str>
     priv command: str
@@ -35,16 +38,15 @@ priv fn request_of(s: vault.State, t: sync.Ticket) -> Request {
         if !fields.contains(x.1) { fields.push(x.1.clone()) }
     }
     let titles: Vec<str> = []
-    let hours: u64 = 0
+    let hours: u64 = if r.want == "renewable" { 168 } else if r.is_session() { 1 } else { 0 }
     for id in entries {
         let .Some(e) = s.entries.get_view(id) else { continue }
         titles.push(e.open("title"))
-        hours = std.num.max(hours, vault.cache_hours(e.open("agents")))
     }
     let (device, device_kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
     let is_answered = t.answered_at > 0
     Request {
-        id: r.id.clone(), device, device_kind, at: t.at, want: r.want.clone(), titles, entry: if entries.len() == 1 { .Some(entries[0].clone()) } else { .None },
+        id: r.id.clone(), device, device_kind, at: t.at, want: r.want.clone(), titles, members: entries.clone(), usage: t.usage.clone(), reads: r.reads.clone(), entry: if entries.len() == 1 { .Some(entries[0].clone()) } else { .None },
         fields, command: r.command.clone(), folder: r.folder.clone(), site: r.site.clone(), hours: if is_answered { t.hours } else { hours },
         state: state_of(t.outcome), until: if t.outcome == .Approved && t.hours > 0 { .Some(t.until()) } else { .None },
         answered_at: if is_answered { .Some(t.answered_at) } else { .None }
@@ -52,14 +54,14 @@ priv fn request_of(s: vault.State, t: sync.Ticket) -> Request {
 }
 
 @derive(std.Json)
-priv struct Requests { priv waiting: Vec<Request>, priv cached: Vec<Request>, priv past: Vec<Request> }
+priv struct Requests { priv waiting: Vec<Request>, priv sessions: Vec<Request>, priv past: Vec<Request> }
 
 priv fn requests() -> Requests needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
-    let out = Requests { waiting: [], cached: [], past: [] }
+    let out = Requests { waiting: [], sessions: [], past: [] }
     for t in sync.tickets(mut s, need_me()?)? {
         let r = request_of(s, t)
-        if t.outcome == .Waiting { out.waiting.push(r) } else if t.is_cached(vault.now()) { out.cached.push(r) } else { out.past.push(r) }
+        if t.outcome == .Waiting { out.waiting.push(r) } else if t.is_active(vault.now()) { out.sessions.push(r) } else { out.past.push(r) }
     }
     out
 }
@@ -98,7 +100,7 @@ priv fn request_values(q: OpenWrites) -> Values needs { crypto.Crypto, sync.Wire
 }
 
 @derive(std.Json)
-priv struct Answer { priv id: str, priv is_approved: bool, priv hours: u64 = 0, priv keys: Option<str> = .None }
+priv struct Answer { priv id: str, priv members: Option<Vec<str>> = .None, priv is_approved: bool, priv hours: u64 = 0, priv keys: Option<str> = .None }
 
 priv fn answer_request(q: Answer) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
@@ -107,6 +109,10 @@ priv fn answer_request(q: Answer) -> Nothing needs { crypto.Crypto, sync.Wire, v
     if !q.is_approved { sync.deny_request(mut s, me, r)? } else {
         let .Some(keys) = q.keys else { fail vault.problem("Approving needs the vault's keys") }
         let _ = sync.run(mut s, me)?
+        if q.members is .Some(members) && (r.is_session() || r.want == "expand") {
+            r.reads.retain { x => members.contains(x.entry) }
+            if r.reads.is_empty() { fail vault.problem("Select a secret") }
+        }
         sync.approve_request(mut s, me, keys_of(s, me, keys)?, r, q.hours)?
     }
     Nothing {}
@@ -168,8 +174,6 @@ priv struct Poll { priv request: str }
 priv struct Polled {
     priv state: str
     @std.Json(omit_empty) priv values: Option<Vec<vault.Plain>> = .None
-    priv hours: u64 = 0
-    @std.Json(omit_empty) priv until: Option<i64> = .None
 }
 
 /// Where a request stands, with its answer when it was approved and not revoked.
@@ -202,10 +206,7 @@ priv fn poll_ask(q: Poll) -> Polled needs { crypto.Crypto, sync.Wire, vault.Log,
 priv fn approved_of(s: vault.State, p: approval.Pending, answer: approval.Answer) -> Polled needs { crypto.Crypto } fails { vault.Problem } {
     let values: Vec<vault.Plain> = []
     for key in p.keys(answer)? { values.push(vault.Plain { name: key.read.field.clone(), value: key.open(s)? }) }
-    Polled {
-        state: "approved", values: .Some(values), hours: answer.hours,
-        until: if answer.hours > 0 { .Some(answer.at + answer.hours.to_i64() * 3_600_000) } else { .None }
-    }
+    Polled { state: "approved", values: .Some(values) }
 }
 
 @derive(std.Json)
@@ -232,4 +233,38 @@ priv fn poll_vault(q: Poll) -> PolledVault needs { crypto.Crypto, sync.Wire, vau
     let found = standing_of(mut s, need_me()?, p)?
     let .Some(answer) = found.answer else { return PolledVault { state: found.state.clone() } }
     PolledVault { state: found.state.clone(), keys: .Some(vault.base64(p.vault_secret(answer)?)) }
+}
+
+@derive(std.Json)
+priv struct SessionEdit { priv id: str, priv members: Vec<str>, priv hours: u64, priv keys: str, priv revision: i64 }
+
+
+priv fn edit_session(q: SessionEdit) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let (t, _) = sync.session(mut s, me, q.id)?
+    if t.answered_at != q.revision { fail vault.problem("The session changed. Open it again") }
+    sync.edit_session(mut s, me, keys_of(s, me, q.keys)?, t, approval.session_reads(s, q.members, t.request.reads)?, q.hours)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct CreateSession { priv title: str, priv device: str, priv members: Vec<str>, priv renewable: bool, priv hours: u64, priv keys: str }
+
+priv fn create_session(q: CreateSession) -> Ref needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let keys = keys_of(s, me, q.keys)?
+    let p = approval.invite(s, me, q.device, q.title, approval.session_reads(s, q.members, [])?, q.renewable)?
+    let _ = sync.send_request(mut s, me, p)?
+    sync.approve_request(mut s, me, keys, p.request, q.hours)?
+    Ref { id: p.request.id.clone() }
+}
+
+@derive(std.Json)
+priv struct Manage { priv end: str }
+
+priv fn manage(q: Manage) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = need_me()?
+    vault.sign(vault.unbase64(me.sign)?, "sessions", approval.Manage { device: me.device.clone(), vault: vault.load()?.id, at: vault.now(), end: q.end.clone() })?
 }

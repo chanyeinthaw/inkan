@@ -10,7 +10,7 @@ import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
 import Status from '../components/Status.astro'
 
-const description = 'Your AI agent needs AWS credentials to deploy. Approve on your phone or Mac without pasting keys into chat.'
+const description = 'Approve a set of secrets for one task. Your agent can use them until the session ends, without pasting keys into chat.'
 ---
 
 <!doctype html>
@@ -48,8 +48,8 @@ const description = 'Your AI agent needs AWS credentials to deploy. Approve on y
 
       <section class="wrap">
         <div class="intro">
-          <h2>The next deployment</h2>
-          <p>Choose when your agent asks again. Changes to saved secrets always need approval.</p>
+          <h2>Once, Session, or Unattended</h2>
+          <p>Approve a collection for one task. Share the session file with subagents, add secrets as needed, or end access from your phone. Choose a renewable session for work that spans restarts or a live unattended collection for a service.</p>
         </div>
         <Day />
       </section>

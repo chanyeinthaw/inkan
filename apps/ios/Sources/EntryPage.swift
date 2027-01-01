@@ -282,6 +282,13 @@ extension Device {
     }
 }
 
+extension Entry {
+    var effectiveAccess: Agents {
+        let ids = agents.allowed.union((collections ?? []).flatMap(\.devices))
+        return ids.isEmpty ? .ask : .unattended(Array(ids))
+    }
+}
+
 extension Agents {
     var allowed: Set<String> {
         if case .unattended(let ids) = self { return Set(ids) }
@@ -299,7 +306,6 @@ extension Agents {
     func text(_ devices: [Device]) -> String {
         switch self {
         case .ask: "Ask"
-        case .cache(let hours): "Ask, then cache \(hours) h"
         case .unattended: "Unattended: \(access(devices.computers).map(\.name).joined(separator: ", "))"
         }
     }
@@ -314,10 +320,8 @@ private struct AgentsLine: View {
     var body: some View {
         if vault.keys.isHere {
             Menu {
-                ForEach([Agents.ask, .cache(1), .cache(8), .cache(24)], id: \.self) { choice in
-                    Button { action.run { try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = choice } } _: { try await $0.setAgents(entry.id, choice, keys: $1) } } } label: {
-                        if entry.agents == choice { Label(choice.text([]), systemImage: "checkmark") } else { Text(choice.text([])) }
-                    }
+                Button(entry.collections?.contains { !$0.devices.isEmpty } == true ? "Clear direct access" : "Ask every time") {
+                    action.run { try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = .ask } } _: { try await $0.setAgents(entry.id, .ask, keys: $1) } }
                 }
                 Button("Unattended…", action: chooseDevices)
             } label: { line(icon: true) }
@@ -327,7 +331,7 @@ private struct AgentsLine: View {
 
     private func line(icon: Bool) -> some View {
         Line(label: "Agents") {
-            Text(entry.agents.text(vault.devices))
+            Text(entry.effectiveAccess.text(vault.devices))
             if icon { Icon(name: "sort", side: 17) }
         }
     }
@@ -357,6 +361,11 @@ struct UnattendedSheet: View {
                 IconButton("Save", "check", action: save).buttonStyle(.borderedProminent).buttonBorderShape(.circle)
             }
             EntryRow(entry: entry)
+            ForEach(entry.collections ?? [], id: \.name) { group in
+                if !group.devices.isEmpty {
+                    Line("Via \(group.name)", Agents.unattended(group.devices).text(vault.devices))
+                }
+            }
             Card {
                 ForEach(vault.devices.computers.filter { !$0.isThis }) { device in
                     if let twin = device.twin {
@@ -370,7 +379,7 @@ struct UnattendedSheet: View {
                     }
                 }
             }
-            Button("Ask every time") { chosen.removeAll() }
+            Button(entry.collections?.contains { !$0.devices.isEmpty } == true ? "Clear direct access" : "Ask every time") { chosen.removeAll() }
                 .font(.subheadline.weight(.semibold)).tint(.primary).frame(minHeight: 44)
                 .disabled(chosen.isEmpty)
         }

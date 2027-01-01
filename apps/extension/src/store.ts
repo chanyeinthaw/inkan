@@ -21,8 +21,6 @@ const Grant = Schema.Struct({
   values: Schema.Array(Value),
   /** Milliseconds since 1970. */
   until: Schema.Finite,
-  /** Approved for once: gone after its first use. */
-  isOnce: Schema.Boolean,
 })
 export type Grant = typeof Grant.Type
 
@@ -32,7 +30,6 @@ const Asking = Schema.Struct({
   /** The fields that a `read` is for. */
   names: Schema.Array(Schema.String),
   title: Schema.String,
-  hours: Schema.Finite,
   request: Schema.String,
   state: AskingState,
   target: Schema.NullOr(Target),

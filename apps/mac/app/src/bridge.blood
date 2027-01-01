@@ -34,7 +34,7 @@ pub fn introduce_bridge(program: str, user: str) needs { std.sys.Fs } {
 }
 
 @derive(std.Json)
-priv struct Reply { @std.Json(omit_empty) priv answer: Option<vault.Signed> = .None, @std.Json(omit_empty) priv error: str = "" }
+priv struct Reply { @std.Json(omit_empty) priv sessions: Option<Vec<SessionRow>> = .None, @std.Json(omit_empty) priv answer: Option<vault.Signed> = .None, @std.Json(omit_empty) priv error: str = "" }
 
 /// What Chrome starts: takes one message from it, asks the app, and gives the answer back.
 pub fn bridge(home: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
@@ -82,13 +82,14 @@ priv fn reply_to(news: std.sync.Channel<News>, text: str) -> Reply needs { Encla
 }
 
 priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    if (try vault.read<ManageSessions>(text)).ok() is .Some(m) { return manage_sessions(news, m.manage)? }
     let signed = vault.read<sync.Carried>(text)?.signed
     let me = need_me()?
     let s = vault.load()?
     let _ = sync.run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
     let r = approval.read_request(s, signed)?
     let is_browser = s.devices.get_view(r.device) is .Some(d) && d.kind == "extension"
-    if r.want == "vault" || !is_browser { fail vault.problem("This cannot be approved this way") }
+    if (r.want != "read" && r.want != "write") || !is_browser { fail vault.problem("This cannot be approved this way") }
     if r.at + approval.WAIT_MS < vault.now() { fail vault.problem("This request is too old") }
     // The list of requests needs no alert for it.
     tell(news, .Bridged { id: r.id.clone() })
@@ -96,7 +97,7 @@ priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { E
     let site = if r.site.is_empty() { "" } else { " for ${r.site}" }
     let reason = if r.want == "write" { "let ${a.device} change ${changed_fields(r)} of ${a.title}" } else { "give ${a.title} to ${a.device}$site" }
     let keys = keys_for(s, me, reason)?
-    Reply { answer: .Some(approval.approve(mut s, me, keys, r, if r.want == "write" { 0 } else { a.hours })?) }
+    Reply { answer: .Some(approval.approve(mut s, me, keys, r, 0)?) }
 }
 
 /// The primary learns of the answer too, so that it shows on all devices and can be revoked there.
@@ -112,4 +113,34 @@ priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) n
         vault.Problem { message } | sync.Trouble { message, .. } => logs.Log.error("The primary does not know of an approval: $message"),
         e => logs.Log.error("The vault does not open: $e"),
     }
+}
+
+@derive(std.Json)
+priv struct ManageSessions { priv manage: vault.Signed }
+
+@derive(std.Json)
+priv struct SessionRow { priv id: str, priv command: str, priv device: str, priv at: i64, priv until: i64, priv want: str, priv titles: Vec<str>, priv state: str = "approved" }
+
+priv fn manage_sessions(news: std.sync.Channel<News>, signed: vault.Signed) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let (s, me) = (vault.load()?, need_me()?)
+    let _ = sync.run(mut s, me)?
+    let id = vault.read<approval.Manage>(signed.text)?.device
+    let .Some(d) = s.devices.get_view(id) else { fail vault.problem("Unknown browser") }
+    let q = vault.verify<approval.Manage>(d.sign, "sessions", signed)?
+    if d.is_removed || d.kind != "extension" || q.vault != s.id || !vault.is_time(q.at) || q.at + PATIENCE.to_i64() < vault.now() || q.at > vault.now() + PATIENCE.to_i64() { fail vault.problem("Invalid browser request") }
+    if !q.end.is_empty() {
+        let (t, _) = sync.session(mut s, me, q.end)?
+        let a = ask_of(s, t)
+        let _ = keys_for(s, me, "end session ${a.title} on ${a.device}")?
+        sync.revoke_request(mut s, me, q.end)?
+        tell_asks(news, mut s, me)?
+    }
+    let rows: Vec<SessionRow> = []
+    for t in sync.tickets(mut s, me)? {
+        if t.request.is_session() && t.is_active(vault.now()) {
+            let a = ask_of(s, t)
+            rows.push(SessionRow { id: a.id(), command: a.title.clone(), device: a.device.clone(), at: t.at, until: t.until(), want: t.request.want.clone(), titles: [x.1.clone() for x in a.details] })
+        }
+    }
+    Reply { sessions: .Some(rows) }
 }

@@ -8,7 +8,8 @@ pub struct Ask {
     pub title: str
     pub device: str
     pub kind: str
-    /// How long to cache it when approved: what the entry suggests, or what was chosen.
+    pub omitted: Vec<str> = []
+    pub details: Vec<(str, str)> = []
     pub hours: u64
 }
 
@@ -21,16 +22,20 @@ pub fn ask_of(s: vault.State, ticket: sync.Ticket) -> Ask {
     let entries: Vec<str> = [x.entry.clone() for x in r.reads]
     for w in r.writes { entries.push(w.entry.clone()) }
     let titles: Vec<str> = []
-    let hours: u64 = 0
+    let hours: u64 = if r.want == "renewable" { 168 } else if r.is_session() { 1 } else { 0 }
     for id in entries {
         let .Some(e) = s.entries.get_view(id) else { continue }
         let title = e.open("title")
         if !titles.contains(title) { titles.push(title) }
-        hours = vault.cache_hours(e.open("agents"))
     }
-    let title = if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else if titles.len() > 3 { "${titles.len()} entries" } else { std.text.join(titles, ", ") }
+    let details: Vec<(str, str)> = []
+    for x in r.reads {
+        let name = if s.entries.get_view(x.entry) is .Some(e) { e.open("title") } else { "Removed" }
+        details.push((x.entry.clone(), "$name · ${field_label(x.field)}"))
+    }
+    let title = if r.is_session() || r.want == "expand" { r.command.clone() } else if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else if titles.len() > 3 { "${titles.len()} entries" } else { std.text.join(titles, ", ") }
     let (device, kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
-    Ask { ticket: ticket.clone(), title, device, kind, hours }
+    Ask { ticket: ticket.clone(), title, device, kind, hours, details }
 }
 
 /// The names of the fields that a request wants to change.

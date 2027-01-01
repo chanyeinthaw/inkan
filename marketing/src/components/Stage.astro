@@ -3,8 +3,8 @@
 import Icon from './Icon.astro'
 import Logo from './Logo.astro'
 const durations = [
-  { hours: 0, label: 'Once' },
   { hours: 1, label: '1 h' },
+  { hours: 4, label: '4 h' },
   { hours: 8, label: '8 h' },
   { hours: 24, label: '24 h' },
 ]
@@ -13,7 +13,7 @@ const durations = [
 <div class="terminal" id="terminal">
   <div class="terminal-bar"><span>silicon</span><span>~/atlas</span></div>
   <div class="terminal-text" id="output" role="log" tabindex="0" aria-label="The agent's terminal">
-    <p class="cmd">inkan env aws/prod -- terraform apply</p>
+    <p class="cmd">INKAN_SESSION=$(inkan session start Deploy aws/prod)</p>
     <p class="waits">Waiting for approval on your iPhone or Mac</p>
   </div>
   <dl class="env" aria-label="What terraform receives">
@@ -30,19 +30,19 @@ const durations = [
     <section class="sheet" id="sheet" aria-label="Request on your iPhone">
       <div class="sheet-head">
         <span class="mark"><Logo size={46} /></span>
-        <h2>AWS production</h2>
+        <h2>Deploy</h2>
       </div>
       <dl class="card">
         <div><dt>Device</dt><dd>silicon</dd></div>
-        <div><dt>Command</dt><dd class="mono">terraform apply</dd></div>
+        <div><dt>Read access</dt><dd class="mono">aws/prod</dd></div>
         <div><dt>Folder</dt><dd>~/atlas</dd></div>
       </dl>
       <fieldset class="seg" id="hours">
-        <legend class="sr">How long to cache it</legend>
+        <legend class="sr">Session duration</legend>
         {
           durations.map(d => (
             <label>
-              <input type="radio" name="hours" value={d.hours} checked={d.hours === 0} />
+              <input type="radio" name="hours" value={d.hours} checked={d.hours === 1} />
               <span>{d.label}</span>
             </label>
           ))
@@ -54,7 +54,7 @@ const durations = [
       </div>
       <div class="actions answered" id="answered" hidden>
         <span id="verdict"></span>
-        <button class="deny" id="revoke" hidden>Revoke</button>
+        <button class="deny" id="revoke" hidden>End session</button>
       </div>
     </section>
   </div>

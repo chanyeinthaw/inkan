@@ -163,8 +163,8 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
         let key = crypto.Crypto.random(32)?
         value.sealed = base64(crypto.Crypto.seal(key, std.bytes.of_str(t.text), context)?)
         value.locks.push(Lock { to: "vault:${s.epoch()}", box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
-        let agents = match s.entries.get_view(entry) { .Some(e) => e.open("agents"), .None => "" }
-        for device in unattended(agents) {
+        let allowed = match s.entries.get_view(entry) { .Some(e) => e.allowed_devices(), .None => [] }
+        for device in allowed {
             if s.devices.get_view(device) is .Some(d) && !d.is_removed {
                 value.locks.push(Lock { to: device.clone(), box: base64(crypto.Crypto.lock(d.box, key, context)?) })
             }
@@ -224,7 +224,13 @@ pub fn State.erase(mut s: State, me: Me, entry: str) needs { crypto.Crypto, Log 
 /// Says how agents may read an entry. Devices that may read it by themselves get the keys of what it holds now.
 pub fn State.set_agents(mut s: State, me: Me, keys: Keys, entry: str, agents: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let .Some(e) = s.entries.get_cloned(entry) else { fail problem("It does not exist") }
-    for device in unattended(agents) {
+    s.grant_devices(me, keys, e, unattended(agents))?
+    if e.open("agents") != agents || e.conflicts().contains("agents") { s.set(me, entry, Text { field: "agents", text: agents.clone() })? }
+}
+
+priv fn State.grant_devices(mut s: State, me: Me, keys: Keys, e: Entry, devices: Vec<str>) needs { crypto.Crypto, Log } fails { Problem } {
+    let entry = e.id
+    for device in devices {
         let .Some(d) = s.devices.get_cloned(device) else { fail problem("This device is not in the vault") }
         for name in e.fields.keys() {
             let .Some(f) = e.fields.get_view(name) else { continue }
@@ -235,5 +241,29 @@ pub fn State.set_agents(mut s: State, me: Me, keys: Keys, entry: str, agents: st
             s.write_mine(me, .Grant { change: v.origin.clone(), field: name.clone(), device: device.clone(), lock: base64(lock) })?
         }
     }
-    if e.open("agents") != agents || e.conflicts().contains("agents") { s.set(me, entry, Text { field: "agents", text: agents.clone() })? }
+}
+
+pub fn State.set_collection(mut s: State, me: Me, keys: Keys, c: Collection, members: Vec<str>, snapshot: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if c.name.trim().is_empty() { fail problem("Choose a collection name") }
+    for id in members { if !s.entries.contains(id) { fail problem("An entry was removed") } }
+    for id in s.entries.keys() {
+        let .Some(e) = s.entries.get_cloned(id) else { continue }
+        let list = e.collections()
+        let included = members.contains(id)
+        if !included && !list.any({ x => x.name == c.name }) { continue }
+        list.retain { x => x.name != c.name }
+        if included {
+            if snapshot {
+                let direct = unattended(e.open("agents"))
+                for d in c.devices { if !direct.contains(d) { direct.push(d.clone()) } }
+                if !direct.is_empty() { s.set_agents(me, keys, id, "unattended:${std.text.join(direct, ",")}")? }
+                list.push(Collection { name: c.name.clone() })
+            } else {
+                s.grant_devices(me, keys, e, c.devices)?
+                list.push(c.clone())
+            }
+        }
+        let text = std.json.encode(list)
+        if text != e.open("collections") { s.set(me, id, Text { field: "collections", text })? }
+    }
 }

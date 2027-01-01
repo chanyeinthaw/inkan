@@ -37,6 +37,7 @@ pub enum Job {
     CopyField { entry: str, title: str, field: str }
     SetTrashed { id: str, is_trashed: bool }
     Erase { id: str }
+    SaveAccess { form: Access }
     SetAgents { id: str, title: str, agents: str }
     Restore { id: str, field: str, version: str }
     AddFile { id: str, path: str }
@@ -116,6 +117,7 @@ pub enum News {
     /// The owner said yes, so an answer shows before the primary has it.
     Settled { id: str, outcome: sync.Outcome, hours: u64 }
     /// The primary has the answer, or it did not work and `ask` still waits.
+    AccessSaved
     Answered { id: str }
     Unsettled { ask: Ask }
     /// What is left of the job goes on behind the owner's back.
@@ -349,6 +351,24 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             vault.Log.remove(vault.items_of(id)?)?
             wrote(d, s)?
         },
+        .SaveAccess { form } => {
+            let (s, me) = (vault.load()?, need_me()?)
+            let reason = if form.collection && !form.devices.is_empty() { "grant unattended access to ${form.members.len()} entries on ${form.devices.len()} devices" } else { "save ${form.title}" }
+            let keys = keys_for(s, me, reason)?
+            if form.collection {
+                s.set_collection(me, keys, vault.Collection { name: form.title.trim(), devices: form.devices.clone() }, form.members, form.snapshot)?
+                wrote(d, s)?
+            } else if form.ticket is .Some(t) {
+                sync.edit_session(mut s, me, keys, t, approval.session_reads(s, form.members, t.request.reads)?, form.hours)?
+            } else {
+                let .Some(device) = form.devices.get_cloned(0) else { fail vault.problem("Choose a computer") }
+                let p = approval.invite(s, me, device, form.title.trim(), approval.session_reads(s, form.members, [])?, form.renewable)?
+                let _ = sync.send_request(mut s, me, p)?
+                sync.approve_request(mut s, me, keys, p.request, form.hours)?
+            }
+            tell(d, .AccessSaved)
+            tell_asks(d, mut s, me)?
+        },
         .SetAgents { id, title, agents } => {
             // Letting a device read by itself takes the keys of what it may read.
             let (s, me) = (vault.load()?, need_me()?)
@@ -395,7 +415,8 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .Answer { ask, hours } => {
             let me = need_me()?
             let s = vault.load()?
-            let r = ask.ticket.request
+            let r = ask.ticket.request.clone()
+            if r.is_session() || r.want == "expand" { r.reads.retain { x => !ask.omitted.contains(x.entry) } }
             let keys: Option<vault.Keys> = .None
             if hours.is_some() {
                 let reason = if r.want == "write" { "let ${ask.device} change ${ask.title}" } else { "give ${ask.title} to ${ask.device}" }

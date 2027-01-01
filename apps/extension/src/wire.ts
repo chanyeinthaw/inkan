@@ -61,7 +61,7 @@ export type Generated = Readonly<{ password: string }>
 /** What became of a wish to fill. The values themselves come as a `PageOrder`. */
 export type Filling =
   | Readonly<{ state: 'filled' | 'locked' }>
-  | Readonly<{ state: 'asking'; title: string; hours: number }>
+  | Readonly<{ state: 'asking'; title: string }>
   | Readonly<{ state: 'failed'; message: string }>
 
 // ---- From the background or the popup to a page ----
@@ -85,6 +85,7 @@ export type PageOrder =
 const plain = Schema.Array(Value)
 
 export const PopupAsk = Schema.Union([
+  Schema.Struct({ ask: Schema.Literal('end-session'), page: Schema.String, id: Schema.String }),
   Schema.Struct({
     ask: Schema.Literals([
       'open',
@@ -181,7 +182,6 @@ export const View = Schema.Struct({
     Schema.Struct({
       want: Schema.Literals(['read', 'write', 'vault']),
       title: Schema.String,
-      hours: Schema.Finite,
       state: AskingState,
     }),
   ),

@@ -89,7 +89,7 @@ pub struct Carried { pub signed: vault.Signed }
 
 /// A request and what became of it.
 @derive(std.Json)
-pub struct Asked { pub at: i64, pub request: vault.Signed, pub answer: Option<vault.Signed> = .None, pub revoke: Option<vault.Signed> = .None }
+pub struct Asked { pub at: i64, pub request: vault.Signed, pub answer: Option<vault.Signed> = .None, pub revoke: Option<vault.Signed> = .None, @std.Json(omit_empty) pub usage: Vec<vault.Signed> = [] }
 
 @derive(std.Json)
 pub struct AskedList { pub requests: Vec<Asked> }

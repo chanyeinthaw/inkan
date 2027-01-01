@@ -11,15 +11,17 @@ pub struct Ticket {
     pub at: i64
     pub outcome: Outcome
     pub answered_at: i64 = 0
-    /// How long it may be cached, or 0 for once.
+    /// The session duration, or zero for once.
     pub hours: u64 = 0
+    pub deadline: i64 = 0
+    pub usage: Vec<Used> = []
 }
 
-/// When the caching ends, in milliseconds.
-pub fn Ticket.until(t: Ticket) -> i64 { t.answered_at + t.hours.to_i64() * 3_600_000 }
+/// When the session ends, in milliseconds.
+pub fn Ticket.until(t: Ticket) -> i64 { if t.deadline > 0 { t.deadline } else { t.answered_at + t.hours.to_i64() * 3_600_000 } }
 
-/// Whether the device that asked may still have the keys in memory.
-pub fn Ticket.is_cached(t: Ticket, now: i64) -> bool { t.outcome == .Approved && t.hours > 0 && now < t.until() }
+/// Whether the session can still be used.
+pub fn Ticket.is_active(t: Ticket, now: i64) -> bool { t.request.is_session() && t.outcome == .Approved && t.hours > 0 && now < t.until() }
 
 priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
     let request = approval.read_request(s, a.request)?
@@ -30,9 +32,15 @@ priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto
         t.outcome = if answer.approved { .Approved } else { .Denied }
         t.answered_at = if vault.is_time(answer.at) { answer.at } else { 0 }
         t.hours = std.num.min(answer.hours, approval.MAX_HOURS)
+        if (t.request.is_session() || t.request.want == "expand") && answer.approved {
+            if !vault.is_time(answer.deadline) || answer.deadline > t.until() { fail vault.problem("Invalid session deadline") }
+            t.deadline = answer.deadline
+            t.request.reads = answer.scope.clone()
+        }
     }
+    for signed in a.usage { t.usage.push(usage_of(s, t.request, signed)?) }
     if a.revoke is .Some(signed) {
-        let _ = approval.read_revoke(s, t.request.id, signed)?
+        approval.check_end(s, t.request, signed)?
         t.outcome = .Revoked
     }
     t
@@ -65,6 +73,26 @@ pub fn answer_to(mut s: vault.State, me: vault.Me, request: str) -> Option<appro
     .Some(approval.read_answer(s, request, signed) catch { e => fail trouble(e) })
 }
 
+/// Sessions use the latest signed answer on every read, never a device-wide cache.
+pub fn session(mut s: vault.State, me: vault.Me, id: str) -> (Ticket, approval.Answer) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    let a = call<Id, Asked>(mut s, me, "request", Id { id: id.clone() })?
+    let t = read_ticket(s, a, vault.now()) catch { e => fail trouble(e) }
+    if t.request.id != id || !t.request.is_session() || !t.is_active(vault.now()) { fail Trouble { message: "Session ended or expired" } }
+    let .Some(signed) = a.answer else { fail Trouble { message: "Session has no approval" } }
+    (t, approval.read_answer(s, id, signed) catch { e => fail trouble(e) })
+}
+
+/// Replace a grant after an owner edit. Keeping the deadline prevents an addition from extending access.
+pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: Ticket, reads: Vec<approval.Read>, extend: u64) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    if extend > 0 && t.request.want != "renewable" { fail Trouble { message: "Only renewable sessions can be extended" } }
+    if !t.request.is_session() || !t.is_active(vault.now()) { fail Trouble { message: "Session ended or expired" } }
+    let r = t.request.clone()
+    r.reads = reads.clone()
+    let hours = if extend > 0 { extend } else { t.hours }
+    let signed = approval.grant(mut s, me, keys, r, hours, t.answered_at, if extend > 0 { 0 } else { t.until() }) catch { e => fail trouble(e) }
+    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+}
+
 /// The request behind a link that someone scanned or pasted.
 pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     if link.kind != "r" { fail Trouble { message: "This link does not ask for approval" } }
@@ -79,6 +107,13 @@ pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket need
 /// Approves a request. What it writes reaches the primary before the answer does.
 pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, hours: u64) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     let _ = run(mut s, me)?
+    if r.want == "expand" {
+        let (t, _) = session(mut s, me, r.parent)?
+        if t.request.device != r.device || t.request.box != r.box || t.request.command != r.command { fail Trouble { message: "This is another session" } }
+        let reads = t.request.reads.clone()
+        for x in r.reads { if !reads.contains(x) { reads.push(x.clone()) } }
+        edit_session(mut s, me, keys, t, reads, 0)?
+    }
     let signed = approval.approve(mut s, me, keys, r, hours) catch { e => fail trouble(e) }
     if !r.writes.is_empty() { let _ = run(mut s, me)? }
     let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
@@ -89,8 +124,30 @@ pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs
     let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
 }
 
-/// Ends the caching of an answer.
+/// Ends a session.
 pub fn revoke_request(mut s: vault.State, me: vault.Me, request: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let signed = approval.revoke(me, request) catch { e => fail trouble(e) }
     let _ = call<Carried, Empty>(mut s, me, "revoke", Carried { signed })?
+}
+
+/// A device reports the last time it opened an entry. This never authorizes a read.
+@derive(std.Json)
+pub struct Used { pub session: str, pub entry: str, pub at: i64 }
+
+priv fn usage_of(s: vault.State, r: approval.Request, signed: vault.Signed) -> Used needs { crypto.Crypto } fails { vault.Problem } {
+    let .Some(d) = s.devices.get_view(r.device) else { fail vault.problem("Unknown session device") }
+    let used = vault.verify<Used>(d.sign, "session.use", signed)?
+    if used.session != r.id || !vault.is_time(used.at) { fail vault.problem("Invalid session activity") }
+    used
+}
+
+pub fn report_use(mut s: vault.State, me: vault.Me, id: str, reads: Vec<approval.Read>) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble, vault.Problem } {
+    let entries: Set<str> = []
+    let items: Vec<vault.Signed> = []
+    for r in reads {
+        if entries.contains(r.entry) { continue }
+        entries.insert(r.entry.clone())
+        items.push(vault.sign(vault.unbase64(me.sign)?, "session.use", Used { session: id.clone(), entry: r.entry.clone(), at: vault.now() })?)
+    }
+    let _ = call<Proof, Empty>(mut s, me, "session.use", Proof { items })?
 }
