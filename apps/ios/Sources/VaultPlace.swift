@@ -12,6 +12,9 @@ struct VaultPlace: View {
     var body: some View {
         Pages(place: .vault) {
             ScrollView { EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair }) }
+                .refreshable { await vault.pull() }
+                // What is on top is solid, with a line under it.
+                .scrollEdgeEffectHidden(true, for: .top)
                 .scrollDismissesKeyboard(.immediately)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, isUnder in isScrolled = isUnder }
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -24,7 +27,7 @@ struct VaultPlace: View {
                             .padding(.horizontal, 18).padding(.vertical, 8)
                         }
                         if vault.isOffline, vault.progress == nil {
-                            Button { Task { await vault.send(); await vault.refresh() } } label: {
+                            Button { Task { await vault.pull() } } label: {
                                 HStack(spacing: 8) {
                                     Circle().fill(.orange).frame(width: 7, height: 7)
                                     Text("Offline")
@@ -84,6 +87,8 @@ private struct KindTabs: View {
             .padding(.horizontal, 10)
         }
         .scrollIndicators(.hidden)
+        // It lies under the bar without scrolling there, and would stay blurred.
+        .scrollEdgeEffectHidden(true, for: .all)
         .padding(.bottom, 6)
         .sensoryFeedback(.selection, trigger: kind)
     }
@@ -181,16 +186,14 @@ struct TrashPage: View {
     }
 
     private func restore(_ entries: [Entry]) {
-        action.run {
-            try await vault.change { core in for entry in entries { try await core.untrash(entry.id) } }
-            finish()
-        }
+        let ids = entries.map(\.id)
+        vault.act { shown in for id in ids { shown.entry(id) { $0.isTrashed = false } } } _: { core in for id in ids { try await core.untrash(id) } }
+        finish()
     }
 
     private func erase(_ entries: [Entry]) {
-        action.run {
-            try await vault.change { core in for entry in entries { try await core.erase(entry.id) } }
-            finish()
-        }
+        let ids = Set(entries.map(\.id))
+        vault.act { $0.entries.removeAll { ids.contains($0.id) } } _: { core in for id in ids { try await core.erase(id) } }
+        finish()
     }
 }

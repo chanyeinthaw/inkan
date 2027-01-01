@@ -18,6 +18,7 @@ struct Shell: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
         .environment(navigator)
         .acting(vault.linkAction)
+        .alert(vault.failure, isPresented: .init { !vault.failure.isEmpty } set: { if !$0 { vault.failure = "" } }) { Button("OK") {} }
         .sheet(item: $vault.asked) { asked in
             switch asked {
             case .request(let request): ApproveSheet(request: request)

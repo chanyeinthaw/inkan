@@ -50,6 +50,7 @@ struct DevicesPage: View {
                 }
             }
         }
+        .refreshable { await vault.pull() }
         .overlay { if devices.isEmpty { Text("No Devices").foregroundStyle(.secondary) } }
         .onPage()
         .navigationTitle("Devices")
@@ -118,7 +119,10 @@ struct AddDeviceSheet: View {
                 WideButton("Cancel", look: .quiet) { close() }
                 WideButton("Add", icon: "face") {
                     action.run {
-                        try await vault.change("Add \(device.name)") { try await $0.approveJoin(link, canApprove: canApprove, keys: $1) }
+                        let new = Device(id: link, name: device.name, kind: device.kind, fingerprint: device.fingerprint, isApprover: canApprove, isThis: false, isPrimary: false)
+                        try await vault.act("Add \(device.name)") { shown in
+                            if !shown.devices.contains(where: { $0.fingerprint == new.fingerprint }) { shown.devices.append(new) }
+                        } _: { try await $0.approveJoin(link, canApprove: canApprove, keys: $1) }
                         close()
                     }
                 }
@@ -163,7 +167,7 @@ private struct DeviceSheet: View {
                     Line("Server", known.map { $0.replacing("https://", with: "") } ?? "Not reachable")
                     if let known, vault.keys.isHere {
                         Toggle("Standby", isOn: .init { host.url != nil } set: { isOn in
-                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { try await $0.setStandby(host.id, url: isOn ? known : "", keys: $1) }
+                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { $0.device(host.id) { $0.url = isOn ? known : nil } } _: { try await $0.setStandby(host.id, url: isOn ? known : "", keys: $1) }
                         })
                         .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
                     }
@@ -179,12 +183,12 @@ private struct DeviceSheet: View {
         .acting(action)
         .alert("Remove \(device.name)?", isPresented: $isRemoving) {
             Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) { run("Remove \(device.name)") { try await $0.removeDevice(device.id, keys: $1) } }
+            Button("Remove", role: .destructive) { run("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) } }
         }
         .alert("Make \(device.name) the primary?", isPresented: $isPromoting) {
             if known == nil { TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled() }
             Button("Cancel", role: .cancel) {}
-            Button("Make Primary") { run("Make \(device.name) the primary") { try await $0.promote(host.id, url: known ?? address(url), keys: $1) } }
+            Button("Make Primary") { run("Make \(device.name) the primary") { $0.promote(host.id, url: known ?? address(url)) } _: { try await $0.promote(host.id, url: known ?? address(url), keys: $1) } }
         }
         .task {
             guard canServe, host.url == nil else { return }
@@ -192,9 +196,9 @@ private struct DeviceSheet: View {
         }
     }
 
-    private func run(_ reason: String, _ work: @escaping (Core, String) async throws -> Void) {
+    private func run(_ reason: String, _ change: @escaping (inout Shown) -> Void, _ work: @escaping (Core, String) async throws -> Void) {
         action.run {
-            try await vault.change(reason, work)
+            try await vault.act(reason, change, work)
             close()
         }
     }

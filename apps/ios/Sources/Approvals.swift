@@ -29,7 +29,6 @@ struct RequestRow: View {
 struct ApprovalsPlace: View {
     @Environment(Vault.self) private var vault
     @State private var isScanning = false
-    @State private var action = Action()
 
     private var today: [Request] { vault.requests.past.filter { Calendar.current.isDateInToday($0.answeredAt ?? $0.at) } }
 
@@ -49,7 +48,7 @@ struct ApprovalsPlace: View {
                         ForEach(requests.cached) { request in
                             Line(label: request.title) {
                                 TimelineView(.everyMinute) { now in Text("\(request.device) · \(left(request.until ?? now.date, from: now.date))") }
-                                RowButton("Revoke \(request.title)", "x") { action.run { try await vault.change { try await $0.revoke(request.id) } } }
+                                RowButton("Revoke \(request.title)", "x") { vault.act { $0.revoke(request.id) } _: { try await $0.revoke(request.id) } }
                             }
                             .contentShape(.rect)
                             .onTapGesture { vault.asked = .request(request) }
@@ -62,8 +61,8 @@ struct ApprovalsPlace: View {
                 }
             }
             .overlay { if vault.requests.waiting.isEmpty, vault.requests.cached.isEmpty, today.isEmpty { Text("No Requests").foregroundStyle(.secondary) } }
+            .refreshable { await vault.pull() }
             .onPage()
-            .acting(action)
             .navigationTitle("Approvals")
             .toolbar { ToolbarItem(placement: .primaryAction) { IconButton("Scan", "scan") { isScanning = true } } }
             .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
@@ -168,10 +167,14 @@ struct ApproveSheet: View {
                     .pickerStyle(.segmented).controlSize(.large)
                 }
                 HStack(spacing: 10) {
-                    WideButton("Deny", look: .quiet) { answer { try await $0.deny(request.id) } }
+                    WideButton("Deny", look: .quiet) {
+                        vault.act { $0.answer(request.id, .denied) } _: { try await $0.deny(request.id) }
+                        close()
+                    }
                     WideButton("Approve", icon: "face") {
                         action.run {
-                            try await vault.change("Approve \(request.title)") { try await $0.approve(request.id, hours: hours, keys: $1) }
+                            let hours = request.want == .read ? hours : 0
+                            try await vault.act("Approve \(request.title)") { $0.answer(request.id, .approved, hours: hours) } _: { try await $0.approve(request.id, hours: hours, keys: $1) }
                             close()
                         }
                     }
@@ -182,13 +185,6 @@ struct ApproveSheet: View {
         }
         .acting(action)
         .hiding($values)
-    }
-
-    private func answer(_ work: @escaping (Core) async throws -> Void) {
-        action.run {
-            try await vault.change(work)
-            close()
-        }
     }
 
     /// Shown in full, because it is what the owner decides on.

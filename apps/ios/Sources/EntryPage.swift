@@ -100,7 +100,7 @@ struct EntryPage: View {
         // An alert: a dialog would point at the menu, which has closed by then.
         .alert("Erase \(entry.title) and its history?", isPresented: $isErasing) {
             Button("Cancel", role: .cancel) {}
-            Button("Erase", role: .destructive) { action.run { try await vault.change { try await $0.erase(entry.id) } } }
+            Button("Erase", role: .destructive) { vault.act { $0.entries.removeAll { $0.id == entry.id } } _: { try await $0.erase(entry.id) } }
         }
     }
 
@@ -133,12 +133,12 @@ struct EntryPage: View {
             action.run { file = try await vault.core.openFile(entry.id, item.id, keys: vault.keys.open("Open \(item.name)")) }
         } label: { Line(item.name, item.size.formatted(.byteCount(style: .file)), icon: "clip") }
         .buttonStyle(.plain)
-        .contextMenu { if vault.keys.isHere { Button("Remove", role: .destructive) { action.run { try await vault.change { try await $0.removeFile(entry.id, item.id) } } } } }
+        .contextMenu { if vault.keys.isHere { Button("Remove", role: .destructive) { vault.act { $0.entry(entry.id) { $0.files.removeAll { $0.id == item.id } } } _: { try await $0.removeFile(entry.id, item.id) } } } }
     }
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         if entry.isTrashed {
-            Button("Restore") { action.run { try await vault.change { try await $0.untrash(entry.id) } } }
+            Button("Restore") { vault.act { $0.entry(entry.id) { $0.isTrashed = false } } _: { try await $0.untrash(entry.id) } }
             Button("Erase", role: .destructive) { isErasing = true }
         } else {
             Button("Edit") {
@@ -148,7 +148,7 @@ struct EntryPage: View {
                 }
             }
             Button("Add File") { isImporting = true }
-            Button("Move to Trash", role: .destructive) { action.run { try await vault.change { try await $0.trash(entry.id) } } }
+            Button("Move to Trash", role: .destructive) { vault.act { $0.entry(entry.id) { $0.isTrashed = true } } _: { try await $0.trash(entry.id) } }
         }
     }
 }
@@ -292,7 +292,7 @@ private struct AgentsLine: View {
         if vault.keys.isHere {
             Menu {
                 ForEach([Agents.ask, .cache(1), .cache(8), .cache(24)], id: \.self) { choice in
-                    Button { action.run { try await vault.change("Change Agents") { try await $0.setAgents(entry.id, choice, keys: $1) } } } label: {
+                    Button { action.run { try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = choice } } _: { try await $0.setAgents(entry.id, choice, keys: $1) } } } label: {
                         if entry.agents == choice { Label(choice.text([]), systemImage: "checkmark") } else { Text(choice.text([])) }
                     }
                 }
@@ -336,7 +336,7 @@ struct UnattendedSheet: View {
                     IconButton("Save", "check") {
                         action.run {
                             let agents: Agents = chosen.isEmpty ? .ask : .unattended(chosen.sorted())
-                            try await vault.change("Change Agents") { try await $0.setAgents(entry.id, agents, keys: $1) }
+                            try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = agents } } _: { try await $0.setAgents(entry.id, agents, keys: $1) }
                             close()
                         }
                     }

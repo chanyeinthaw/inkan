@@ -19,9 +19,17 @@ final class Vault {
     let core: Core
     let keys: Keys
     private(set) var status: Status?
-    private(set) var entries: [Entry] = []
-    private(set) var requests = Requests()
-    private(set) var devices: [Device] = []
+    private(set) var shown = Shown()
+    var entries: [Entry] { shown.entries }
+    var requests: Requests { shown.requests }
+    var devices: [Device] { shown.devices }
+    /// What the vault holds, without the actions that are not done yet.
+    private var known = Shown()
+    private var ahead: [(id: UUID, change: (inout Shown) -> Void)] = []
+    /// The last action's work. They go one after the other.
+    private var last: Task<Void, Never>?
+    /// Why an action that showed already did not work after all.
+    var failure = ""
     /// Why the vault could not be read.
     private(set) var problem = ""
     /// How far it is with many changes, after this iPhone was away for a while.
@@ -42,8 +50,9 @@ final class Vault {
         do {
             let status = try await core.status()
             if status.stage == .ready {
-                entries = try await core.entries()
-                devices = try await core.devices()
+                known.entries = try await core.entries()
+                known.devices = try await core.devices()
+                show()
             }
             self.status = status
             problem = ""
@@ -52,7 +61,51 @@ final class Vault {
 
     private func refreshRequests() async {
         // Offline, what is known stays.
-        if let fresh = try? await core.requests(), fresh != requests { withAnimation(.snappy) { requests = fresh } }
+        guard let fresh = try? await core.requests(), fresh != known.requests else { return }
+        known.requests = fresh
+        show()
+    }
+
+    /// Draws what the vault holds, and over it what is still being done.
+    private func show() {
+        var next = known
+        for action in ahead { action.change(&next) }
+        withAnimation(.snappy) { shown = next }
+    }
+
+    /// Shows an action as done and then does it. When that fails, the app goes back and says why.
+    func act(_ change: @escaping (inout Shown) -> Void, _ work: @escaping (Core) async throws -> Void) {
+        let id = UUID(), before = last
+        ahead.append((id, change))
+        show()
+        // Whoever approves something may put the iPhone away at once.
+        let stay = UIApplication.shared.beginBackgroundTask()
+        last = Task {
+            await before?.value
+            do {
+                try await work(core)
+                change(&known)
+            } catch { failure = error.localizedDescription }
+            ahead.removeAll { $0.id == id }
+            await refresh()
+            await send()
+            await refresh()
+            await refreshRequests()
+            UIApplication.shared.endBackgroundTask(stay)
+        }
+    }
+
+    /// The same for what needs Face ID, which comes first. Returns as soon as the change shows.
+    func act(_ reason: String, _ change: @escaping (inout Shown) -> Void, _ work: @escaping (Core, String) async throws -> Void) async throws {
+        let keys = try await keys.open(reason)
+        act(change) { try await work($0, keys) }
+    }
+
+    /// Looks for news now, because someone pulled.
+    func pull() async {
+        await send()
+        await refresh()
+        await refreshRequests()
     }
 
     /// Waits for the primary to tell of a change. A wait goes on while the app is away, so there is only ever one.
@@ -99,16 +152,15 @@ final class Vault {
         }
     }
 
-    /// Makes a change and shows it.
+    /// Makes a change on this iPhone and shows it. The server gets it after that, or later when it cannot be reached.
     func change(_ work: (Core) async throws -> Void) async throws {
         try await work(core)
         await refresh()
-        // Sends it now. Offline, `follow` does that later.
         Task {
             await send()
             await refresh()
+            await refreshRequests()
         }
-        await refreshRequests()
     }
 
     /// Makes a change that needs Face ID.
@@ -139,7 +191,8 @@ final class Vault {
     func startAgain() async throws {
         try await core.forget()
         try keys.forget()
-        (entries, devices, requests) = ([], [], Requests())
+        (known, ahead) = (Shown(), [])
+        show()
         await refresh()
     }
 }
