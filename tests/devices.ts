@@ -867,13 +867,21 @@ try {
     })
 
   let silicon = first
+  /** Waits until the laptop has said that it answers at `address`. */
+  const announced = async (address: string) => {
+    const device = await deviceId('laptop')
+    await until('The address of the laptop', async () =>
+      (await phone.call('servers')).servers.find(
+        one => one.device === device && one.url === address,
+      ),
+    )
+  }
+
   await step(
     'either of two meeting points is enough, and both end up with everything',
     async () => {
       const laptop = await serve('laptop', /(\S+:\d+)/, 0)
-      await until('The address of the laptop', async () =>
-        (await phone.call('servers')).servers.length > 0 ? true : undefined,
-      )
+      await announced(laptop.url)
       await allowed(['point', 'add', 'laptop'])
       assert.match(await marks(), /laptop {2}cli, meeting point/)
       for (const device of [phone, mac]) await device.sync()
@@ -915,6 +923,7 @@ try {
 
   await step('a new phrase reaches every device, and the old words stop working', async () => {
     const laptop = await serve('laptop', /(This is a meeting point|\S+:\d+)/, 0)
+    await announced(laptop.url)
     await allowed(['point', 'add', 'laptop'])
     for (const device of [phone, mac]) await device.sync()
     await stop(laptop.child)
