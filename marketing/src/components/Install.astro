@@ -1,0 +1,137 @@
+---
+/** Where to get each part of Inkan. The links are those of the newest release when the site is built. */
+const repo = 'chanyeinthaw/inkan'
+type Release = Readonly<{ html_url: string; assets: ReadonlyArray<{ name: string; browser_download_url: string }> }>
+const reply = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`)
+if (!reply.ok) throw new Error(`GitHub does not list the releases: ${reply.status}`)
+const [release]: ReadonlyArray<Release> = await reply.json()
+const link = (part: string) => {
+  const asset = release?.assets.find(({ name }) => name.includes(part))
+  if (!asset) throw new Error(`The newest release has no ${part}`)
+  return asset.browser_download_url
+}
+
+const apps = [
+  {
+    name: 'Mac app',
+    needs: 'macOS 26, Apple silicon',
+    file: link('-mac-arm64.zip'),
+    how: 'Apple has not checked this app, so macOS blocks it at first. Open it once, then choose Open Anyway in System Settings, Privacy & Security.',
+  },
+  {
+    name: 'iPhone app',
+    needs: 'iOS 26',
+    file: link('.ipa'),
+    how: 'It is not in the App Store. Sideload it with your own Apple account. With a free account, renew it every 7 days.',
+  },
+  {
+    name: 'Browser extension',
+    needs: 'Chrome',
+    file: link('inkan-extension-'),
+    how: 'Unzip it. In chrome://extensions, turn on Developer mode and choose Load unpacked.',
+  },
+]
+---
+
+<section id="install">
+  <h2>Install</h2>
+  <div>
+    <p class="notice"><strong>Inkan has not been audited.</strong> It is early software. Keep another copy of your passwords.</p>
+    <dl>
+      <div class="whole">
+        <dt>Command line and server<small>Linux x64, or a Mac with Apple silicon</small></dt>
+        <dd><code>curl -fsSL https://inkan.satslab.xyz/install.sh | sh -s -- --channel latest</code></dd>
+      </div>
+      {
+        apps.map(app => (
+          <div>
+            <dt>{app.name}<small>{app.needs}</small></dt>
+            <dd><a href={app.file} aria-label={`Download the ${app.name}`}>Download</a><p>{app.how}</p></dd>
+          </div>
+        ))
+      }
+      <div class="whole">
+        <dt>Agent skill<small>Teaches your agent to use <a href={`https://github.com/${repo}/blob/main/skills/inkan/SKILL.md`}>inkan</a></small></dt>
+        <dd><code>npx skills add {repo} --skill inkan</code></dd>
+      </div>
+    </dl>
+    <a class="all" href={release?.html_url}>Checksums and release notes</a>
+  </div>
+</section>
+
+<style>
+  section {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    gap: 28px clamp(28px, 4vw, 56px);
+    padding-bottom: 110px;
+    scroll-margin-top: 32px;
+  }
+  section > div {
+    min-width: 0;
+  }
+  h2 {
+    font-size: 32px;
+  }
+  .notice {
+    background: var(--paper);
+    padding: 20px 24px;
+    margin-bottom: 36px;
+    box-shadow: var(--lies);
+  }
+  strong {
+    font-weight: 500;
+  }
+  dl > div {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 24px;
+    padding-block: 18px;
+    border-top: 1px solid rgb(0 0 0 / 0.14);
+  }
+  dl > .whole {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  small {
+    display: block;
+    font-size: 15px;
+    color: var(--dim);
+  }
+  dd p {
+    margin-top: 6px;
+    font-size: 15px;
+    color: var(--dim);
+  }
+  a {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  dd a {
+    font-weight: 500;
+  }
+  .all {
+    display: block;
+    border-top: 1px solid rgb(0 0 0 / 0.14);
+    padding-top: 18px;
+    font-size: 15px;
+    color: var(--dim);
+  }
+  code {
+    display: block;
+    font: 400 13px/1.9 var(--mono);
+    font-variant-ligatures: none;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  @media (max-width: 959px) {
+    section {
+      grid-template-columns: minmax(0, 1fr);
+      padding-bottom: 80px;
+    }
+  }
+  @media (max-width: 559px) {
+    dl > div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

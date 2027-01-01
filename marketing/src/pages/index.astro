@@ -5,6 +5,7 @@ import '@fontsource-variable/martian-mono/wght.css'
 import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url'
 import Logo from '../components/Logo.astro'
 import Icon from '../components/Icon.astro'
+import Install from '../components/Install.astro'
 import Papers from '../components/Papers.astro'
 import Table from '../components/Table.astro'
 import Timesheet from '../components/Timesheet.astro'
@@ -51,7 +52,7 @@ const setup = [
   <body>
   <header>
     <a class="brand" href="/" aria-label="Inkan"><Logo size={22} />Inkan</a>
-    <a href="https://github.com/chanyeinthaw/inkan">GitHub</a>
+    <nav><a href="#install">Install</a><a href="https://github.com/chanyeinthaw/inkan">GitHub</a></nav>
   </header>
   <main>
     <section class="hero">
@@ -138,6 +139,8 @@ const setup = [
       <h2>Devices</h2>
       <Table />
     </section>
+    <Install />
+
     <section class="list">
       <h2>Set up</h2>
       <dl>{setup.map(s => <div><dt>{s.at}</dt><dd class="code">{s.lines.map(l => <code>{l}</code>)}</dd></div>)}</dl>
@@ -423,6 +426,11 @@ const setup = [
     justify-content: space-between;
     align-items: center;
     height: 80px;
+  }
+
+  nav {
+    display: flex;
+    gap: 28px;
   }
 
   .hero {
