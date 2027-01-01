@@ -124,7 +124,7 @@ extension View {
     /// A `List` whose rows are in cards.
     func cardList() -> some View {
         listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
-            .contentMargins(.top, 6, for: .scrollContent).contentMargins(.horizontal, 16, for: .scrollContent)
+            .contentMargins(.top, 6, for: .scrollContent).contentMargins(.bottom, 20, for: .scrollContent).contentMargins(.horizontal, 16, for: .scrollContent)
     }
 }
 
