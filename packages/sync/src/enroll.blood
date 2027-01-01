@@ -38,6 +38,7 @@ pub fn clean_url(text: str) -> str fails { Trouble } {
 
 /// Starts a vault on the machine at `url`, which shows a setup code. This device becomes its first approver.
 pub fn create(url: str, code: str, keys: vault.Keys, name: str, kind: str) -> vault.State needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    greet(url)?
     let machine = call_at<Setup, vault.Introduction>(url, "setup", "", Setup { code: code.clone() })?
     let mine = new_me()?
     try {
@@ -86,12 +87,13 @@ pub fn recover(url: str, keys: vault.Keys, name: str, kind: str) -> vault.State 
 
 /// Syncs with a token at hand, before this device can sign in by itself.
 priv fn exchange_at(mut s: vault.State, url: str, token: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    loop {
+    for _ in 0..10_000 {
         let push = next_push()?
         let pull = call_at<Push, Pull>(url, "sync", token, push)?
         let (_, more) = take_pull(mut s, vault.OWNER, push, pull) catch { e => fail trouble(e) }
         if !more { return }
     }
+    fail Trouble { message: "The primary does not come to an end" }
 }
 
 @derive(std.Json)
@@ -110,6 +112,7 @@ priv struct Welcome { priv item: vault.Signed, priv secrets: str }
 
 /// Asks to be let in. Answers the link to show to an approver: only it can read and answer the request.
 pub fn start_joining(url: str, name: str, kind: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    greet(url)?
     let mine = new_me()?
     let who = vault.introduce(mine, name, kind) catch { e => fail trouble(e) }
     let secret = crypto.Crypto.random(32) catch { e => fail failure(e) }

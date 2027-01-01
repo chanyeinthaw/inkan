@@ -3,7 +3,7 @@ namespace simulation.devices
 
 /// What happens to the next call.
 @derive(Copy, Eq, Show)
-pub enum Fault { None, LostRequest, LostReply, Twice, Lie, Refuse }
+pub enum Fault { None, LostRequest, LostReply, Twice, Lie, Reorder, Number, Refuse }
 
 pub shareable service Net {
     fn put(url: str, h: sync.Host)
@@ -49,12 +49,12 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
         let fault = Net.next_fault()
         if fault == .LostRequest { fail gone }
         // A hacked primary says that its log is another one, so that it is offered everything, and refuses all of it.
-        if name == "sync" && fault == .Refuse { return refuse("evil", []) }
+        if name == "sync" && fault == .Refuse { return refuse("evil", [], 0) }
         if name == "sync" && Net.take_refusal() {
             let push = std.json.decode<sync.Push>(body) catch { std.json.Bad { .. } => fail gone }
             let ids: Vec<str> = []
             for signed in push.items { if (try vault.read<vault.Item>(signed.text)).ok() is .Some(item) { ids.push(item.id.clone()) } }
-            return refuse(push.log, ids)
+            return refuse(push.log, ids, push.after)
         }
         let .Some(h) = Net.take(url) else { fail gone }
         let answer = provide { host.Sqlite(file_of(folder, url), false) } {
@@ -66,6 +66,7 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
         Net.put(url, h)
         if fault == .LostReply { fail gone }
         if fault == .Lie { return lie(answer) }
+        if name == "sync" && (fault == .Reorder || fault == .Number) { return number(answer, fault) }
         answer
     }
 }
@@ -75,6 +76,16 @@ priv fn lie(a: sync.Answer) -> sync.Answer {
     sync.Answer { status: a.status, body: std.bytes.of_str(std.text.from_utf8_lossy(a.body).replace("\\\"title\\\"", "\\\"urls\\\"").replace("title-", "evil-")) }
 }
 
-priv fn refuse(log: str, ids: Vec<str>) -> sync.Answer {
-    sync.Answer { status: 200, body: std.bytes.of_str(std.json.encode(sync.Pull { log: log.clone(), items: [], taken: [], refused: ids.clone(), more: true })) }
+/// A hacked primary turns the order around, or gives the last item the highest number there is.
+priv fn number(a: sync.Answer, fault: Fault) -> sync.Answer {
+    let pull = std.json.decode_bytes<sync.Pull>(a.body) catch { std.json.Bad { .. } => return a.clone() }
+    let n = pull.items.len()
+    if n == 0 { return a.clone() }
+    let numbers = [i.seq for i in pull.items]
+    if fault == .Number { pull.items[n - 1].seq = std.u32.MAX.to_u64() } else { for i in 0..n { pull.items[i].seq = numbers[n - 1 - i] } }
+    sync.Answer { status: a.status, body: std.bytes.of_str(std.json.encode(pull)) }
+}
+
+priv fn refuse(log: str, ids: Vec<str>, last: u64) -> sync.Answer {
+    sync.Answer { status: 200, body: std.bytes.of_str(std.json.encode(sync.Pull { log: log.clone(), items: [], taken: [], refused: ids.clone(), more: true, last })) }
 }

@@ -148,12 +148,16 @@ priv fn State.heads(s: State, entry: str, field: str) -> Vec<str> {
     match e.fields.get_view(field) { .Some(f) => f.heads.clone(), .None => [] }
 }
 
+/// So that an item always fits into one exchange with the primary.
+pub const MAX_TEXT: u64 = 1_048_576
+
 /// What someone writes into a field: `text`, and for an encrypted field what may be read beside it.
 pub struct Text { pub field: str, pub text: str, pub open: Option<str> = .None }
 
 /// A value for the item `id`, encrypted unless the field is an open one. Needs nobody's approval: it is locked with
 /// public keys, for the vault and for devices that may read the entry by themselves.
 pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypto.Crypto } fails { Problem } {
+    if t.text.len() > MAX_TEXT { fail problem("A value can be up to 1 MB. Keep more as a file") }
     if is_open_field(t.field) { return Value { open: .Some(t.text.clone()) } }
     // A value that is only said in the open, such as a field that points to another or a yes.
     if t.text.is_empty() && t.open.is_some() { return Value { open: t.open.clone() } }

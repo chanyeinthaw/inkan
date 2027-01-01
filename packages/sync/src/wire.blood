@@ -46,7 +46,7 @@ pub struct Status {
 pub struct Setup { pub code: str, pub items: Vec<vault.Signed> = [] }
 
 @derive(std.Json)
-pub struct Nonce { pub nonce: str }
+pub struct Nonce { pub nonce: str, pub protocol: u64 = 0 }
 
 /// Signed with domain `session`.
 @derive(std.Json)
@@ -58,9 +58,9 @@ pub struct Session { pub token: str }
 @derive(std.Json)
 pub struct Numbered { pub seq: u64, pub signed: vault.Signed }
 
-/// `log` is the id of the log that `after` counts in.
+/// `log` is the id of the log that `after` counts in. `more` says that this device has others to send after these.
 @derive(std.Json)
-pub struct Push { pub log: str, pub after: u64, pub items: Vec<vault.Signed> }
+pub struct Push { pub log: str, pub after: u64, pub items: Vec<vault.Signed>, pub more: bool = false }
 
 /// `last` is the number of the newest item. `taken` numbers the items that were sent, `refused` names those that the vault cannot take.
 @derive(std.Json)
@@ -102,6 +102,23 @@ pub struct Sealed { pub id: str, pub sealed: str }
 @derive(std.Json)
 pub struct Joined { pub sealed: str }
 
+/// How many items an exchange has at most each way, and how many bytes of them. What a device sends fits into what the
+/// primary reads at once, and a page that it gets arrives in time over a slow connection.
 pub const PAGE: u64 = 500
+priv const SEND_BYTES: u64 = 4 * 1024 * 1024
+priv const TAKE_BYTES: u64 = 1024 * 1024
+
+/// The rows that fit into `bytes`, and at least one.
+priv fn page_of(rows: Vec<vault.Row>, bytes: u64) -> Vec<vault.Signed> {
+    let out: Vec<vault.Signed> = []
+    let size: u64 = 0
+    for r in rows {
+        size += r.signed.text.len() + r.signed.sig.len()
+        if size > bytes && !out.is_empty() { break }
+        out.push(r.signed.clone())
+    }
+    out
+}
+
 /// What a removed device is told. It then knows that it is out.
 pub const REMOVED: str = "This device was removed"

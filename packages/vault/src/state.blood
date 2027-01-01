@@ -45,12 +45,13 @@ pub struct State {
     /// Field keys for one device, by `<item>|<field>|<device>`.
     pub grants: Map<str, str>
     pub erased: Set<str>
+    priv removed: Set<str>
     /// Ids of all items that were applied.
     pub known: Set<str>
 }
 
 pub fn State.new() -> State {
-    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), known: Set.new() }
+    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), removed: Set.new(), known: Set.new() }
 }
 
 /// Why an item is not taken. The one who sent it does not try again.
@@ -155,11 +156,13 @@ pub fn State.apply(mut s: State, item: Item) {
             s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
         .Device { device, name, kind, sign, box, approver } => {
             s.devices.insert(device.clone(), Device {
-                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver
+                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver && !s.removed.contains(device), is_removed: s.removed.contains(device)
             })
         },
-        .Remove { device } => if s.devices.get_cloned(device) is .Some(known) {
-            s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known })
+        // For good: a primary that passes the device on again after this does not bring it back.
+        .Remove { device } => {
+            let _ = s.removed.insert(device.clone())
+            if s.devices.get_cloned(device) is .Some(known) { s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known }) }
         },
         .Primary { term, device, url, standbys } => if is_newer(item.epoch, term, item.id, s.primary) {
             s.primary = Primary { item: item.id.clone(), epoch: item.epoch, term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }

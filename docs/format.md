@@ -122,6 +122,12 @@ One device, the primary, numbers the items. It checks every item as a device doe
 
 A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. Each primary's log has a random id. When it changes, the device offers all its items to the new primary and reads its log from the start. Removing a device does not invalidate its previously accepted edits. A refusal alone cannot discard those edits, even when the primary changes. A new primary that lacks one takes it from an approver. On another device it stays there alone.
 
+The numbers only say what a device still has to get. A device adds up its log in the order in which items came and were checked, so a primary that changes the numbers changes nothing else. If the last number of the primary is below what a device knows, the device starts again from the first. A machine that becomes the primary numbers its whole log anew. A removed device stays removed, whatever comes after.
+
+An exchange has up to 500 items each way, and ends earlier at 4 MiB to the primary or 1 MiB from it, but has at least one. `more` says that others follow. A value is up to 1 MiB of text.
+
+The primary says its protocol number with each `nonce` and in `status`. A device with another number stops and says which side to update.
+
 ## Messages
 
 These are signed like items, with another domain, and are not in the log.

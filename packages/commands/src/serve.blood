@@ -72,7 +72,8 @@ priv fn serve_icon(site: str, dir: str) -> host.Answer needs { host.Ffi, std.sys
 
 /// Requests for icons, which wait here for a worker, so that the loop is not held up by a slow site.
 priv service Icons {
-    fn put(q: host.Request)
+    /// Whether there was room for it.
+    fn put(q: host.Request) -> bool
     /// Waits for one, and has none left once the server ends.
     fn take() -> Option<host.Request>
 }
@@ -83,8 +84,7 @@ priv fn close_icons(move c: std.sync.Channel<host.Request>) { std.sync.Channel.r
 priv layer Icons.Live: Icons {
     let waiting: std.sync.Channel<host.Request> = open_icons()
     defer close_icons(move waiting)
-    // More than fit are dropped, and their devices ask again another time.
-    fn put(q: host.Request) { let _ = waiting.try_send(q.clone()) }
+    fn put(q: host.Request) -> bool { waiting.try_send(q.clone()).is_ok() }
     fn take() -> Option<host.Request> {
         let q = waiting.recv() catch { std.sync.ChannelClosed { .. } => return .None }
         .Some(q)
@@ -143,7 +143,10 @@ priv fn answer_requests(mut h: sync.Host) needs { logs.Log, Icons, crypto.Crypto
             continue
         }
         if c.name == "icon" || c.name.starts_with("file.") {
-            if !h.knows(c.token) { host.Server.answer(q.id, refuse(401, "Sign in again")) } else if c.name == "icon" { Icons.put(q) } else { host.Server.answer(q.id, serve_file(c, q.body)) }
+            if !h.knows(c.token) { host.Server.answer(q.id, refuse(401, "Sign in again")) } else if c.name == "icon" {
+                // Its device asks again another time.
+                if !Icons.put(q) { host.Server.answer(q.id, refuse(503, "Too many icons at once")) }
+            } else { host.Server.answer(q.id, serve_file(c, q.body)) }
             continue
         }
         if q.body.len() > host.MAX_JSON { host.Server.answer(q.id, refuse(413, "This is too much at once")); continue }

@@ -82,11 +82,6 @@ priv fn open_request(q: Linked) -> Request needs { crypto.Crypto, sync.Wire, vau
     request_of(s, t)
 }
 
-priv fn find_ticket(mut s: vault.State, me: vault.Me, id: str) -> sync.Ticket needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    for t in sync.tickets(mut s, me)? { if t.request.id == id { return t.clone() } }
-    fail vault.problem("This request does not exist")
-}
-
 @derive(std.Json)
 priv struct OpenWrites { priv id: str, priv keys: str }
 
@@ -100,7 +95,7 @@ priv struct NewValues { priv values: Vec<NewValue> }
 priv fn request_values(q: OpenWrites) -> NewValues needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let r = find_ticket(mut s, me, q.id)?.request
+    let r = sync.ticket(mut s, me, q.id)?.request
     let keys = keys_of(s, me, q.keys)?
     let values: Vec<NewValue> = []
     for w in r.writes {
@@ -115,7 +110,7 @@ priv struct Answer { priv id: str, priv members: Option<Vec<str>> = .None, priv 
 priv fn answer_request(q: Answer) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let r = find_ticket(mut s, me, q.id)?.request
+    let r = sync.ticket(mut s, me, q.id)?.request
     if !q.is_approved { sync.deny_request(mut s, me, r)? } else {
         let .Some(keys) = q.keys else { fail vault.problem("Approving needs the vault's keys") }
         let _ = sync.run(mut s, me)?

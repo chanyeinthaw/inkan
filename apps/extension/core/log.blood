@@ -26,6 +26,7 @@ pub layer Log: vault.Log needs { Browser } {
     fn after(seq: u64, limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
         let found = all_rows()?
         found.retain { r => r.seq > seq }
+        found.sort_by { a, b => a.seq.cmp(b.seq) }
         found.slice(0, std.num.min(limit, found.len()))
     }
     fn unsent(limit: u64) -> Vec<vault.Row> fails { vault.Problem } {

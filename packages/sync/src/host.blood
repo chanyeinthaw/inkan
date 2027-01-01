@@ -28,7 +28,8 @@ pub struct Host {
     priv is_restored: bool = false
     priv log: str
     priv last: u64
-    priv news: u64 = 1
+    /// Starts at the time, so that it is never again what a device saw before a restart.
+    priv news: u64
     /// Seals the time into nonces, so that strangers who ask for many cost nothing.
     priv nonce_key: Vec<u8>
     priv used: Map<str, i64>
@@ -46,10 +47,10 @@ priv const MAX_WRONG_CODES: u64 = 10
 
 /// Opens this machine's log as a server. The log is the same that the machine's own commands use. A machine that
 /// is not the primary answers as a standby: it only says so, and takes the item that makes it the primary.
-pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let h = Host {
         setup_code: setup_code.clone(), state: vault.State.new(), me: who.clone(), version: version.clone(),
-        log: "", last: 0, used: Map.new(), sessions: Map.new(),
+        log: "", last: 0, news: vault.now().to_u64(), used: Map.new(), sessions: Map.new(),
         nonce_key: crypto.Crypto.random(32) catch { crypto.Failure { message } => fail vault.Problem { message } }
     }
     h.reload()?
@@ -63,25 +64,29 @@ pub fn Host.reload(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault
     if h.is_primary() { h.begin()? }
 }
 
-/// Starts to number items. A log that another primary numbered last gets a new id, so that devices offer everything
-/// they have.
+/// Starts to number items. A log that another primary numbered last gets a new id and new numbers, so that devices offer
+/// everything they have, and no number of the other one counts on.
 priv fn Host.begin(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let hosted = vault.Log.note("hosted")? ?? ""
-    if hosted.is_empty() || hosted != (vault.Log.note("log")? ?? "") {
+    let is_new = hosted.is_empty() || hosted != (vault.Log.note("log")? ?? "")
+    if is_new {
+        vault.Log.renumber()?
         hosted = vault.new_id()?
         vault.Log.set_note("hosted", hosted)?
         vault.Log.set_note("log", hosted)?
     }
     h.log = hosted
     h.last = 0
+    let rows = vault.Log.rows()?
+    for row in rows { h.last = std.num.max(h.last, row.seq) }
     let missing: Vec<vault.Row> = []
-    for row in vault.Log.rows()? {
-        if row.seq > 0 { h.last = row.seq } else {
-            h.last += 1
-            missing.push(vault.Row { seq: h.last, id: row.id.clone(), signed: row.signed.clone() })
-        }
-    }
+    for row in rows { if row.seq == 0 {
+        h.last += 1
+        missing.push(vault.Row { seq: h.last, id: row.id.clone(), signed: row.signed.clone() })
+    } }
     vault.Log.put(missing)?
+    // This machine's own commands read the same log, and have all of it.
+    if is_new { vault.Log.set_note("after", "${h.last}")? }
 }
 
 /// Whether this machine is the one that numbers items. Before the setup it waits to become that.
@@ -230,7 +235,7 @@ priv fn Host.promoted(mut h: Host, p: Proof) -> str needs { crypto.Crypto, vault
 
 priv fn Host.nonce(h: Host) -> Nonce needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
     let sealed = crypto.Crypto.seal(h.nonce_key, std.bytes.of_str("${vault.now() + NONCE_MS}"), []) catch { crypto.Failure { message } => fail vault.Problem { message } }
-    Nonce { nonce: vault.base64(sealed) }
+    Nonce { nonce: vault.base64(sealed), protocol: PROTOCOL }
 }
 
 /// Until when a nonce of this server is good, or 0 for any other text.
@@ -307,8 +312,9 @@ priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.
         out.taken.push(taken)
     }
     let rows = vault.Log.after(std.num.min(p.after, h.last), PAGE)?
-    out.items = [Numbered { seq: r.seq, signed: r.signed.clone() } for r in rows]
-    out.more = rows.len() == PAGE
+    let page = page_of(rows, TAKE_BYTES)
+    out.items = [Numbered { seq: rows[i].seq, signed: page[i].clone() } for i in 0..page.len()]
+    out.more = rows.len() == PAGE || page.len() < rows.len()
     out.last = h.last
     out
 }
@@ -324,13 +330,32 @@ priv fn Host.ask(mut h: Host, device: str, signed: vault.Signed) -> str needs { 
     std.json.encode(Empty {})
 }
 
+/// Whether something may still come of a request: it waits, or it is a session that goes on.
+priv fn Asked.is_open(a: Asked, now: i64) -> bool {
+    if a.revoke.is_some() { return false }
+    let .Some(signed) = a.answer else { return a.at + approval.WAIT_MS >= now }
+    let answer = vault.read<approval.Answer>(signed.text) catch { vault.Problem { .. } => return false }
+    if !answer.approved || !vault.is_time(answer.at) { return false }
+    now < (if answer.deadline > 0 { answer.deadline } else { answer.at + std.num.min(answer.hours, approval.MAX_HOURS).to_i64() * 3_600_000 })
+}
+
+/// How many requests that are over go with those that are not. With their signatures they are large.
+priv const PAST: u64 = 50
+
 /// An approver sees all requests, and another device its own.
-priv fn Host.requests(h: Host, device: str) -> Vec<Asked> needs { Desk } fails { vault.Problem } {
+priv fn Host.requests(h: Host, device: str) -> Vec<Asked> needs { Desk, std.sys.Clock } fails { vault.Problem } {
+    let past: u64 = 0
     let is_approver = h.state.devices.get_view(device) is .Some(d) && d.is_approver
     let out: Vec<Asked> = []
     for text in Desk.all("request")? {
         let a = vault.read<Asked>(text)?
-        if is_approver || vault.read<approval.Request>(a.request.text)?.device == device { out.push(a) }
+        if is_approver || vault.read<approval.Request>(a.request.text)?.device == device {
+            if !a.is_open(vault.now()) {
+                past += 1
+                if past > PAST { continue }
+            }
+            out.push(a)
+        }
     }
     out
 }
@@ -344,6 +369,8 @@ priv fn Host.take_answer(mut h: Host, signed: vault.Signed) -> str needs { crypt
     let id = vault.read<approval.Answer>(signed.text)?.request
     let a = h.find_request(id)?
     let answer = approval.read_answer(h.state, id, signed)?
+    // Sent again, because the connection broke before the device heard that it is here.
+    if a.answer is .Some(kept) && kept.text == signed.text { return std.json.encode(Empty {}) }
     if a.answer.is_some() {
         let old = read_ticket(h.state, a, vault.now())?
         if !old.request.is_session() || !old.is_active(vault.now()) || !answer.approved || answer.previous != old.answered_at {

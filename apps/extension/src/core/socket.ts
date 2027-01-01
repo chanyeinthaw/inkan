@@ -11,7 +11,12 @@ const DEAD_MS = 45_000
 const CONNECT_MS = 15_000
 
 export type Answer = Readonly<{ status: number; body: Uint8Array<ArrayBuffer> }>
-type Waiting = Readonly<{ resolve: (answer: Answer) => void; reject: (error: Error) => void }>
+type Waiting = Readonly<{
+  resolve: (answer: Answer) => void
+  reject: (error: Error) => void
+  /** A file is one long message, and nothing else is heard until it is here. */
+  isFile: boolean
+}>
 type Link = Readonly<{
   send: (name: string, token: string, body: string, waiting: Waiting) => () => void
   isAlive: () => boolean
@@ -34,7 +39,7 @@ function pack(number: number, name: string, token: string, body: string) {
   return message
 }
 
-const open = (url: string) =>
+const open = (url: string, onEnd: () => void) =>
   new Promise<Link>((resolve, reject) => {
     // `http` becomes `ws`, and `https` becomes `wss`.
     const socket = new WebSocket(`${url.replace('http', 'ws')}/socket`)
@@ -42,12 +47,15 @@ const open = (url: string) =>
     const waiting = new Map<number, Waiting>()
     let next = 1
     let heard = Date.now()
-    const isAlive = () => socket.readyState === WebSocket.OPEN && Date.now() - heard < DEAD_MS
+    // A file that does not come ends by its own time limit.
+    const isAlive = () =>
+      socket.readyState === WebSocket.OPEN &&
+      (Date.now() - heard < DEAD_MS || [...waiting.values()].some(({ isFile }) => isFile))
 
     const end = () => {
       clearTimeout(late)
       clearInterval(beat)
-      links.delete(url)
+      onEnd()
       const error = new Error('The connection ended')
       reject(error)
       for (const call of waiting.values()) call.reject(error)
@@ -89,9 +97,13 @@ const open = (url: string) =>
   })
 
 async function linkTo(url: string): Promise<Link> {
-  const kept = await links.get(url)
-  if (kept?.isAlive() === true) return kept
-  const opening = open(url)
+  const kept = links.get(url)
+  if (kept && (await kept).isAlive()) return kept
+  // Another call may have opened a new one meanwhile.
+  if (links.get(url) !== kept) return linkTo(url)
+  const opening = open(url, () => {
+    if (links.get(url) === opening) links.delete(url)
+  })
   links.set(url, opening)
   return opening
 }
@@ -106,6 +118,7 @@ async function send(
   const link = await linkTo(url)
   return new Promise((resolve, reject) => {
     const forget = link.send(name, token, body, {
+      isFile: name.startsWith('file.'),
       resolve: answer => {
         clearTimeout(late)
         resolve(answer)

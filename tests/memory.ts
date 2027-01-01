@@ -4,10 +4,7 @@ import type { Row } from '../apps/extension/src/core/database.ts'
 let all: ReadonlyArray<Row & { settled: boolean }> = []
 const notes = new Map<string, string>()
 
-export const rows = async () => [
-  ...all.filter(({ seq }) => seq > 0).toSorted((one, other) => one.seq - other.seq),
-  ...all.filter(({ seq }) => seq === 0),
-]
+export const rows = async () => all
 export const row = async (id: string) => all.find(kept => kept.id === id)
 export const isSettled = async (id: string) => all.find(kept => kept.id === id)?.settled ?? false
 export async function put(more: ReadonlyArray<Row>) {

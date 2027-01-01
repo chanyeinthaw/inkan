@@ -108,8 +108,8 @@ priv fn use_session(mut h: Host, device: str, x: Seen, signed: vault.Signed) nee
     if t.request.device != device || !t.request.is_session() || !t.request.reads.any({ r => r.entry == x.entry }) { return }
     a.usage.retain { old => match try vault.read<Seen>(old.text) { .Ok(y) => y.entry != x.entry, .Err(_) => false } }
     a.usage.push(signed.clone())
+    // No news: every read of a session would make all apps fetch the requests.
     Desk.put("request", x.session, a.at, std.json.encode(a))?
-    h.news += 1
 }
 
 priv fn activity_for(h: Host, device: str, q: Lookup) -> KeptList needs { Desk } fails { vault.Problem } {

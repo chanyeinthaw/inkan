@@ -5,7 +5,8 @@ namespace vault
 pub struct Row { pub seq: u64, pub id: str, pub signed: Signed }
 
 pub service Log {
-    /// Those with a number in its order, then the others in the order they were written.
+    /// In the order they came to this device, each after what it builds on. The primary's numbers do not change that, so it
+    /// cannot change what the log adds up to.
     fn rows() -> Vec<Row> fails { Problem }
     fn get(id: str) -> Option<Signed> fails { Problem }
     /// The number of an item, or none when it is not there or has none.

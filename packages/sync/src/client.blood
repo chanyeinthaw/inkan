@@ -33,9 +33,20 @@ priv fn send_call(url: str, name: str, token: str, body: [u8], ms: u64) -> Vec<u
     a.body.clone()
 }
 
+/// Says which side is too old. 0 is from a server that did not say it yet.
+priv fn check_protocol(theirs: u64) fails { Trouble } {
+    if theirs > PROTOCOL { fail Trouble { message: "Update Inkan on this device" } }
+    if theirs > 0 && theirs < PROTOCOL { fail Trouble { message: "Update Inkan on the server" } }
+}
+
+/// Before the first call to a server that this device does not know.
+priv fn greet(url: str) needs { Wire } fails { Trouble } { check_protocol(call_at<Empty, Status>(url, "status", "", Empty {})?.protocol)? }
+
 /// Signs in at `url` as `device`, or as the owner during recovery.
 pub fn sign_in(url: str, device: str, secret: [u8]) -> str needs { crypto.Crypto, Wire } fails { Trouble } {
-    let nonce = call_at<Empty, Nonce>(url, "nonce", "", Empty {})?.nonce
+    let given = call_at<Empty, Nonce>(url, "nonce", "", Empty {})?
+    check_protocol(given.protocol)?
+    let nonce = given.nonce
     let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce }) catch { e => fail trouble(e) }
     call_at<Carried, Session>(url, "session", "", Carried { signed })?.token
 }
@@ -52,7 +63,11 @@ priv fn call_within<I: std.Json, O: std.Json>(mut s: vault.State, me: vault.Me, 
 /// The same with bytes both ways, for files.
 priv fn call_raw(mut s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     try_call(s, me, name, body, ms) catch { t => {
-        if !t.is_offline() || !find_primary(mut s)? { fail t }
+        if !t.is_offline() { fail t }
+        let (has_moved, is_there) = look_for_primary(mut s)?
+        // Every call may be repeated. A file takes long, so it is not sent twice.
+        let may_repeat = is_there && t.status == 0 && !name.starts_with("file.")
+        if !has_moved && !may_repeat { fail t }
         try_call(s, me, name, body, ms)?
     } }
 }
@@ -60,8 +75,8 @@ priv fn call_raw(mut s: vault.State, me: vault.Me, name: str, body: [u8], ms: u6
 priv fn try_call(s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let url = s.primary.url.clone()
     if url.is_empty() { fail Trouble { message: "This device is not in a vault" } }
-    // The token belongs to one primary.
-    let mark = "${s.primary.term} "
+    // The token belongs to one primary. After an update this device signs in again, which compares the protocol.
+    let mark = "$PROTOCOL.${s.primary.term} "
     let kept = note("token")?
     if kept.starts_with(mark) {
         let done: Option<Vec<u8>> = try { Option.Some(send_call(url, name, kept[mark.len()..], body, ms)?) } catch { t => {
@@ -78,12 +93,17 @@ priv fn try_call(s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -
 
 /// Asks the machines that may take over, and the one before, which is the primary now. Only the owner's signature counts. A primary asks this too
 /// when it starts, because it may have been replaced while it was gone.
-pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let before = s.primary.item.clone()
+pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { look_for_primary(mut s)?.0 }
+
+/// Whether there is a new one, and whether the one that this device knew answers.
+priv fn look_for_primary(mut s: vault.State) -> (bool, bool) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let (before, known) = (s.primary.item.clone(), s.primary.url.clone())
+    let is_there = false
     let urls = [b.url.clone() for b in s.primary.standbys]
     urls.push(s.primary.url.clone())
     for url in urls {
         let found = call_at<Empty, Status>(url, "status", "", Empty {}) catch { Trouble { .. } => continue }
+        if url == known { is_there = true }
         for signed in found.proof {
             let id = (vault.read<vault.Item>(signed.text) catch { e => fail trouble(e) }).id
             if s.known.contains(id) { continue }
@@ -95,7 +115,7 @@ pub fn find_primary(mut s: vault.State) -> bool needs { crypto.Crypto, vault.Log
             s.apply(item)
         }
     }
-    s.primary.item != before
+    (s.primary.item != before, is_there)
 }
 
 /// Makes `device`, which answers at `url`, the primary. It has to be there to take over, or nothing changes.
@@ -174,7 +194,8 @@ pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vaul
 /// The next exchange: the first items without a number, and where this device stands.
 pub fn next_push() -> Push needs { vault.Log } fails { Trouble } {
     let rows = vault.Log.unsent(PAGE) catch { e => fail trouble(e) }
-    Push { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, items: [r.signed.clone() for r in rows] }
+    let items = page_of(rows, SEND_BYTES)
+    Push { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, more: rows.len() == PAGE || items.len() < rows.len(), items }
 }
 
 /// Forgets refused items of the owner that no primary ever took: two devices did the same at once, and one was first.
@@ -212,8 +233,10 @@ priv fn drop_refused(mut s: vault.State, device: str, sent: Push, refused: Vec<s
 
 /// Stores what an exchange brought. Answers whether the vault changed, and whether there is more to exchange.
 pub fn take_pull(mut s: vault.State, device: str, sent: Push, pull: Pull) -> (bool, bool) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    if sent.log != pull.log {
-        // Another primary: it gets everything, and its log is read from the start.
+    // The server on this machine numbers this very log, so what a reply says of numbers does not count here.
+    let is_host = !sent.log.is_empty() && vault.Log.note("hosted")? == .Some(sent.log.clone())
+    if sent.log != pull.log || (pull.last < sent.after && !is_host) {
+        // Another primary, or one that lost a part: it gets everything, and its log is read from the start.
         vault.Log.renumber()?
         vault.Log.set_note("after", "0")?
         vault.Log.set_note("log", pull.log)?
@@ -224,7 +247,10 @@ pub fn take_pull(mut s: vault.State, device: str, sent: Push, pull: Pull) -> (bo
     for t in pull.taken {
         for signed in sent.items {
             let id = vault.read<vault.Item>(signed.text)?.id
-            if id == t.id { rows.push(vault.Row { seq: t.seq, id, signed: signed.clone() }) }
+            if id == t.id {
+                if t.seq > std.u32.MAX.to_u64() { fail vault.problem("The primary's numbers are not valid") }
+                rows.push(vault.Row { seq: t.seq, id, signed: signed.clone() })
+            }
         }
     }
     let after = sent.after
@@ -252,10 +278,14 @@ pub fn take_pull(mut s: vault.State, device: str, sent: Push, pull: Pull) -> (bo
     // Of an erased entry nothing is kept, not even what the primary had not removed yet.
     let kept: Vec<vault.Row> = []
     for row in rows { if !s.erased.contains(vault.entry_of(vault.read<vault.Item>(row.signed.text)?)) { kept.push(row.clone()) } }
+    if is_host {
+        for r in mut kept { r.seq = 0 }
+        after = std.num.min(after, pull.last)
+    }
     vault.Log.put(kept)?
     for entry in erased { vault.Log.remove(vault.items_of(entry)?)? }
     vault.Log.set_note("after", "$after")?
     // What comes later may still explain it.
     if drop_refused(mut s, device, sent, pull.refused)? && (!pull.more || pull.items.is_empty()) { fail vault.problem("The primary refuses parts of the vault") }
-    (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
+    (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.more)
 }

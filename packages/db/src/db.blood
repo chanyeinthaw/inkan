@@ -23,7 +23,7 @@ priv fn rows_of(kept: Vec<Kept>) -> Vec<vault.Row> {
 
 pub layer Log: vault.Log needs { sql.Db } {
     fn rows() -> Vec<vault.Row> fails { vault.Problem } {
-        rows_of(sql"select id,seq,text,sig from log order by seq is null, seq, place".query_as<Kept>() catch { e => fail unable(e) })
+        rows_of(sql"select id,seq,text,sig from log order by place".query_as<Kept>() catch { e => fail unable(e) })
     }
     fn get(id: str) -> Option<vault.Signed> fails { vault.Problem } {
         let found = sql"select id,seq,text,sig from log where id=$id".query_opt<Kept>() catch { e => fail unable(e) }

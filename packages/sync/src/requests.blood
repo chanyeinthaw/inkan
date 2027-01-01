@@ -96,6 +96,17 @@ pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: Ticke
     let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
 }
 
+/// One request, by its id.
+pub fn ticket(mut s: vault.State, me: vault.Me, id: str) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    let a = call<Id, Asked>(mut s, me, "request", Id { id: id.clone() })?
+    try {
+        if !vault.read<approval.Request>(a.request.text)?.is_known(s) { let _ = run(mut s, me) catch { t => fail vault.problem(t.message) } }
+        let t = read_ticket(s, a, vault.now())?
+        if t.request.id != id { fail vault.problem("This is another request") }
+        t
+    } catch { e => fail trouble(e) }
+}
+
 /// The request behind a link that someone scanned or pasted.
 pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     if link.kind != "r" { fail Trouble { message: "This link does not ask for approval" } }

@@ -59,14 +59,9 @@ async function within<T>(
 const find = (store: IDBObjectStore, id: string): Promise<Kept | undefined> =>
   done(store.index('id').get(id))
 
-/** Those with a number in its order, then the others as they were written. */
-export const rows = async (): Promise<ReadonlyArray<Row>> => {
-  const all: Array<Kept> = await within('log', 'readonly', store => done(store.getAll()))
-  return [
-    ...all.filter(row => row.seq > 0).toSorted((a, b) => a.seq - b.seq),
-    ...all.filter(row => row.seq === 0),
-  ]
-}
+/** In the order they came. */
+export const rows = (): Promise<ReadonlyArray<Row>> =>
+  within('log', 'readonly', store => done(store.getAll()))
 
 export const row = (id: string) => within('log', 'readonly', store => find(store, id))
 
