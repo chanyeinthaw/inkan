@@ -48,6 +48,8 @@ Start prints only the path of a private file. Pass that path in `INKAN_SESSION` 
 
 A session is an hour long unless you ask for more with `--for`, such as `--for 8h` or `--for 7d`, up to 30 days. The owner decides, and can make it longer later. One of a day or more survives a restart: its key is in the file. That of a shorter one is only in memory. To prepare a computer in advance, start a session for it in the app, run `inkan session list` there and use `inkan session claim ID` to get its file.
 
+The apps show under Activity which device opened what, and when. `inkan activity` shows it of one computer.
+
 **Unattended** lets a service read without asking, either one entry or a whole collection. What you add to a collection later can be read too, and what you take out cannot. Administrators on that computer can read unattended secrets. Ending access cannot take back values or keys that were copied already. Change those secrets if needed.
 
 If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase.

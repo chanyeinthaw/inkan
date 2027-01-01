@@ -139,7 +139,7 @@ struct EntryList: View {
 
     private func edit(_ entry: Entry) {
         action.run {
-            let names = entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+            let names = entry.secrets
             editing = Editing(entry: entry, values: names.isEmpty ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
         }
     }
@@ -150,7 +150,7 @@ struct EntryList: View {
 extension Entry {
     /// What people copy of it, the most wanted first.
     var copied: [String] {
-        let names = fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+        let names = secrets
         return ["password", "value", "number", "otp", "cvv"].filter(names.contains) + names.filter { $0.hasPrefix("part:") }.sorted()
     }
     var main: String? { copied.first ?? (fields.contains { $0.name == "note" && $0.isSealed } ? "note" : nil) }

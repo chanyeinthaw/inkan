@@ -13,6 +13,8 @@ struct MorePlace: View {
                             tile(.devices, "Devices", "devices")
                             tile(.generator, "Generator", "generator")
                             tile(.unattended, "Unattended", "server")
+                            tile(.activity(nil), "Activity", "schedules")
+                            tile(.health, "Health", "tasks")
                             tile(.trash, "Trash", "trash")
                         }
                         .padding(.horizontal, 16).padding(.vertical, 8)

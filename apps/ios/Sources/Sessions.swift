@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension Entry {
-    var hasSecret: Bool { fields.contains { $0.isSealed && !$0.name.hasPrefix("file:") } }
+    var hasSecret: Bool { !secrets.isEmpty }
     func isIn(_ collection: String) -> Bool { collections?.contains { $0.name == collection } == true }
 }
 

@@ -95,7 +95,26 @@ Entry = {
 | `generator.reveal` | `id`, `keys` | `{ password }` |
 | `generator.clear` | | `{}` |
 | `otp.code` | `address` | `{ code, seconds_left }` |
+| `health` | `keys` | `{ findings: [{ entry, kind }] }`, `kind` is `reused`, `weak`, `expired`, `expiring`, `old` or `no_code`. Not in the extension |
 | `match` | `page` | `{ entries: [id] }`, logins for a page's address |
+
+### Passkeys
+
+Bytes are in base64url, as WebAuthn has them in JSON.
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `passkey.allowed` | `rp`, `origin` | `{ is_allowed }`, whether a page may use passkeys of a website |
+| `passkey.make` | `rp`, `title`, `user`, `handle`, `entry?` | `{ entry, id, auth_data, attestation, public_key }`. Only an approver may put it into an `entry`. Without one it makes a login |
+| `passkey.use` | `secret`, `rp`, `client_hash` | `{ auth_data, signature, handle }`. `secret` is the value of the field `passkey:<id>`, from `entry.read` or an approval |
+
+### Activity
+
+| Call | Input | Reply |
+| --- | --- | --- |
+| `activity` ⇅ | `entry?`, `before?` | `{ items: [{ entry, title, device, device_kind?, at, how, fields, command }], has_more }`, the latest first. `how` is `owner`, `once`, `session` or `unattended`. An approver sees all devices, and another device itself |
+
+`entry.read`, `file.open` and the first look at an approval note what they opened. `sync` sends it.
 
 ### Approvals
 
@@ -113,7 +132,7 @@ Entry = {
 ```
 Request = {
   id, device, device_kind, at, want, titles: [str], entry?, fields: [str], command, folder, site, hours,
-  members: [str], reads: [{ change, entry, field }], usage: [{ session, entry, at }],
+  members: [str], reads: [{ change, entry, field }], usage: [{ session, entry, at, how, fields }],
   state, until?, answered_at?               state is waiting, approved, denied, revoked or expired
 }
 ```

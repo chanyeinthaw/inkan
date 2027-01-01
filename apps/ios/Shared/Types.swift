@@ -58,6 +58,52 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     func format(_ field: String) -> String { fields.first { $0.name == "format:\(field)" }?.open ?? "" }
 }
 
+/// A passkey of an entry, as anyone may see it.
+nonisolated struct Passkey: Hashable, Identifiable {
+    static let prefix = "passkey:"
+    /// In base64url.
+    let id: String
+    let rp: String
+    let user: String
+    var field: String { Self.prefix + id }
+}
+
+extension Entry {
+    private nonisolated struct Note: Decodable { let rp: String, user: String }
+
+    nonisolated var passkeys: [Passkey] {
+        fields.compactMap { field in
+            guard field.name.hasPrefix(Passkey.prefix), let note = try? JSONDecoder().decode(Note.self, from: Data((field.open ?? "").utf8)) else { return nil }
+            return Passkey(id: String(field.name.dropFirst(Passkey.prefix.count)), rp: note.rp, user: note.user)
+        }
+    }
+
+    /// The encrypted fields that have a value to read, which files and passkeys do not.
+    nonisolated var secrets: [String] { fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") && !$0.name.hasPrefix(Passkey.prefix) }.map(\.name) }
+}
+
+/// One time that a device opened an entry.
+nonisolated struct Reading: Codable, Hashable, Identifiable {
+    enum How: String, Codable { case owner, once, session, unattended }
+
+    var id: String { "\(entry) \(device) \(how) \(at.timeIntervalSince1970)" }
+    var entry: String
+    var title: String
+    var device: String
+    var deviceKind: DeviceKind?
+    var at: Date
+    var how: How
+    var fields: [String]
+    /// What the device says it was for.
+    var command: String
+}
+
+nonisolated struct Finding: Codable, Hashable {
+    enum Kind: String, Codable, CaseIterable { case reused, weak, expired, expiring, old, noCode = "no_code" }
+    var entry: String
+    var kind: Kind
+}
+
 nonisolated struct SecretCollection: Codable, Hashable {
     var name: String
     var devices: [String]

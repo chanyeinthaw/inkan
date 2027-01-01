@@ -12,7 +12,7 @@ pub const VERSION: str = "0.0.0"
 pub enum Win { Setup, Main, Pop }
 
 @derive(Copy, Eq)
-pub enum Page { All, Logins, Cards, Notes, Secrets, Collections, Approvals, Devices, Generator, Trash, Settings }
+pub enum Page { All, Logins, Cards, Notes, Secrets, Collections, Approvals, Devices, Generator, Activity, Health, Trash, Settings }
 
 /// Where this Mac stands.
 @derive(Copy, Eq)
@@ -22,7 +22,7 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
+pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -130,6 +130,9 @@ pub struct App {
     /// The words that passphrases are made of.
     pub words: Vec<str> = []
     pub maker: Maker = Maker {}
+    pub readings: Readings = Readings {}
+    /// What the last look at the passwords found.
+    pub findings: Option<Vec<health.Finding>> = .None
     /// The request that the extension on this Mac made last.
     pub bridged: str = ""
     /// The machines that run a server beside the primary.
@@ -193,6 +196,10 @@ pub enum Msg {
     Promote
     Standby { is_on: bool }
     Maker { m: MakerMsg }
+    MoreActivity
+    CheckHealth
+    /// Opens an entry from another page.
+    OpenEntry { id: str }
     /// Starts or stops the server on this Mac.
     Server { is_on: bool }
     Settings { m: SettingsMsg }
@@ -218,7 +225,7 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving | .Domains { .. } | .Check { .. } }
+pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Activity { .. } | .Servers | .Serving | .Domains { .. } | .Check { .. } }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -240,6 +247,7 @@ pub fn go(mut s: App, page: Page) {
     s.selected = ""
     if page == .Approvals && ask_now(s).is_none() { s.asking = next_ask(s, "") }
     if page == .Generator { ask_for(mut s, .PastMade) }
+    if page == .Activity { ask_for(mut s, .Activity { before: 0 }) }
     if page == .Settings {
         ask_for(mut s, .Serving)
         ask_for(mut s, .Weekly { folder: "" })
@@ -313,6 +321,12 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.setup.is_stuck = false
             ask_for(mut s, .JoinPoll)
         },
+        .Activity { items, has_more, is_first } => {
+            if is_first { s.readings = Readings { is_loaded: true } }
+            for a in items { s.readings.items.push(a.clone()) }
+            s.readings.has_more = has_more
+        },
+        .Findings { all } => s.findings = .Some(all.clone()),
         .Servers { all } => s.servers = all.clone(),
         .PastMade { all } => s.maker.past = all.clone(),
         .MadeOpened { id, password } => s.maker.shown = .Some(ShownMade { id: id.clone(), password: password.clone(), until: s.now + 30_000 }),
@@ -469,7 +483,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Restore { field, version } => ask_for(mut s, .Restore { id: s.selected.clone(), field: field.clone(), version: version.clone() }),
         .AddFile => s.wishes.push(.PickFile { entry: s.selected.clone() }),
         .OpenFile { file, name } => if !is_busy(s) { ask_for(mut s, .OpenFile { id: s.selected.clone(), file: file.clone(), name: name.clone() }) },
-        .RemoveFile { file } => ask_for(mut s, .RemoveFile { id: s.selected.clone(), file: file.clone() }),
+        .RemoveFile { file } => ask_for(mut s, .RemoveField { id: s.selected.clone(), field: "file:$file" }),
         .Trash { on } => {
             ask_for(mut s, .SetTrashed { id: s.selected.clone(), is_trashed: on })
             leave(mut s)
@@ -537,6 +551,12 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Promote => if !is_busy(s) { ask_for(mut s, .Promote { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: server_url(s, serving_part(s, s.selected)) }) },
         .Standby { is_on } => if !is_busy(s) { ask_for(mut s, .Standby { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: if is_on { server_url(s, serving_part(s, s.selected)) } else { "" } }) },
         .Maker { m } => maker_update(mut s, m),
+        .MoreActivity => if !s.readings.items.is_empty() { ask_for(mut s, .Activity { before: s.readings.items[s.readings.items.len() - 1].seen.at }) },
+        .CheckHealth => if !is_busy(s) { ask_for(mut s, .Health) },
+        .OpenEntry { id } => {
+            go(mut s, .All)
+            s.selected = id.clone()
+        },
         .Server { is_on } => if !is_busy(s) { ask_for(mut s, if is_on { .Resume } else { .Pause }) },
         .Moving { m } => moving_update(mut s, m),
         .Settings { m } => settings_update(mut s, m),
@@ -551,6 +571,7 @@ priv fn confirmed(mut s: App) {
             s.selected = ""
         },
         .Some(.DeleteCollection { name }) => ask_for(mut s, .SaveAccess { form: Access { members: [], ..access_group(s, name) } }),
+        .Some(.RemovePasskey { id, field }) => ask_for(mut s, .RemoveField { id: id.clone(), field: field.clone() }),
         .Some(.ClearMade) => ask_for(mut s, .ClearMade),
         .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
         .Some(.Forget) => ask_for(mut s, .Forget),
@@ -615,6 +636,8 @@ priv fn detail(s: App, mut v: ui.View<Msg>) {
         .Collections => if s.access is .Some(f) { access_draw(s, mut v, f) },
         .Devices => device_detail(s, mut v),
         .Generator => maker_draw(s, mut v),
+        .Activity => activity_draw(s, mut v),
+        .Health => health_draw(s, mut v),
         .Settings => settings_draw(s, mut v),
         _ => entry_detail(s, mut v),
     }
@@ -639,6 +662,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
     let (title, yes) = match what {
         .ClearMade => ("Clear the history?", "Clear"),
         .Erase { id } => ("Delete ${entry_title(s.state, id)} for good?", "Delete"),
+        .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
         .Forget => ("Forget this vault on this Mac?", "Forget"),

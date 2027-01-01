@@ -256,7 +256,7 @@ private struct HistoryList: View {
         List {
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
                 let all = (days[day] ?? []).sorted { at($0) > at($1) }
-                CardHeading(Calendar.current.isDateInToday(day) ? "Today" : Calendar.current.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month().day()))
+                CardHeading(dayName(day))
                 ForEach(all) { request in
                     Button { vault.asked = .request(request) } label: {
                         RequestRow(title: request.title, note: "\(request.device) · \(request.fate) · \(at(request).formatted(date: .omitted, time: .shortened))") { picture(request) }
@@ -271,9 +271,7 @@ private struct HistoryList: View {
     }
 
     @ViewBuilder private func picture(_ request: Request) -> some View {
-        if !request.isGrant, let entry = vault.members(request).first { EntryTile(entry: entry) } else {
-            Icon(name: request.deviceKind.icon, style: .color, side: 24).frame(width: 38, height: 38).background(Color.fill.opacity(0.55), in: .rect(cornerRadius: 11.4))
-        }
+        if !request.isGrant, let entry = vault.members(request).first { EntryTile(entry: entry) } else { DeviceTile(kind: request.deviceKind) }
     }
 }
 

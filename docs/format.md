@@ -96,6 +96,7 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 | `trashed` | open | `1` or empty |
 | `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
 | `part:<name>` | sealed | One value of a pair. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID` |
+| `passkey:<id>` | both | `id` is the credential's id in base64url. `open` is `{ "rp", "user" }`, and `sealed` is `{ "key", "handle" }` in base64: the secret of a P-256 key, and what the website calls the user. No command gets it, and a collection does not give it |
 | `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's 32-byte key in base64 |
 | `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |
 
@@ -131,7 +132,7 @@ These are signed like items, with another domain, and are not in the log.
 | `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
-| `session.use` | `session`, `entry`, `at` | Requesting device reports the latest use of an entry |
+| `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. The primary keeps it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
 | `sessions` | `device`, `vault`, `at`, `end` | Enrolled extension asks its local Mac bridge to list or end sessions |
 
 A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. The primary accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.

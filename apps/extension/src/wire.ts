@@ -52,6 +52,8 @@ export const PageAsk = Schema.Union([
     user: Schema.String,
     handle: Schema.String,
     challenge: Schema.String,
+    /** The login that it goes into, or empty for a new one. */
+    entry: Schema.String,
   }),
   /** Signs in with one. With `is_waiting` it only looks whether the owner answered. */
   Schema.Struct({
@@ -98,8 +100,15 @@ declare global {
     | undefined
 }
 
-/** `is_allowed` says whether the page may use passkeys of the website that it named. */
-export type Passkeys = Readonly<{ is_allowed: boolean; passkeys: ReadonlyArray<Passkey> }>
+/**
+ * `is_allowed` says whether the page may use passkeys of the website that it named. `logins` are those for the page that
+ * a new one can go into.
+ */
+export type Passkeys = Readonly<{
+  is_allowed: boolean
+  passkeys: ReadonlyArray<Passkey>
+  logins: ReadonlyArray<Readonly<{ id: string; title: string; username: string }>>
+}>
 
 /** Where making or using a passkey stands. */
 export type PasskeyStep =

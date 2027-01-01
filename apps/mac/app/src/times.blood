@@ -17,6 +17,23 @@ pub fn moment(s: App, at: i64) -> str {
     if year == this_year { short } else { "$short, $year" }
 }
 
+/// The day of a moment, as a heading.
+pub fn day_of(s: App, at: i64) -> str {
+    let (day, today) = ((at / 1000 + s.zone) / 86400, (s.now / 1000 + s.zone) / 86400)
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    let (year, month, n) = date(day)
+    let (this_year, _, _) = date(today)
+    let short = "${MONTHS[month - 1]} $n"
+    if year == this_year { short } else { "$short, $year" }
+}
+
+/// The local time.
+pub fn clock(s: App, at: i64) -> str {
+    let minute = (at / 1000 + s.zone) % 86400 / 60
+    "${minute / 60}:${if minute % 60 < 10 { "0" } else { "" }}${minute % 60}"
+}
+
 /// Year, month and day of a day since 1970, by Howard Hinnant's civil-from-days.
 priv fn date(days: i64) -> (i64, u64, i64) {
     let z = days + 719468

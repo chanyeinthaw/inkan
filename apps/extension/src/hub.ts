@@ -629,29 +629,29 @@ export const makeHub = Effect.gen(function* () {
           : []
       }),
     )
-    return { is_allowed, passkeys } satisfies Passkeys
+    // Only a device that approves may change a login. Another one makes a login for it.
+    const canChange = devices.some(({ is_this, is_approver }) => is_this && is_approver)
+    const logins = (is_allowed && canChange ? yield* matchesOf(origin) : [])
+      .flatMap(id => find(id) ?? [])
+      .map(({ id, title, username }) => ({ id, title, username }))
+    return { is_allowed, passkeys, logins } satisfies Passkeys
   })
 
   const makePasskey = Effect.fn('Hub.makePasskey')(function* (
     sender: Sender,
     ask: Extract<PageAsk, { page: 'passkey.make' }>,
   ) {
-    const { rp, title, user, handle, challenge } = ask
-    if (!(yield* passkeysOf(sender.origin, rp)).is_allowed) {
+    const { rp, title, user, handle, challenge, entry } = ask
+    const { is_allowed, logins } = yield* passkeysOf(sender.origin, rp)
+    if (!is_allowed || (entry !== '' && !logins.some(({ id }) => id === entry))) {
       return yield* new CoreError({ message: 'This page may not do that' })
     }
-    // Only a device that approves may change a login. Another one makes a login for it.
-    const canChange = devices.some(({ is_this, is_approver }) => is_this && is_approver)
-    const same = (yield* matchesOf(sender.origin))
-      .flatMap(id => find(id) ?? [])
-      .filter(login => login.username === user && user !== '')
-    const [login] = canChange && same.length === 1 ? same : []
     const passkey = yield* core.call('passkey.make', {
       rp,
       title,
       user,
       handle,
-      ...(login === undefined ? undefined : { entry: login.id }),
+      ...(entry === '' ? undefined : { entry }),
     })
     yield* refresh
     yield* syncLater

@@ -7,6 +7,7 @@ func fieldName(_ name: String) -> String {
     switch name {
     case "otp": "Code"
     case "cvv": "CVV"
+    case _ where name.hasPrefix(Passkey.prefix): "Passkey"
     case "urls": "Website"
     case "title": "Name"
     case "trashed": "Trash"
@@ -37,6 +38,8 @@ struct EntryPage: View {
     @State private var sheet: Sheet?
     @State private var isImporting = false
     @State private var isErasing = false
+    /// A passkey that is about to go, until the owner says yes.
+    @State private var leaving: Passkey?
     @State private var file: URL?
 
     private static let sealed = ["holder", "number", "expiry", "cvv", "password", "otp", "value", "note"]
@@ -67,6 +70,14 @@ struct EntryPage: View {
                     if !entry.format(field).isEmpty { Stacked(label: "Format", value: entry.format(field)) {} }
                 }
             }
+            if !entry.passkeys.isEmpty {
+                Card {
+                    ForEach(entry.passkeys) { passkey in
+                        Stacked(label: "Passkey", value: [passkey.user, passkey.rp].filter { !$0.isEmpty }.joined(separator: " · ")) { Icon(name: "face", side: 19).foregroundStyle(.secondary).frame(width: 32) }
+                            .contextMenu { if vault.keys.isHere { Button("Remove", role: .destructive) { leaving = passkey } } }
+                    }
+                }
+            }
             // Fields of one's own that have nothing to hide.
             let own = entry.fields.filter { $0.name.hasPrefix("x:") && !$0.isSealed && ($0.open ?? "").contains(":") }
             if !own.isEmpty {
@@ -90,6 +101,9 @@ struct EntryPage: View {
             Card {
                 AgentsLine(entry: entry, action: action) { sheet = .devices }
                 if entry.hasSecret, !vault.entries.collectionNames.isEmpty { CollectionsLine(entry: entry, action: action) }
+                if !entry.secrets.isEmpty || !entry.passkeys.isEmpty {
+                    NavigationLink(value: Navigator.Page.activity(entry.id)) { Line(label: "Activity", icon: "devices") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                }
                 link(entry, "History", entry.versions.formatted(), icon: "schedules")
             }
             if let device = entry.addedBy { Text("Added by \(device)").font(.footnote).foregroundStyle(.secondary) }
@@ -114,6 +128,10 @@ struct EntryPage: View {
         }
         .quickLookPreview($file)
         .onChange(of: file) { old, _ in if let old { try? FileManager.default.removeItem(at: old) } }
+        .alert("Remove this passkey? You cannot sign in with it anymore.", isPresented: .init { leaving != nil } set: { if !$0 { leaving = nil } }, presenting: leaving) { passkey in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { vault.act { $0.entry(entry.id) { $0.fields.removeAll { $0.name == passkey.field } } } _: { try await $0.save(id: entry.id, fields: [Value(name: passkey.field, value: "")]) } }
+        }
         // An alert: a dialog would point at the menu, which has closed by then.
         .alert("Erase \(entry.title) and its history?", isPresented: $isErasing) {
             Button("Cancel", role: .cancel) {}
@@ -123,7 +141,7 @@ struct EntryPage: View {
 
     /// The known fields in their order, then any other.
     private func sealed(_ entry: Entry) -> [String] {
-        let names = entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+        let names = entry.secrets
         return Self.sealed.filter(names.contains) + names.filter { !Self.sealed.contains($0) }.sorted()
     }
 

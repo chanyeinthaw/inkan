@@ -24,6 +24,9 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private var requests = Requests()
     private var devices: [Device] = []
     private var files: [String: Data] = [:]
+    private var opened: [Reading] = []
+
+    private struct Readings: Encodable { let items: [Reading], hasMore: Bool }
 
     init(dir: URL) {
         self.dir = dir
@@ -172,6 +175,13 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
                 requests.sessions[i].answeredAt = .now
                 if hours > 0 { requests.sessions[i].until = .now.addingTimeInterval(Double(hours) * 3600) }
             }
+        case "activity":
+            let about = text("entry")
+            let all = opened.filter { about.isEmpty || $0.entry == about }
+            return try json(Readings(items: (input["before"] as? Int ?? 0) > 0 ? [] : all, hasMore: false))
+        case "health":
+            func finding(_ title: String, _ kind: Finding.Kind) -> Finding? { stored.first { $0.entry.title == title }.map { Finding(entry: $0.entry.id, kind: kind) } }
+            return try json(["findings": [finding("Figma", .weak), finding("Cloudflare", .reused), finding("GitHub", .reused), finding("Visa", .expiring), finding("Figma", .noCode), finding("Cloudflare", .noCode)].compactMap(\.self)])
         case "requests": return try json(requests)
         case "request.open":
             guard let request = requests.waiting.first else { throw Refusal(message: "The request is no longer waiting") }
@@ -342,6 +352,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             waiting: [request(["Cloudflare API token", "AWS", "GitHub"], "silicon", .cli, want: .session, name: "Deploy Atlas", minutes: 0, hours: 1, state: .waiting), request(["Cloudflare"], "Chrome", .extension, minutes: 1, state: .waiting), request(["Postgres"], "silicon", .cli, want: .write, name: "inkan insert services/postgres", minutes: 2, state: .waiting)],
             sessions: [request(["Postgres", "GitHub"], "silicon", .cli, want: .session, name: "Fix checkout", minutes: 20, hours: 1, left: 40), request(["Cloudflare API token", "AWS", "Postgres"], "oxygen", .cli, want: .session, name: "Fleet", minutes: 1500, hours: 168, left: 8600)],
             past: [request(["Figma"], "Chrome", .extension, minutes: 1), request(["Postgres"], "silicon", .cli, name: "psql", minutes: 2), request(["Visa"], "Chrome", .extension, minutes: 3, state: .denied), request(["AWS"], "silicon", .cli, want: .session, name: "Release", minutes: 1600, hours: 1, state: .revoked)])
+        stored[0].entry.fields.append(.init(name: "passkey:demo", open: #"{"rp":"github.com","user":"mika"}"#, isSealed: true))
+        func saw(_ title: String, _ device: String, _ kind: DeviceKind, _ how: Reading.How, _ minutes: Double, _ command: String = "") {
+            guard let entry = stored.first(where: { $0.entry.title == title })?.entry else { return }
+            opened.append(Reading(entry: entry.id, title: title, device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), how: how, fields: Array(entry.secrets.prefix(2)), command: command))
+        }
+        saw("Postgres", "silicon", .cli, .session, 2, "psql")
+        saw("GitHub", "iPhone", .iphone, .owner, 9)
+        saw("Cloudflare API token", "silicon", .cli, .unattended, 30, "wrangler deploy")
+        saw("GitHub", "Chrome", .extension, .once, 1500, "github.com")
+        saw("AWS", "oxygen", .cli, .once, 1600, "terraform plan")
         requests.sessions[0].usage = [.init(entry: requests.sessions[0].members![0], at: .now.addingTimeInterval(-130))]
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),

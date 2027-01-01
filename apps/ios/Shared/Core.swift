@@ -157,6 +157,28 @@ nonisolated struct Core: Sendable {
     /// The logins for a page's address.
     func match(_ page: String) async throws -> [String] { try await (call("match", ["page": page]) as Entries<String>).entries }
 
+    // MARK: Activity and health
+
+    /// The latest first. Without an entry, of all.
+    func activity(of entry: String?, before: Date?) async throws -> (items: [Reading], hasMore: Bool) {
+        let found: Readings = try await call("activity", ["entry": entry ?? "", "before": before.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } ?? 0])
+        return (found.items, found.hasMore)
+    }
+
+    func health(keys: String) async throws -> [Finding] { try await (call("health", ["keys": keys]) as Health).findings }
+
+    // MARK: Passkeys
+
+    /// Makes one for a website, in `entry` or in a new login.
+    func makePasskey(rp: String, user: String, handle: Data, entry: String?) async throws -> MadePasskey {
+        try await call("passkey.make", ["rp": rp, "title": rp, "user": user, "handle": handle.base64url, "entry": entry])
+    }
+
+    /// `secret` is the text of the passkey's field.
+    func usePasskey(_ secret: String, rp: String, clientHash: Data) async throws -> UsedPasskey {
+        try await call("passkey.use", ["secret": secret, "rp": rp, "client_hash": clientHash.base64url])
+    }
+
     // MARK: Approvals
 
     func requests() async throws -> Requests { try await call("requests") }
@@ -212,6 +234,12 @@ nonisolated struct Core: Sendable {
         let keys: String?
     }
 
+    /// Bytes are in base64url.
+    struct MadePasskey: Decodable { let entry: String, id: String, attestation: String }
+    struct UsedPasskey: Decodable { let authData: String, signature: String, handle: String }
+
+    private struct Readings: Decodable { let items: [Reading], hasMore: Bool }
+    private struct Health: Decodable { let findings: [Finding] }
     private struct Synced: Decodable { let hasMore: Bool, progress: Progress }
     private struct LastBackup: Decodable { let at: Date }
     private struct Words: Decodable { let words: [String] }
@@ -263,6 +291,15 @@ nonisolated struct Core: Sendable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .millisecondsSince1970
         return try decoder.decode(Reply.self, from: reply)
+    }
+}
+
+extension Data {
+    nonisolated var base64url: String { base64EncodedString().replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "") }
+
+    nonisolated init?(base64url text: String) {
+        let plain = text.replacing("-", with: "+").replacing("_", with: "/")
+        self.init(base64Encoded: plain + String(repeating: "=", count: (4 - plain.count % 4) % 4))
     }
 }
 

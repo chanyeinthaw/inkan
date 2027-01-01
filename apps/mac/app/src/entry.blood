@@ -5,6 +5,7 @@ pub fn field_label(name: str) -> str {
     if name.starts_with(vault.PART) { return name[vault.PART.len()..].clone() }
     if name.starts_with(vault.FORMAT) { return "Format" }
     if name.starts_with("x:") { return name[2..].clone() }
+    if name.starts_with(vault.PASSKEY) { return "Passkey" }
     match name {
         "title" => "Name",
         "urls" => "Website",
@@ -38,7 +39,7 @@ pub fn fields_of(kind: str) -> Vec<str> {
 }
 
 /// Fields that have their own place on the page.
-priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "collections" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "collections" || name == "trashed" || name == "note" || name == "tags" || vault.is_apart(name) || name.starts_with(vault.FORMAT) }
 
 pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
     for c in values { if c.name == name { return .Some(c.value.clone()) } }
@@ -85,6 +86,14 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
                     field_draw(s, mut v, e, names[i], i == 0, values)
                     let format = "${vault.FORMAT}${names[i]}"
                     if is_there(e, format) { stacked(k, mut v, format, false, "Format", e.open(format), SANS) { mut v => space(mut v, "none", 1.0, 1.0) } }
+                }
+            }
+        }
+        let passkeys = [n.clone() for n in e.fields.keys() if n.starts_with(vault.PASSKEY) && is_sealed(e, n)]
+        if !passkeys.is_empty() {
+            card(k, mut v, "passkeys") { mut v =>
+                for i in 0..passkeys.len() {
+                    stacked(k, mut v, passkeys[i], i == 0, "Passkey", passkey_text(e.open(passkeys[i])), SANS) { mut v => icon_button(k, mut v, "x", I_X, 13.0, .Ask { what: .RemovePasskey { id: e.id.clone(), field: passkeys[i].clone() } }) }
                 }
             }
         }

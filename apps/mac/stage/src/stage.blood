@@ -104,6 +104,10 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     let aws = entry(mut s, me, "pair", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
     let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?
     s.set_trashed(me, old, true)?
+    let note = logins.PasskeyNote { rp: "github.com", user: "mika" }
+    s.set(me, github, vault.Text { field: "passkey:demo", text: "{}", open: .Some(std.json.encode(note)) })?
+    let _ = entry(mut s, me, "login", "Linear", [("urls", "linear.app"), ("username", "mika"), ("password", "password1")])?
+    let _ = entry(mut s, me, "login", "Notion", [("urls", "notion.so"), ("username", "mika"), ("password", "password1")])?
     let _ = sync.add_file(mut s, me, github, "recovery-codes.txt", std.bytes.of_str("1234-5678\n"))?
     let _ = sync.run(mut s, me)?
     let of_all = approval.reads_of(s, token, [])?
@@ -111,6 +115,10 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     s.set_collection(me, keys, vault.Collection { name: "Deploy", devices: [it.device.clone()] }, [token.clone(), aws.clone()])?
     s.set_collection(me, keys, vault.Collection { name: "Local" }, [postgres.clone(), token.clone()])?
     ask(mut s, me, keys, it, of_all, [], "Fleet", .Some(168))?
+    sync.note_seen(me, [
+        sync.Seen { entry: github.clone(), at: vault.now() - 120_000, how: "owner", fields: ["password"] }
+        sync.Seen { entry: postgres.clone(), at: vault.now() - 90_000_000, how: "owner", fields: ["value"] }
+    ])?
     ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "Fix checkout", .Some(1))?
     if (std.sys.Env.var("INKAN_STAGE") ?? "") == "write" {
         ask(mut s, me, keys, it, [], approval.writes_of(s, github, [vault.Text { field: "password", text: "newer-password" }, vault.Text { field: "urls", text: "github.example" }])?, "inkan set github", .None)?

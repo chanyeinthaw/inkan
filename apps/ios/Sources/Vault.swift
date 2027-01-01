@@ -51,6 +51,10 @@ final class Vault {
             let status = try await core.status()
             if status.stage == .ready {
                 known.entries = try await core.entries()
+                #if INKAN_AUTOFILL
+                let entries = known.entries
+                Task { await Identities.update(entries) }
+                #endif
                 known.devices = try await core.devices()
                 show()
             }

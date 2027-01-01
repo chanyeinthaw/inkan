@@ -42,7 +42,7 @@ pub enum Job {
     Restore { id: str, field: str, version: str }
     AddFile { id: str, path: str }
     OpenFile { id: str, file: str, name: str }
-    RemoveFile { id: str, file: str }
+    RemoveField { id: str, field: str }
     Requests
     OpenRequest { link: str }
     /// Without `hours` it is denied.
@@ -59,6 +59,9 @@ pub enum Job {
     /// Remembers a password that was copied from the generator.
     KeepMade { password: str }
     PastMade
+    /// What devices opened before `before`, or the latest when that is 0.
+    Activity { before: i64 }
+    Health
     OpenMade { id: str }
     ClearMade
     Servers
@@ -101,6 +104,8 @@ pub enum News {
     JoinLink { link: str }
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
+    Activity { items: Vec<sync.Activity>, has_more: bool, is_first: bool }
+    Findings { all: Vec<health.Finding> }
     MadeOpened { id: str, password: str }
     /// The extension on this Mac asked for this, and Touch ID shows for it.
     Bridged { id: str }
@@ -284,9 +289,11 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .Saved { id: entry })
         },
         .Open { entry, title, purpose } => {
-            let s = vault.load()?
-            let keys = keys_for(s, need_me()?, if purpose == .Edit { "edit $title" } else { "show $title" })?
-            tell(d, .Opened { entry: entry.clone(), purpose, values: opened(s, keys, entry, "")? })
+            let (s, me) = (vault.load()?, need_me()?)
+            let keys = keys_for(s, me, if purpose == .Edit { "edit $title" } else { "show $title" })?
+            let values = opened(s, keys, entry, "")?
+            note_own(d, me, entry, [c.name.clone() for c in values])?
+            tell(d, .Opened { entry: entry.clone(), purpose, values })
         },
         .KeepMade { password } => {
             vault.keep_made(vault.load()?, password)?
@@ -331,13 +338,25 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let keys = keys_for(s, need_me()?, "show a password")?
             tell(d, .MadeOpened { id: id.clone(), password: vault.open_made(s, keys, id)? })
         },
+        .Activity { before } => {
+            let (s, me) = (vault.load()?, need_me()?)
+            sync.send_seen(mut s, me)?
+            let (items, has_more) = sync.activity(mut s, me, sync.Lookup { before })?
+            tell(d, .Activity { items, has_more, is_first: before == 0 })
+        },
+        .Health => {
+            let s = vault.load()?
+            let keys = keys_for(s, need_me()?, "check your passwords")?
+            tell(d, .Findings { all: provide { host.Strength } { health.check(s, keys, vault.now())? } })
+        },
         .ClearMade => {
             vault.clear_made()?
             tell(d, .PastMade { all: [] })
         },
         .CopyField { entry, title, field } => {
-            let s = vault.load()?
-            let keys = keys_for(s, need_me()?, "copy from $title")?
+            let (s, me) = (vault.load()?, need_me()?)
+            let keys = keys_for(s, me, "copy from $title")?
+            note_own(d, me, entry, [field.clone()])?
             for c in opened(s, keys, entry, field)? { tell(d, .CopyThis { text: if field == "otp" { code_now(c.value).0 } else { c.value.clone() } }) }
         },
         .SetTrashed { id, is_trashed } => {
@@ -396,11 +415,12 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let s = vault.load()?
             let me = need_me()?
             let keys = keys_for(s, me, "open $name")?
+            note_own(d, me, id, ["file:$file"])?
             tell(d, .FileAt { path: keep_open(folder, file, name, sync.read_file(mut s, me, keys, id, file)?)? })
         },
-        .RemoveFile { id, file } => {
+        .RemoveField { id, field } => {
             let s = vault.load()?
-            empty(mut s, need_me()?, id, "file:$file")?
+            empty(mut s, need_me()?, id, field)?
             wrote(d, s)?
         },
         .Requests => {
@@ -584,6 +604,12 @@ priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { 
 pub fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
     let found = sync.tickets(mut s, me)?
     tell(d, .Asked { all: [ask_of(s, t) for t in found] })
+}
+
+/// Notes that the owner opened something here, and has it sent.
+priv fn note_own(d: std.sync.Channel<News>, me: vault.Me, entry: str, fields: Vec<str>) needs { Native, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    sync.note_seen(me, [sync.Seen { entry: entry.clone(), at: vault.now(), how: "owner", fields: fields.clone() }])?
+    tell(d, .Unsent)
 }
 
 /// The encrypted fields of an entry, or only the one named `field`. Files stay closed.

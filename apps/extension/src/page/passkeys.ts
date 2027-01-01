@@ -158,22 +158,42 @@ async function create(id: string, want: CreatePasskey) {
     return answer(id, refusal('Inkan has a passkey for this already', 'InvalidStateError'))
   }
   current = id
-  const save = async () => {
+  const save = async (entry: string) => {
     const { rp, title, user, handle, challenge } = want
-    const ask = { page: 'passkey.make', rp, title, user, handle, challenge } as const
+    const ask = { page: 'passkey.make', rp, title, user, handle, challenge, entry } as const
     const step = await send<PasskeyStep>(ask)
     if (step?.state === 'done') answer(id, step.done)
     else answer(id, refusal(step?.state === 'failed' ? step.message : 'Inkan does not answer'))
   }
+  // The one that the passkey most likely belongs to comes first.
+  const logins = found.logins.toSorted(
+    (one, other) => Number(other.username === want.user) - Number(one.username === want.user),
+  )
+  const other = card.button('', () => answer(id, browser), 'Another device')
   card.show(
     box(
       'box',
       head('Save a passkey?', want.user || want.title || want.rp),
-      box(
-        'acts',
-        card.button('', () => answer(id, browser), 'Another device'),
-        card.button('go', () => void save(), 'Save'),
+      ...logins.map(login =>
+        card.button(
+          'row',
+          () => void save(login.id),
+          box('tile', login.title.slice(0, 1).toUpperCase()),
+          line(login.title, login.username),
+        ),
       ),
+      ...(logins.length === 0
+        ? [
+            box(
+              'acts',
+              other,
+              card.button('go', () => void save(''), 'Save'),
+            ),
+          ]
+        : [
+            card.button('row', () => void save(''), box('tile', '+'), box('grow', 'New login')),
+            box('acts', other),
+          ]),
     ),
     AT,
   )

@@ -1,0 +1,94 @@
+/// Which device opened what, and the logins and cards that need something done.
+namespace app
+
+pub struct Readings {
+    pub items: Vec<sync.Activity> = []
+    pub has_more: bool = false
+    pub is_loaded: bool = false
+}
+
+priv fn access_of(how: str) -> str { match how { "owner" => "You", "once" => "Once", "session" => "Session", _ => "Unattended" } }
+
+pub fn activity_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", "Activity", 17.0, SEMIBOLD, k.ink) }
+        let all = s.readings.items
+        if all.is_empty() { return line(mut v, "none", if s.readings.is_loaded { "No activity" } else if s.is_online { "Loading" } else { "Offline" }, 13.0, SANS, k.dim) }
+        let at: u64 = 0
+        while at < all.len() {
+            let day = day_of(s, all[at].seen.at)
+            let end = at
+            while end < all.len() && day_of(s, all[end].seen.at) == day { end += 1 }
+            v.col("day$at", ui.Box { w: .Fill }) { mut v =>
+                heading(k, mut v, "h", day)
+                card(k, mut v, "c") { mut v => for i in at..end { reading_draw(s, mut v, all[i], i == at) } }
+            }
+            at = end
+        }
+        if s.readings.has_more { small_button(k, mut v, "more", "Show More", .MoreActivity) }
+    }
+}
+
+priv fn reading_draw(s: App, mut v: ui.View<Msg>, a: sync.Activity, is_first: bool) {
+    let k = s.look
+    let x = a.seen
+    let title = entry_title(s.state, x.entry)
+    let device = match s.state.devices.get_view(a.device) { .Some(d) => d.name.clone(), .None => "" }
+    let note = "$device · ${access_of(x.how)}"
+    if !x.command.is_empty() { note = "$note · ${x.command}" }
+    row_button(k, mut v, "${x.entry}${a.device}${x.at}", is_first, if title.is_empty() { .Ignore } else { .OpenEntry { id: x.entry.clone() } }) { mut v =>
+        tile(k, mut v, face_in(s, x.entry), 28.0)
+        titled(k, mut v, if title.is_empty() { "Erased" } else { title }, note)
+        line(mut v, "at", clock(s, x.at), 12.0, SANS, k.dim)
+    }
+}
+
+priv fn kind_title(kind: str) -> str {
+    match kind {
+        "reused" => "Used more than once",
+        "weak" => "Easy to guess",
+        "expired" => "Expired",
+        "expiring" => "Expires soon",
+        "old" => "Older than a year",
+        _ => "No one-time code or passkey",
+    }
+}
+
+pub fn health_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    page_body(mut v) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v =>
+            line_fill(mut v, "t", "Health", 17.0, SEMIBOLD, k.ink)
+            button(k, mut v, "check", "Check Passwords", I_FINGER, .Go, .Hug, !is_busy(s), .CheckHealth)
+        }
+        let .Some(found) = s.findings else { return }
+        let is_any = false
+        for kind in ["reused", "weak", "expired", "expiring", "old", "no_code"] {
+            let ids = [f.entry.clone() for f in found if f.kind == kind]
+            let items = [i.clone() for i in s.items if !i.is_trashed && ids.contains(i.id)]
+            if items.is_empty() { continue }
+            is_any = true
+            v.col(kind, ui.Box { w: .Fill }) { mut v =>
+                heading(k, mut v, "h", "${kind_title(kind)} · ${items.len()}")
+                card(k, mut v, "c") { mut v =>
+                    for n in 0..items.len() {
+                        let item = items[n]
+                        row_button(k, mut v, item.id, n == 0, .OpenEntry { id: item.id.clone() }) { mut v =>
+                            tile(k, mut v, face_in(s, item.id), 28.0)
+                            titled(k, mut v, item.title, item.note)
+                            icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
+                        }
+                    }
+                }
+            }
+        }
+        if !is_any { line(mut v, "none", "Nothing to do", 13.0, SANS, k.dim) }
+    }
+}
+
+/// Whom a passkey signs in, and where. `open` is the open text of its field.
+pub fn passkey_text(open: str) -> str {
+    let note = std.json.decode<logins.PasskeyNote>(open) catch { std.json.Bad { .. } => return "" }
+    if note.user.is_empty() { note.rp.clone() } else { "${note.user} · ${note.rp}" }
+}

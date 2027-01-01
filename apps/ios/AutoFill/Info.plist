@@ -18,6 +18,7 @@
       <key>ASCredentialProviderExtensionCapabilities</key><dict>
         <key>ProvidesPasswords</key><true/>
         <key>ProvidesOneTimeCodes</key><true/>
+        <key>ProvidesPasskeys</key><true/>
       </dict>
     </dict>
   </dict>
