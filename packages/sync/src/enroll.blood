@@ -154,16 +154,26 @@ pub fn join_step(mut s: vault.State) -> Joining.State needs { crypto.Crypto, vau
         j.token = sign_in(j.url, mine.device, secret)?
         set_note("join", std.json.encode(j))?
     }
-    let push = next_push()?
-    let pull = call_at<Push, Pull>(j.url, "sync", j.token, push) catch { t => {
-        if t.status != 401 { fail t }
-        // The session ended while this device was away.
-        j.token = sign_in(j.url, mine.device, secret)?
-        set_note("join", std.json.encode(j))?
-        call_at<Push, Pull>(j.url, "sync", j.token, push)?
-    } }
-    let (_, has_more) = take_pull(mut s, mine.device, push, pull) catch { e => fail trouble(e) }
-    if has_more { return .Getting { progress: progress_of(pull)? } }
+    // The first exchange only agrees on the log, so that a small vault is here after one step.
+    for _ in 0..2u64 {
+        let push = next_push()?
+        let pull = call_at<Push, Pull>(j.url, "sync", j.token, push) catch { t => {
+            if t.status != 401 { fail t }
+            // The session ended while this device was away.
+            j.token = sign_in(j.url, mine.device, secret)?
+            set_note("join", std.json.encode(j))?
+            call_at<Push, Pull>(j.url, "sync", j.token, push)?
+        } }
+        let (_, has_more) = take_pull(mut s, mine.device, push, pull) catch { e => fail trouble(e) }
+        if !has_more { return let_in(j, mine)? }
+        let progress = progress_of(pull)?
+        if progress.done > 0 { return .Getting { progress } }
+    }
+    .Getting { progress: Progress { done: 0, total: 0 } }
+}
+
+/// The vault is here, and its secrets if this device may approve.
+priv fn let_in(j: Joining, mine: vault.Me) -> Joining.State needs { crypto.Crypto, vault.Log } fails { Trouble } {
     let keys: Option<vault.Keys> = .None
     if !j.secrets.is_empty() {
         let (box, lock) = try { (vault.unbase64(mine.box)?, vault.unbase64(j.secrets)?) } catch { e => fail trouble(e) }

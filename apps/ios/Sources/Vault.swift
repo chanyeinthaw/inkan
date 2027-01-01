@@ -55,12 +55,15 @@ final class Vault {
     /// Keeps up with the primary until the task ends.
     func follow() async {
         defer { progress = nil }
-        if status?.stage == .ready {
-            try? await core.sync { self.progress = $0 }
-            await refresh()
-        }
+        var hasCaughtUp = false
         while !Task.isCancelled {
             if status?.stage == .ready {
+                if !hasCaughtUp {
+                    hasCaughtUp = true
+                    try? await core.sync { self.progress = $0 }
+                    progress = nil
+                    await refresh()
+                }
                 await refreshRequests()
                 do { _ = try await core.wait() } catch { try? await Task.sleep(for: .seconds(5)) }
                 await refresh()
