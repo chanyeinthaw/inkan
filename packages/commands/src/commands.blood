@@ -41,19 +41,26 @@ Server
   tunnel --domains                  List the domains that the token can use
   tunnel --remove
   service install|status|restart|uninstall
-  backup FILE | restore FILE
+
+Moving
+  import FILE [--yes]               Add what another password manager exported: Bitwarden, 1Password, LastPass,
+                                    Dashlane, Proton Pass, KeePass, Chrome or Safari
+  export FILE                       Ask to write all entries into FILE, which anyone can read, for another
+                                    password manager. It is a Bitwarden export, which most can import
+  backup FILE                       Save all in one encrypted file, which the recovery phrase opens
+  restore FILE                      Fill a new server from a backup. In a vault, use the Mac or iPhone app
 
   update [VERSION] [--channel stable|latest]
   --version
 """
 
 /// The words of a command line. What follows `--` is `rest`.
-priv struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, priv rest: Vec<str> = [] }
+pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, priv rest: Vec<str> = [] }
 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" => .Some(0),
+        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
         "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
@@ -80,12 +87,12 @@ priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
     w
 }
 
-priv fn Words.has(w: Words, name: str) -> bool { w.options.contains(name) }
+pub fn Words.has(w: Words, name: str) -> bool { w.options.contains(name) }
 priv fn Words.all(w: Words, name: str) -> Vec<str> { w.options.get_cloned(name) ?? [] }
 priv fn Words.one(w: Words, name: str) -> str { match w.options.get_cloned(name) { .Some(v) => if v.is_empty() { "" } else { v[v.len() - 1].clone() }, .None => "" } }
 
 /// The word at `at`, which the command needs.
-priv fn Words.need(w: Words, at: u64, what: str) -> str fails { Failure } { w.plain.get_cloned(at) ?? fail failure("This command needs $what. Run: inkan help") }
+pub fn Words.need(w: Words, at: u64, what: str) -> str fails { Failure } { w.plain.get_cloned(at) ?? fail failure("This command needs $what. Run: inkan help") }
 
 /// Everything on standard input, or typed text that does not show.
 priv fn read_secret(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
@@ -172,7 +179,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" => {},
+        "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
@@ -211,7 +218,14 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
         },
-        _ => backup(mut h, w.need(0, "a file to write")?)?,
+        "import" => import(mut h, w, dir)?,
+        "export" => export(mut h, w, args, dir)?,
+        _ => {
+            let file = w.need(0, "a file to write")?
+            let done = sync.save_backup(mut h.s, h.me, file)?
+            note("Saved ${done.entries} entries and ${done.files} files. Your recovery phrase opens it")
+            if done.missing > 0 { fail failure("${done.missing} files are not on this computer and could not be fetched. The backup does not have them") }
+        },
     }
     sync.send_files(mut h.s, h.me)?
     0
@@ -468,52 +482,3 @@ priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.
     note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
 }
 
-/// One line of a backup, which is JSON: first the items of the log, then each file that is attached to an entry.
-@derive(std.Json)
-priv struct BackupLine { @std.Json(omit_empty) priv items: Vec<vault.Signed> = [], @std.Json(omit_empty) priv blob: str = "", @std.Json(omit_empty) priv base64: str = "" }
-
-/// Writes the vault to a file. What is encrypted in the vault is encrypted there too, but names are not.
-priv fn backup(mut h: Here, file: str) needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
-    let items = [r.signed.clone() for r in vault.Log.rows()?]
-    if std.sys.Fs.exists(file) ?? false { fail failure("$file exists already") }
-    sync.fetch_files(mut h.s, h.me)?
-    let bad = failure("Cannot write $file")
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600) catch { _ => fail bad }
-    let (count, missing): (u64, u64) = (0, 0)
-    let done = try {
-        std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(BackupLine { items })}\n"))?
-        for blob in sync.blobs_of(h.s) {
-            let bytes = sync.Blobs.get(blob) catch { vault.Problem { .. } => Option<Vec<u8>>.None }
-            let .Some(content) = bytes else { missing += 1; continue }
-            std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(BackupLine { blob: blob.clone(), base64: vault.base64(content) })}\n"))?
-            count += 1
-        }
-    }
-    std.sys.Fs.close_quiet(move fd)
-    if done.is_err() { fail bad }
-    note("Wrote ${listed(h.s).len()} entries and $count files to $file")
-    if missing > 0 { fail failure("$missing files are not on this computer and could not be fetched. The backup does not have them") }
-}
-
-/// Fills this computer with a backup, to serve it. The phrase then lets a Mac or iPhone in.
-priv fn restore(file: str) needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
-    if !vault.load()?.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
-    let text = std.sys.Fs.read_text(file) catch { _ => fail failure("Cannot read $file") }
-    let lines: Vec<BackupLine> = []
-    for line in text.lines() { if !line.is_empty() { lines.push(std.json.decode<BackupLine>(line) catch { std.json.Bad { .. } => fail failure("$file is not a backup of Inkan") }) } }
-    if lines.is_empty() { fail failure("$file is not a backup of Inkan") }
-    let s = vault.State.new()
-    let rows: Vec<vault.Row> = []
-    for signed in lines[0].items {
-        let item = s.check(signed, true) catch { why => fail failure("$file is damaged: $why") }
-        s.apply(item)
-        rows.push(vault.Row { seq: 0, id: item.id.clone(), signed: signed.clone() })
-    }
-    for i in 1..lines.len() {
-        let bytes = vault.unbase64(lines[i].base64)?
-        if !sync.is_blob(lines[i].blob) || std.enc.hex_str(crypto.Crypto.sha256(bytes) catch { e => fail failure(e.message) }) != lines[i].blob { fail failure("A file in $file is damaged") }
-        sync.Blobs.put(lines[i].blob, bytes)?
-    }
-    vault.Log.put(rows)?
-    note("Restored ${listed(s).len()} entries and ${lines.len() - 1} files")
-}

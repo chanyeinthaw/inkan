@@ -49,6 +49,13 @@ pub fn file_note(e: vault.Entry, field: str) -> Option<FileNote> {
 
 /// Encrypts `content`, stores it here to be sent, and adds it to an entry. Answers the file's id.
 pub fn add_file(mut s: vault.State, me: vault.Me, entry: str, name: str, content: [u8]) -> str needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let field = keep_file(name, content)?
+    s.set(me, entry, field)?
+    field.field["file:".len()..].clone()
+}
+
+/// Encrypts `content` and stores it here to be sent. Answers the field that gives it to an entry.
+pub fn keep_file(name: str, content: [u8]) -> vault.Text needs { Blobs, crypto.Crypto } fails { vault.Problem } {
     let (key, sealed) = try {
         let key = crypto.Crypto.random(32)?
         let sealed = crypto.Crypto.seal(key, content, std.bytes.of_str("blob"))?
@@ -57,10 +64,8 @@ pub fn add_file(mut s: vault.State, me: vault.Me, entry: str, name: str, content
     if sealed.len() > MAX_BLOB { fail vault.problem("Files can be up to 25 MB") }
     let blob = blob_id(sealed)?
     Blobs.put(blob, sealed)?
-    let file = vault.new_id()?
     let open = std.json.encode(FileNote { name: name.clone(), size: content.len(), blob })
-    s.set(me, entry, vault.Text { field: "file:$file", text: vault.base64(key), open: .Some(open) })?
-    file
+    vault.Text { field: "file:${vault.new_id()?}", text: vault.base64(key), open: .Some(open) }
 }
 
 /// The decrypted content of a file, from here or from the primary.

@@ -14,6 +14,8 @@ mod qr;
 mod socket;
 #[cfg(feature = "host")]
 mod sqlite;
+#[cfg(feature = "host")]
+mod zip;
 
 #[cfg(target_arch = "wasm32")]
 mod browser;

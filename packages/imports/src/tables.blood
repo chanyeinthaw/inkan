@@ -1,0 +1,128 @@
+/// Exports as tables. Programs name their columns differently, but there are only so many names.
+namespace imports
+
+/// A column's meaning.
+priv fn meaning(column: str) -> str {
+    match std.text.lower(column.trim()) {
+        "title" | "name" | "account" => "title",
+        "url" | "urls" | "website" | "web site" | "login_uri" => "url",
+        "username" | "login name" | "login_username" | "user name" => "username",
+        "password" | "login_password" => "password",
+        "note" | "notes" | "extra" | "comments" => "note",
+        "totp" | "otpauth" | "login_totp" | "otpurl" | "otpsecret" => "otp",
+        "folder" | "grouping" | "group" | "category" | "tags" | "vault" => "tag",
+        "fav" | "favorite" => "favourite",
+        "type" => "type",
+        "email" => "email",
+        "fields" => "fields",
+        _ => "",
+    }
+}
+
+/// Which program writes these columns.
+priv fn program_of(file: str, columns: Vec<str>) -> str {
+    let all = [std.text.lower(c.trim()) for c in columns]
+    if all.contains("grouping") && all.contains("extra") { return "lastpass" }
+    if all.contains("login_password") || all.contains("login_uri") { return "bitwarden" }
+    if all.contains("username2") || all.contains("otpurl") || all.contains("otpsecret") || all.contains("cc_number") { return "dashlane" }
+    if all.contains("createtime") || (all.contains("email") && all.contains("totp") && all.contains("type")) { return "proton-pass" }
+    if all.contains("login name") || (all.contains("group") && all.contains("last modified")) { return "keepass" }
+    if all.contains("archived") && all.contains("title") { return "1password" }
+    if all.contains("otpauth") && all.contains("title") { return "safari" }
+    if all.contains("password") && all.contains("url") && all.contains("name") { return "chrome" }
+    // Dashlane's other tables have little in common.
+    let name = last_part(file)
+    if name == "securenotes.csv" || name == "ids.csv" || name == "personalInfo.csv" { "dashlane" } else { "" }
+}
+
+priv fn read_table(mut found: Found, file: str, rows: Vec<Vec<str>>) {
+    if rows.is_empty() { return }
+    let app = program_of(file, rows[0])
+    if app.is_empty() { return }
+    found.app = app.clone()
+    let name = last_part(file)
+    for n in 1..rows.len() {
+        let d = Draft { kind: "login" }
+        let (type, email) = ("", "")
+        for i in 0..std.num.min(rows[0].len(), rows[n].len()) {
+            let value = rows[n][i]
+            if app == "dashlane" && (name == "ids.csv" || name == "personalInfo.csv" || rows[0].contains("cc_number")) { continue }
+            match meaning(rows[0][i]) {
+                "title" => d.title = value.clone(),
+                // Bitwarden joins several with commas.
+                "url" => if app == "bitwarden" { for u in value.split(",") { d.url(u) } } else { d.url(value) },
+                "username" => d.username = value.clone(),
+                "password" => d.put("password", value),
+                "note" => d.add_note(value),
+                "otp" => d.otp(value),
+                "tag" => for t in (if app == "1password" { value.split(";") } else { value.split("\n") }) { d.tag(t) },
+                "favourite" => d.is_favourite = value == "1" || std.text.lower(value) == "true",
+                "type" => type = value.clone(),
+                "email" => email = value.clone(),
+                // `name: value`, one per line.
+                "fields" => for line in value.lines() {
+                    let at = line.find(": ") catch { std.NotFound { .. } => continue }
+                    let (title, text) = (line[0..at].clone(), line[at + 2..].clone())
+                    d.custom(title, "hidden", text)
+                },
+                _ => if std.text.lower(rows[0][i]).starts_with("username") { d.custom("Username ${rows[0][i]["username".len()..]}", "text", value) } else if std.text.lower(rows[0][i]) == "archived" && std.text.lower(value) == "true" { d.tag("archived") },
+            }
+        }
+        if d.username.is_empty() { d.username = email } else if email != d.username { d.custom("Email", "text", email) }
+        if type == "note" || name == "securenotes.csv" { d.kind = "note" }
+        if app == "lastpass" && d.urls == ["http://sn"] { lastpass_note(mut d) }
+        if app == "dashlane" && d.title.is_empty() && d.fields.is_empty() { if !dashlane_row(mut found, mut d, name, rows[0], rows[n]) { continue } }
+        found.drafts.push(d)
+    }
+}
+
+/// LastPass keeps cards and others as notes that start with `NoteType:`.
+priv fn lastpass_note(mut d: Draft) {
+    d.kind = "note"
+    d.urls = []
+    let text = ""
+    for f in d.fields { if f.name == "note" { text = f.value.clone() } }
+    if !text.starts_with("NoteType:Credit Card") { return }
+    d.kind = "card"
+    d.fields = []
+    let is_note = false
+    for line in text.lines() {
+        if is_note { d.add_note(line); continue }
+        let at = line.find(":") catch { std.NotFound { .. } => continue }
+        let value = line[at + 1..].clone()
+        match line[0..at] {
+            "Name on Card" => d.put("holder", value),
+            "Type" => d.put("brand", value),
+            "Number" => d.put("number", value),
+            "Security Code" => d.put("cvv", value),
+            // April,2029
+            "Expiration Date" => { let p = value.split(","); if p.len() == 2 { d.put("expiry", expiry(p[0], p[1])) } },
+            "Notes" => { is_note = true; d.add_note(value) },
+            _ => {},
+        }
+    }
+}
+
+/// A row of Dashlane's cards, accounts, papers or addresses. Answers whether there is anything in it.
+priv fn dashlane_row(mut found: Found, mut d: Draft, file: str, columns: Vec<str>, row: Vec<str>) -> bool {
+    if !cell(columns, row, "cc_number").is_empty() {
+        d.kind = "card"
+        d.title = if cell(columns, row, "account_name").is_empty() { cell(columns, row, "name") } else { cell(columns, row, "account_name") }
+        if d.title.is_empty() { d.title = "Card" }
+        card(mut d, cell(columns, row, "account_holder"), "", cell(columns, row, "cc_number"), expiry(cell(columns, row, "expiration_month"), cell(columns, row, "expiration_year")), cell(columns, row, "code"))
+        d.add_note(cell(columns, row, "note"))
+        return true
+    }
+    d.kind = "note"
+    for i in 0..std.num.min(columns.len(), row.len()) { if !row[i].is_empty() { d.add_note("${spaced(columns[i].replace("_", " "))}: ${row[i]}") } }
+    if d.fields.is_empty() { return false }
+    d.title = "Dashlane"
+    for name in ["type", "name", "item_name", "account_name"] { if !cell(columns, row, name).is_empty() { d.title = cell(columns, row, name) } }
+    found.leave(if file == "ids.csv" { "Papers" } else if columns.contains("cc_number") { "Bank accounts" } else { "Identities" }, true)
+    true
+}
+
+priv fn cell(columns: Vec<str>, row: Vec<str>, name: str) -> str {
+    for i in 0..std.num.min(columns.len(), row.len()) { if columns[i] == name { return row[i].clone() } }
+    ""
+}

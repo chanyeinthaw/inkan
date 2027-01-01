@@ -1,0 +1,6 @@
+/// Reading what other password managers export.
+Package {
+    name: "imports"
+    src: "src"
+    deps: [Dep { name: "crypto" }, Dep { name: "logins", caps: [.Random] }, Dep { name: "sync" }, Dep { name: "vault" }]
+}

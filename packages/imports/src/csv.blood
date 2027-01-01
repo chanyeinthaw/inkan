@@ -1,0 +1,89 @@
+/// Tables of comma-separated values, and the XML of KeePass.
+namespace imports
+
+/// The rows of a table. Quoted values may hold commas, quotes and line ends.
+priv fn parse_csv(text: str) -> Vec<Vec<str>> {
+    let raw: [u8] = text
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell: Vec<u8> = []
+    let (is_quoted, has_any) = (false, false)
+    // Some programs start a file with a mark of its encoding.
+    let i: u64 = if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf { 3 } else { 0 }
+    while i < raw.len() {
+        let c = raw[i]
+        i += 1
+        if is_quoted {
+            if c != '"' { cell.push(c); continue }
+            if i < raw.len() && raw[i] == '"' { cell.push(c); i += 1; continue }
+            is_quoted = false
+            continue
+        }
+        if c == '"' && cell.is_empty() { is_quoted = true; has_any = true; continue }
+        if c == ',' {
+            row.push(std.text.from_utf8_lossy(std.mem.replace<Vec<u8>>(mut cell, [])))
+            has_any = true
+            continue
+        }
+        if c == '\r' { continue }
+        if c == '\n' {
+            if has_any || !cell.is_empty() {
+                row.push(std.text.from_utf8_lossy(std.mem.replace<Vec<u8>>(mut cell, [])))
+                rows.push(std.mem.replace<Vec<str>>(mut row, []))
+            }
+            has_any = false
+            continue
+        }
+        cell.push(c)
+        has_any = true
+    }
+    if has_any {
+        row.push(std.text.from_utf8_lossy(cell))
+        rows.push(row)
+    }
+    rows
+}
+
+/// An element with what is in it. Attributes say nothing that matters here.
+pub struct Xml { pub name: str, pub text: str = "", pub inside: Vec<Xml> = [] }
+
+pub fn Xml.at(x: Xml, name: str) -> str {
+    for i in x.inside { if i.name == name { return i.text.clone() } }
+    ""
+}
+
+/// The root element, or none when the text is no whole XML.
+priv fn parse_xml(text: str) -> Option<Xml> {
+    let raw: [u8] = text
+    let open: Vec<Xml> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] != '<' {
+            let from = i
+            while i < raw.len() && raw[i] != '<' { i += 1 }
+            if !open.is_empty() {
+                let last = open.len() - 1
+                open[last].text.push(unescape(std.text.from_utf8_lossy(raw[from..i])))
+            }
+            continue
+        }
+        let end = i
+        while end < raw.len() && raw[end] != '>' { end += 1 }
+        if end >= raw.len() { return .None }
+        let tag = std.text.from_utf8_lossy(raw[i + 1..end])
+        i = end + 1
+        if tag.starts_with("?") || tag.starts_with("!") { continue }
+        if !tag.starts_with("/") {
+            if open.len() > DEEPEST { return .None }
+            open.push(Xml { name: tag.split(" ")[0].replace("/", "") })
+            if !tag.ends_with("/") { continue }
+        }
+        let done = open.pop() catch { std.NotFound { .. } => return .None }
+        if open.is_empty() { return .Some(done) }
+        let last = open.len() - 1
+        open[last].inside.push(done)
+    }
+    .None
+}
+
+priv fn unescape(text: str) -> str { text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#xD;", "").replace("&#xA;", "\n").replace("&amp;", "&") }

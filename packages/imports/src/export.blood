@@ -1,0 +1,89 @@
+/// Entries for another password manager, as Bitwarden exports them, because most programs read that.
+namespace imports
+
+@derive(std.Json)
+priv struct OutField { priv name: str, priv value: str, priv type: u64, @std.Json(omit_empty) priv linkedId: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct OutUri { priv uri: str, @std.Json(omit_empty) priv r#match: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct OutLogin { priv username: str, priv password: str, priv totp: Option<str>, priv uris: Vec<OutUri> }
+
+@derive(std.Json)
+priv struct OutCard { priv cardholderName: str, priv brand: str, priv number: str, priv expMonth: str, priv expYear: str, priv code: str }
+
+@derive(Copy, std.Json)
+priv struct OutNote { priv type: u64 }
+
+@derive(std.Json)
+priv struct OutItem {
+    priv id: str
+    priv folderId: Option<str>
+    priv type: u64
+    priv name: str
+    priv notes: Option<str>
+    priv favorite: bool
+    priv fields: Vec<OutField>
+    @std.Json(omit_empty) priv login: Option<OutLogin> = .None
+    @std.Json(omit_empty) priv card: Option<OutCard> = .None
+    @std.Json(omit_empty) priv secureNote: Option<OutNote> = .None
+}
+
+@derive(std.Json)
+priv struct OutFolder { priv id: str, priv name: str }
+
+@derive(std.Json)
+priv struct Out { priv encrypted: bool, priv folders: Vec<OutFolder>, priv items: Vec<OutItem> }
+
+/// `values` holds the decrypted fields by `<entry>|<field>`. The first tag becomes the folder.
+pub fn to_bitwarden(entries: Vec<vault.Entry>, values: Map<str, str>) -> str {
+    let out = Out { encrypted: false, folders: [], items: [] }
+    for e in entries { out.items.push(out_item(mut out.folders, e, values)) }
+    std.json.encode(out)
+}
+
+priv fn out_item(mut folders: Vec<OutFolder>, e: vault.Entry, values: Map<str, str>) -> OutItem {
+    let tag = e.open("tags").split("\n")[0].trim().clone()
+    let folder: Option<str> = .None
+    if !tag.is_empty() {
+        for f in folders { if f.name == tag { folder = .Some(f.id.clone()) } }
+        if folder.is_none() {
+            folders.push(OutFolder { id: "folder-${folders.len() + 1}", name: tag })
+            folder = .Some(folders[folders.len() - 1].id.clone())
+        }
+    }
+    let kind = e.open("kind")
+    let note = text_in(values, e.id, "note")
+    let item = OutItem { id: e.id.clone(), folderId: folder, type: match kind { "login" => 1, "card" => 3, _ => 2 }, name: e.open("title"), notes: if note.is_empty() { .None } else { .Some(note) }, favorite: e.open("favourite") == "1", fields: [] }
+    let own: Vec<str> = match kind { "login" => ["password", "otp", "note"], "card" => ["holder", "number", "expiry", "cvv", "note"], _ => ["note"] }
+    match kind {
+        "login" => {
+            let otp = text_in(values, e.id, "otp")
+            item.login = .Some(OutLogin { username: e.open("username"), password: text_in(values, e.id, "password"), totp: if otp.is_empty() { .None } else { .Some(otp) }, uris: [out_uri(u.trim()) for u in e.open("urls").split("\n") if !u.trim().is_empty()] })
+        },
+        "card" => {
+            let until = text_in(values, e.id, "expiry").split("/")
+            item.card = .Some(OutCard { cardholderName: text_in(values, e.id, "holder"), brand: e.open("brand"), number: text_in(values, e.id, "number"), expMonth: until[0].trim().clone(), expYear: if until.len() == 2 { if until[1].trim().len() == 2 { "20${until[1].trim()}" } else { until[1].trim().clone() } } else { "" }, code: text_in(values, e.id, "cvv") })
+        },
+        _ => {
+            item.secureNote = .Some(OutNote { type: 0 })
+            if !e.open("username").is_empty() { item.fields.push(OutField { name: "Username", value: e.open("username"), type: 0 }) }
+        },
+    }
+    if !e.open("key").is_empty() { item.fields.push(OutField { name: "Key", value: e.open("key"), type: 0 }) }
+    for name in e.fields.keys() {
+        if own.contains(name) || name.starts_with("file:") || (vault.is_open_field(name) && !name.starts_with("x:")) { continue }
+        let title = if name.starts_with("x:") { name[2..].clone() } else if name.starts_with(vault.PART) { name[vault.PART.len()..].clone() } else { name.clone() }
+        let open = e.open(name)
+        if name.starts_with("x:") && open.starts_with("boolean:") { item.fields.push(OutField { name: title, value: open["boolean:".len()..].clone(), type: 2 }) } else if name.starts_with("x:") && open.starts_with("linked:") { item.fields.push(OutField { name: title, value: "", type: 3, linkedId: .Some(if open == "linked:password" { 101 } else { 100 }) }) } else if !text_in(values, e.id, name).is_empty() { item.fields.push(OutField { name: title, value: text_in(values, e.id, name), type: if open == "text" { 0 } else { 1 } }) }
+    }
+    item
+}
+
+priv fn out_uri(text: str) -> OutUri {
+    for m in [("host:", 1u64), ("exact:", 3u64), ("never:", 5u64)] { if text.starts_with(m.0) { return OutUri { uri: text[m.0.len()..].clone(), r#match: .Some(m.1) } } }
+    OutUri { uri: text.clone() }
+}
+
+priv fn text_in(values: Map<str, str>, entry: str, field: str) -> str { values.get_cloned("$entry|$field") ?? "" }

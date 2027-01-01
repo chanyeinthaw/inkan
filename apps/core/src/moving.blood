@@ -1,0 +1,76 @@
+/// Importing from other password managers, and backups.
+namespace core
+
+@derive(std.Json)
+priv struct FileAt { priv path: str }
+
+priv fn read_import(path: str) -> imports.Found needs { host.Ffi, std.sys.Fs } fails { vault.Problem } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read the file") }
+    let files = host.files_in(path, bytes) catch { host.Failure { .. } => fail vault.problem("The file is damaged") }
+    imports.read(files) catch { imports.Unreadable { message } => fail vault.Problem { message } }
+}
+
+/// What an import would add. Nothing changes yet.
+priv fn preview_import(q: FileAt) -> imports.Preview needs { host.Ffi, vault.Log, std.sys.Fs } fails { vault.Problem } {
+    let found = read_import(q.path)?
+    imports.plan(vault.load()?, found).preview(found)
+}
+
+@derive(std.Json)
+priv struct Imported { priv ids: Vec<str>, priv tag: str }
+
+priv fn add_import(q: FileAt) -> Imported needs { crypto.Crypto, host.Ffi, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let found = read_import(q.path)?
+    let s = vault.load()?
+    let out = Imported { ids: [], tag: found.app.clone() }
+    for d in imports.plan(s, found).fresh { out.ids.push(imports.add(mut s, me, d, found.app)?) }
+    out
+}
+
+@derive(std.Json)
+priv struct Ids { priv ids: Vec<str> }
+
+/// Puts what an import added into the trash.
+priv fn undo_import(q: Ids) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    for id in q.ids { if s.entries.contains(id) { s.set_trashed(me, id, true)? } }
+    Nothing {}
+}
+
+priv fn save_backup(q: FileAt) -> sync.Saved needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    sync.save_backup(mut s, me, q.path)?
+}
+
+/// `phrase` is for a backup that the keys of this device do not open: another vault's, or one from before a change of
+/// the phrase that this vault does not know.
+@derive(std.Json)
+priv struct BackupAt { priv path: str, priv keys: str, priv phrase: str = "" }
+
+@derive(std.Json)
+priv struct BackupInfo { priv is_open: bool, priv at: i64 = 0, priv is_same: bool = false, priv entries: u64 = 0, priv gone: u64 = 0, priv changed: u64 = 0 }
+
+priv fn open_backup(s: vault.State, me: vault.Me, q: BackupAt) -> Option<sync.Backup> needs { crypto.Crypto, vault.Log, std.sys.Fs } fails { vault.Problem } {
+    sync.open_backup(s, q.path, if q.phrase.is_empty() { keys_of(s, me, q.keys)? } else { vault.phrase_keys(q.phrase)? })?
+}
+
+priv fn read_backup(q: BackupAt) -> BackupInfo needs { crypto.Crypto, vault.Log, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    let .Some(b) = open_backup(s, me, q)? else { return BackupInfo { is_open: false } }
+    let r = b.compare(s)
+    BackupInfo { is_open: true, at: b.at, is_same: b.state.id == s.id, entries: b.entries(), gone: r.gone.len(), changed: r.changed }
+}
+
+@derive(Copy, std.Json)
+priv struct Returned { priv count: u64 }
+
+priv fn restore_backup(q: BackupAt) -> Returned needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let me = need_me()?
+    let s = vault.load()?
+    let .Some(b) = open_backup(s, me, q)? else { fail vault.problem("This phrase does not open the backup") }
+    Returned { count: b.restore(mut s, me)? }
+}

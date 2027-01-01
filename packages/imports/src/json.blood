@@ -1,0 +1,85 @@
+/// JSON whose shape is another program's, so nothing about it is sure.
+namespace imports
+
+pub enum Json {
+    Nothing,
+    Bool { is_true: bool },
+    Number { text: str },
+    Text { text: str },
+    List { items: Vec<Json> },
+    Object { names: Vec<str>, values: Vec<Json> },
+}
+
+priv const DEEPEST: u64 = 100
+
+priv fn parse_json(text: str) -> Option<Json> {
+    let raw: [u8] = text
+    let at: u64 = 0
+    json_value(raw, mut at, 0)
+}
+
+priv fn skip_space(raw: [u8], mut at: u64) { while at < raw.len() && (raw[at] == ' ' || raw[at] == '\n' || raw[at] == '\r' || raw[at] == '\t') { at += 1 } }
+
+priv fn json_value(raw: [u8], mut at: u64, depth: u64) -> Option<Json> {
+    skip_space(raw, mut at)
+    if at >= raw.len() || depth > DEEPEST { return .None }
+    let c = raw[at]
+    if c == '"' {
+        let text = std.json.get_str(raw, mut at) catch { std.json.Bad { .. } => return .None }
+        return .Some(.Text { text })
+    }
+    if c == '[' {
+        at += 1
+        let items: Vec<Json> = []
+        loop {
+            skip_space(raw, mut at)
+            if at >= raw.len() { return .None }
+            if raw[at] == ']' { at += 1; return .Some(.List { items }) }
+            if raw[at] == ',' { at += 1; continue }
+            let .Some(item) = json_value(raw, mut at, depth + 1) else { return .None }
+            items.push(item)
+        }
+    }
+    if c == '{' {
+        at += 1
+        let names: Vec<str> = []
+        let values: Vec<Json> = []
+        loop {
+            skip_space(raw, mut at)
+            if at >= raw.len() { return .None }
+            if raw[at] == '}' { at += 1; return .Some(.Object { names, values }) }
+            if raw[at] == ',' { at += 1; continue }
+            if raw[at] != '"' { return .None }
+            let name = std.json.get_str(raw, mut at) catch { std.json.Bad { .. } => return .None }
+            skip_space(raw, mut at)
+            if at >= raw.len() || raw[at] != ':' { return .None }
+            at += 1
+            let .Some(value) = json_value(raw, mut at, depth + 1) else { return .None }
+            names.push(name)
+            values.push(value)
+        }
+    }
+    let from = at
+    while at < raw.len() && raw[at] != ',' && raw[at] != ']' && raw[at] != '}' && raw[at] > ' ' { at += 1 }
+    match std.text.from_utf8_lossy(raw[from..at]) {
+        "true" => .Some(.Bool { is_true: true }),
+        "false" => .Some(.Bool { is_true: false }),
+        "null" => .Some(.Nothing),
+        word => if word.is_empty() { .None } else { .Some(.Number { text: word }) },
+    }
+}
+
+/// What is under a name, or nothing.
+pub fn Json.at(j: Json, name: str) -> Json {
+    if j is .Object { names, values } { for i in 0..names.len() { if names[i] == name { return values[i].clone() } } }
+    .Nothing
+}
+
+pub fn Json.has(j: Json, name: str) -> bool { if j is .Object { names, .. } { names.contains(name) } else { false } }
+
+pub fn Json.list(j: Json) -> Vec<Json> { match j { .List { items } => items.clone(), .Object { values, .. } => values.clone(), _ => [] } }
+
+/// Any single value as text. Empty for the others.
+pub fn Json.text(j: Json) -> str { match j { .Text { text } => text.clone(), .Number { text } => text.clone(), .Bool { is_true } => if is_true { "true" } else { "false" }, _ => "" } }
+
+pub fn Json.is_true(j: Json) -> bool { j is .Bool { is_true } && is_true }

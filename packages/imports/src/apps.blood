@@ -1,0 +1,260 @@
+/// The programs whose exports have a structure of their own.
+namespace imports
+
+// ---- Bitwarden: one JSON file, or a zip with that and the attachments ----
+
+priv fn read_bitwarden(mut found: Found, j: Json, files: Vec<File>) fails { Unreadable } {
+    if j.at("encrypted").is_true() { fail unreadable("This Bitwarden export is encrypted. Export it again as .json, not .json (Encrypted)") }
+    found.app = "bitwarden"
+    let names: Map<str, str> = Map.new()
+    for kind in ["folders", "collections"] { for f in j.at(kind).list() { names.insert(f.at("id").text(), f.at("name").text()) } }
+    for i in j.at("items").list() {
+        let type = i.at("type").text()
+        let d = Draft { kind: match type { "1" => "login", "3" => "card", _ => "note" }, title: i.at("name").text(), is_favourite: i.at("favorite").is_true() }
+        if names.get_cloned(i.at("folderId").text()) is .Some(name) { d.tag(name) }
+        for id in i.at("collectionIds").list() { if names.get_cloned(id.text()) is .Some(name) { d.tag(name) } }
+        match type {
+            "1" => {
+                let l = i.at("login")
+                d.username = l.at("username").text()
+                d.put("password", l.at("password").text())
+                d.otp(l.at("totp").text())
+                for u in l.at("uris").list() {
+                    let address = u.at("uri").text()
+                    // How Bitwarden matches: 0 the site, 1 its host, 2 the start, 3 all of it, 4 a pattern, 5 never.
+                    match u.at("match").text() { "1" => d.url("host:$address"), "3" => d.url("exact:$address"), "5" => d.url("never:$address"), _ => d.url(address) }
+                }
+                for _ in l.at("fido2Credentials").list() { found.leave("Passkeys", false) }
+            },
+            "3" => {
+                let c = i.at("card")
+                card(mut d, c.at("cardholderName").text(), c.at("brand").text(), c.at("number").text(), expiry(c.at("expMonth").text(), c.at("expYear").text()), c.at("code").text())
+            },
+            "4" => {
+                found.leave("Identities", true)
+                listed(mut d, i.at("identity"))
+            },
+            "5" => {
+                found.leave("SSH keys", true)
+                let k = i.at("sshKey")
+                d.custom("Private key", "hidden", k.at("privateKey").text())
+                d.custom("Public key", "text", k.at("publicKey").text())
+                d.custom("Fingerprint", "text", k.at("keyFingerprint").text())
+            },
+            _ => {},
+        }
+        d.add_note(i.at("notes").text())
+        for f in i.at("fields").list() {
+            let (name, value) = (f.at("name").text(), f.at("value").text())
+            match f.at("type").text() {
+                "1" => d.custom(name, "hidden", value),
+                "2" => d.custom(name, "boolean", if value == "true" { "true" } else { "false" }),
+                "3" => d.custom(name, "linked", if f.at("linkedId").text() == "101" { "password" } else { "username" }),
+                _ => d.custom(name, "text", value),
+            }
+        }
+        // The zip has them under `attachments/<item>/<name>`.
+        let folder = "attachments/${i.at("id").text()}/"
+        for f in files { if f.name.starts_with(folder) { d.files.push(File { name: last_part(f.name), bytes: f.bytes.clone() }) } }
+        found.drafts.push(d)
+    }
+}
+
+priv fn card(mut d: Draft, holder: str, brand: str, number: str, until: str, code: str) {
+    d.put("holder", holder)
+    d.put("brand", brand)
+    d.put("number", number)
+    d.put("expiry", until)
+    d.put("cvv", code)
+}
+
+/// Writes what an object has into the note, one line each.
+priv fn listed(mut d: Draft, j: Json) {
+    if j is .Object { names, values } { for i in 0..names.len() {
+        let value = values[i].text()
+        if !value.is_empty() { d.add_note("${spaced(names[i])}: $value") }
+    } }
+}
+
+/// `firstName` as `First name`.
+priv fn spaced(name: str) -> str {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(name) {
+        let is_capital = c >= 'A' && c <= 'Z'
+        if is_capital && !out.is_empty() { out.push(' ') }
+        out.push(if is_capital && !out.is_empty() { c + 32 } else if out.is_empty() && c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+// ---- 1Password: a .1pux file, which is a zip with `export.data` ----
+
+priv fn read_1password(mut found: Found, j: Json, files: Vec<File>) {
+    found.app = "1password"
+    for account in j.at("accounts").list() {
+        let vaults = account.at("vaults").list()
+        for v in vaults {
+            for i in v.at("items").list() {
+                let (about, details) = (i.at("overview"), i.at("details"))
+                let category = i.at("categoryUuid").text()
+                let d = Draft { kind: match category { "001" | "005" => "login", "002" => "card", "112" => "secret", _ => "note" }, title: about.at("title").text(), is_favourite: (std.text.parse_u64(i.at("favIndex").text()) ?? 0) > 0 }
+                if vaults.len() > 1 { d.tag(v.at("attrs").at("name").text()) }
+                for t in about.at("tags").list() { d.tag(t.text()) }
+                if i.at("state").text() == "archived" { d.tag("archived") }
+                for f in details.at("loginFields").list() {
+                    match f.at("designation").text() {
+                        "username" => d.username = f.at("value").text(),
+                        "password" => d.put("password", f.at("value").text()),
+                        _ => {},
+                    }
+                }
+                d.put("password", details.at("password").text())
+                if d.kind == "login" {
+                    d.url(about.at("url").text())
+                    for u in about.at("urls").list() { d.url(u.at("url").text()) }
+                }
+                if d.kind == "note" && category != "003" { found.leave(match category { "004" => "Identities", "006" => "Documents", "110" => "Servers", "114" => "SSH keys", _ => "Other items" }, true) }
+                for s in details.at("sections").list() { for f in s.at("fields").list() { take_1password(mut found, mut d, f, files) } }
+                let file = details.at("documentAttributes")
+                if file.has("documentId") { attach_1password(mut d, file, files) }
+                d.add_note(details.at("notesPlain").text())
+                found.drafts.push(d)
+            }
+        }
+    }
+}
+
+priv fn take_1password(mut found: Found, mut d: Draft, f: Json, files: Vec<File>) {
+    let (title, id) = (f.at("title").text(), f.at("id").text())
+    let .Object { names, values } = f.at("value") else { return }
+    if names.is_empty() { return }
+    let (kind, value) = (names[0].clone(), values[0].clone())
+    let text = match kind {
+        "email" => if value is .Object { .. } { value.at("email_address").text() } else { value.text() },
+        "date" => {
+            let s = std.text.parse_i64(value.text()) ?? i64.MAX
+            if s > -2_000_000_000 && s < 9_000_000_000 { std.time.format_rfc3339(std.time.Timestamp { ns: s * 1_000_000_000 })[0..10].clone() } else { value.text() }
+        },
+        // 202904 is April 2029.
+        "monthYear" => { let t = value.text(); if t.len() == 6 { expiry(t[4..], t[0..4]) } else { t } },
+        "address" => std.text.join([p.text() for p in value.list() if !p.text().is_empty()], ", "),
+        "sshKey" => value.at("privateKey").text(),
+        _ => value.text(),
+    }
+    if kind == "file" { return attach_1password(mut d, value, files) }
+    if kind == "passkey" { return found.leave("Passkeys", false) }
+    if kind == "totp" { return d.otp(text) }
+    if d.kind == "card" {
+        match id {
+            "cardholder" => return d.put("holder", text),
+            "type" => return d.put("brand", text),
+            "ccnum" => return d.put("number", text),
+            "cvv" => return d.put("cvv", text),
+            "expiry" => return d.put("expiry", text),
+            _ => {},
+        }
+    }
+    if d.kind == "secret" {
+        if id == "credential" { return d.put("value", text) }
+        if id == "username" { d.username = text; return }
+    }
+    d.custom(title, if kind == "concealed" || kind == "sshKey" { "hidden" } else { "text" }, text)
+}
+
+priv fn attach_1password(mut d: Draft, about: Json, files: Vec<File>) {
+    let start = "files/${about.at("documentId").text()}"
+    for f in files { if f.name.starts_with(start) { d.files.push(File { name: about.at("fileName").text(), bytes: f.bytes.clone() }) } }
+}
+
+// ---- Proton Pass: a zip with `Proton Pass/data.json` ----
+
+priv fn read_proton(mut found: Found, j: Json) {
+    found.app = "proton-pass"
+    let vaults = j.at("vaults").list()
+    for v in vaults {
+        for i in v.at("items").list() {
+            // 2 is in the trash.
+            if i.at("state").text() == "2" { continue }
+            let (data, c) = (i.at("data"), i.at("data").at("content"))
+            let type = data.at("type").text()
+            let d = Draft { kind: match type { "login" => "login", "creditCard" => "card", _ => "note" }, title: data.at("metadata").at("name").text(), is_favourite: i.at("pinned").is_true() }
+            if vaults.len() > 1 { d.tag(v.at("name").text()) }
+            match type {
+                "login" => {
+                    let (name, email) = (c.at("itemUsername").text(), c.at("itemEmail").text())
+                    d.username = if !name.is_empty() { name.clone() } else if !email.is_empty() { email.clone() } else { c.at("username").text() }
+                    if !name.is_empty() { d.custom("Email", "text", email) }
+                    d.put("password", c.at("password").text())
+                    d.otp(c.at("totpUri").text())
+                    for u in c.at("urls").list() { d.url(u.text()) }
+                    for _ in c.at("passkeys").list() { found.leave("Passkeys", false) }
+                },
+                "creditCard" => {
+                    // 2029-04, or 042029 from older versions.
+                    let until = c.at("expirationDate").text()
+                    let at = if until.len() == 7 { expiry(until[5..], until[0..4]) } else if until.len() == 6 { expiry(until[0..2], until[2..]) } else { until }
+                    card(mut d, c.at("cardholderName").text(), "", c.at("number").text(), at, c.at("verificationNumber").text())
+                    d.custom("PIN", "hidden", c.at("pin").text())
+                },
+                "note" => {},
+                "alias" => {
+                    found.leave("Aliases", true)
+                    d.add_note(i.at("aliasEmail").text())
+                },
+                _ => {
+                    found.leave(if type == "identity" { "Identities" } else { "Other items" }, true)
+                    listed(mut d, c)
+                },
+            }
+            d.add_note(data.at("metadata").at("note").text())
+            for f in data.at("extraFields").list() {
+                let value = f.at("data")
+                match f.at("type").text() {
+                    "totp" => d.otp(value.at("totpUri").text()),
+                    "hidden" => d.custom(f.at("fieldName").text(), "hidden", value.at("content").text()),
+                    _ => d.custom(f.at("fieldName").text(), "text", value.at("content").text()),
+                }
+            }
+            found.drafts.push(d)
+        }
+    }
+}
+
+// ---- KeePass: XML ----
+
+priv fn read_keepass(mut found: Found, root: Xml) {
+    found.app = "keepass"
+    for r in root.inside { if r.name == "Root" { for g in r.inside { if g.name == "Group" { keepass_group(mut found, g, "") } } } }
+}
+
+/// The groups inside the first one become tags.
+priv fn keepass_group(mut found: Found, group: Xml, tag: str) {
+    if group.at("Name") == "Recycle Bin" { return }
+    for x in group.inside {
+        if x.name == "Group" { keepass_group(mut found, x, x.at("Name")) }
+        if x.name != "Entry" { continue }
+        let d = Draft { kind: "login" }
+        d.tag(tag)
+        for t in x.at("Tags").replace(",", ";").split(";") { d.tag(t) }
+        for s in x.inside {
+            if s.name != "String" { continue }
+            let (key, value) = (s.at("Key"), s.at("Value"))
+            match key {
+                "Title" => d.title = value,
+                "UserName" => d.username = value,
+                "Password" => d.put("password", value),
+                "URL" => d.url(value),
+                "Notes" => d.add_note(value),
+                "otp" | "TimeOtp-Secret-Base32" | "TOTP Seed" => d.otp(value),
+                _ => d.custom(key, "text", value),
+            }
+        }
+        if x.inside.any({ i => i.name == "Binary" }) { found.leave("Files", false) }
+        found.drafts.push(d)
+    }
+}

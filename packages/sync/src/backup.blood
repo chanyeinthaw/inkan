@@ -1,0 +1,180 @@
+/// The whole vault in one encrypted file, which opens with the recovery phrase that counted
+/// when it was saved.
+///
+/// The first line is a `BackupHead`. Each line after it is a part in base64, sealed with the file's own key and the
+/// header `backup|<number>`, so that parts cannot change places. Part 0 is a `BackupBody`, and the others are its files.
+namespace sync
+
+/// `box` is the file's key locked to the vault's box of `epoch`, so that any device can save a backup but none can read
+/// one by itself.
+@derive(std.Json)
+priv struct BackupHead { priv inkan_backup: u64, priv at: i64, priv epoch: u64, priv box: str }
+
+@derive(std.Json)
+priv struct BackupBody { priv items: Vec<vault.Signed>, priv files: Vec<str> }
+
+/// A line of a backup from before they were encrypted.
+@derive(std.Json)
+priv struct OpenLine { @std.Json(omit_empty) priv items: Vec<vault.Signed> = [], @std.Json(omit_empty) priv base64: str = "" }
+
+priv const BACKUP: u64 = 2
+
+/// `missing` counts the files that were neither here nor on the primary.
+@derive(Copy, std.Json)
+pub struct Saved { pub entries: u64, pub files: u64, pub missing: u64 }
+
+priv fn crypto_problem(e: crypto.Failure) -> vault.Problem { vault.Problem { message: e.message.clone() } }
+
+priv fn living(s: vault.State) -> u64 {
+    let n: u64 = 0
+    for e in s.entries.values() { if !e.is_trashed() { n += 1 } }
+    n
+}
+
+/// Writes a new file at `path`. It never replaces one.
+pub fn save_backup(mut s: vault.State, me: vault.Me, path: str) -> Saved needs { Blobs, crypto.Crypto, vault.Log, Wire, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    fetch_files(mut s, me)?
+    let key = crypto.Crypto.random(32) catch { e => fail crypto_problem(e) }
+    let box = crypto.Crypto.lock(s.owners[s.epoch()].box, key, std.bytes.of_str("backup")) catch { e => fail crypto_problem(e) }
+    let head = BackupHead { inkan_backup: BACKUP, at: vault.now(), epoch: s.epoch(), box: vault.base64(box) }
+    let out = Saved { entries: living(s), files: 0, missing: 0 }
+    let body = BackupBody { items: [r.signed.clone() for r in vault.Log.rows()?], files: [] }
+    for blob in blobs_of(s) { if Blobs.get(blob)?.is_some() { body.files.push(blob.clone()) } else { out.missing += 1 } }
+    out.files = body.files.len()
+    let bad = vault.problem("Cannot write $path")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch { std.sys.IoError { kind, .. } => fail if kind == .Exists { vault.problem("$path exists already") } else { bad } }
+    let done: Option<()> = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(head)}\n"))?
+        std.sys.Fs.write_all(fd, std.bytes.of_str(part(key, 0, std.bytes.of_str(std.json.encode(body)))?))?
+        for i in 0..body.files.len() { std.sys.Fs.write_all(fd, std.bytes.of_str(part(key, i + 1, Blobs.get(body.files[i])? ?? [])?))? }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if done.is_none() {
+        std.sys.Fs.remove(path) ?? ()
+        fail bad
+    }
+    out
+}
+
+priv fn part(key: [u8], number: u64, data: [u8]) -> str needs { crypto.Crypto } fails { crypto.Failure } { "${vault.base64(crypto.Crypto.seal(key, data, std.bytes.of_str("backup|$number"))?)}\n" }
+
+/// An open backup. `keys` are the secrets for what is in it.
+pub struct Backup {
+    pub at: i64
+    pub state: vault.State
+    pub keys: vault.Keys
+    pub rows: Vec<vault.Row>
+    priv files: Vec<str>
+    priv lines: Vec<str>
+    priv key: Vec<u8>
+}
+
+/// Opens the backup at `path`, or answers none when `keys` are not those of its phrase. `s` is the vault of this
+/// device, if it has one: its keys open the backups from before its phrase was changed too.
+pub fn open_backup(s: vault.State, path: str, keys: vault.Keys) -> Option<Backup> needs { crypto.Crypto, std.sys.Fs } fails { vault.Problem } {
+    let unknown = vault.problem("This is not a backup of Inkan")
+    let text = std.sys.Fs.read_text(path) catch { _ => fail vault.problem("Cannot read the backup") }
+    let lines = [l.clone() for l in text.lines() if !l.is_empty()]
+    if lines.is_empty() { fail unknown }
+    let damaged = vault.problem("The backup is damaged")
+    if (try std.json.decode<OpenLine>(lines[0])).ok() is .Some(first) && !first.items.is_empty() {
+        let b = Backup { at: 0, state: vault.State.new(), keys: keys.clone(), rows: [], files: [], lines, key: [] }
+        b.take(first.items)?
+        return .Some(b)
+    }
+    let head = std.json.decode<BackupHead>(lines[0]) catch { std.json.Bad { .. } => fail unknown }
+    if head.inkan_backup != BACKUP { fail vault.problem("This backup is from a newer Inkan. Update first") }
+    if lines.len() < 2 { fail damaged }
+    let box = vault.unbase64(head.box)?
+    let older: Option<vault.Keys> = if !s.id.is_empty() && head.epoch < s.epoch() { (try s.keys_of(keys, head.epoch)).ok() } else { .None }
+    for k in [keys.clone(), older ?? keys.clone()] {
+        let .Some(key) = (try crypto.Crypto.unlock(k.vault, box, std.bytes.of_str("backup"))).ok() else { continue }
+        let b = Backup { at: head.at, state: vault.State.new(), keys: k.clone(), rows: [], files: [], lines: lines.clone(), key }
+        let inside = std.text.from_utf8_lossy(b.part(0)?)
+        let body = std.json.decode<BackupBody>(inside) catch { std.json.Bad { .. } => fail damaged }
+        // One that was only half copied has to say so before anything is restored.
+        if lines.len() != body.files.len() + 2 { fail damaged }
+        b.files = body.files.clone()
+        b.take(body.items)?
+        return .Some(b)
+    }
+    .None
+}
+
+pub fn Backup.part(b: Backup, number: u64) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    crypto.Crypto.open(b.key, vault.unbase64(b.lines[number + 1])?, std.bytes.of_str("backup|$number")) catch { _ => fail vault.problem("The backup is damaged") }
+}
+
+pub fn Backup.take(mut b: Backup, items: Vec<vault.Signed>) needs { crypto.Crypto } fails { vault.Problem } {
+    for signed in items {
+        let item = b.state.check(signed, true) catch { why => fail vault.problem("The backup is damaged: $why") }
+        b.state.apply(item)
+        b.rows.push(vault.Row { seq: 0, id: item.id.clone(), signed: signed.clone() })
+    }
+}
+
+pub fn Backup.entries(b: Backup) -> u64 { living(b.state) }
+
+/// Stores the files of a backup here. Answers how many.
+pub fn Backup.keep_files(b: Backup) -> u64 needs { Blobs, crypto.Crypto } fails { vault.Problem } {
+    let n: u64 = 0
+    for i in 1..b.lines.len() {
+        let bytes = if b.key.is_empty() { vault.unbase64(vault.read<OpenLine>(b.lines[i])?.base64)? } else { b.part(i)? }
+        let id = blob_id(bytes)?
+        if !b.key.is_empty() && id != b.files[i - 1] { fail vault.problem("The backup is damaged") }
+        Blobs.put(id, bytes)?
+        n += 1
+    }
+    n
+}
+
+/// What a backup would bring back into the vault of this device.
+pub struct Return { pub gone: Vec<str>, pub changed: u64 }
+
+/// Entries that the vault does not have anymore, or has in the trash, come back. All others stay as they are now.
+pub fn Backup.compare(b: Backup, s: vault.State) -> Return {
+    let out = Return { gone: [], changed: 0 }
+    for e in b.state.entries.values() {
+        if e.is_trashed() { continue }
+        let .Some(now) = s.entries.get_view(e.id) else {
+            // It may have come back before, as a new entry.
+            if !s.entries.values().any({ x => !x.is_trashed() && is_alike(x, e) }) { out.gone.push(e.id.clone()) }
+            continue
+        }
+        if now.is_trashed() { out.gone.push(e.id.clone()); continue }
+        let has_changed = false
+        for name in now.fields.keys() { if current_id(now, name) != current_id(e, name) { has_changed = true } }
+        if has_changed { out.changed += 1 }
+    }
+    out
+}
+
+priv fn current_id(e: vault.Entry, field: str) -> str {
+    let .Some(f) = e.fields.get_view(field) else { return "" }
+    if f.current() is .Some(v) { v.id.clone() } else { "" }
+}
+
+priv fn is_alike(a: vault.Entry, b: vault.Entry) -> bool { !["kind", "title", "username", "urls"].any({ f => a.open(f) != b.open(f) }) }
+
+/// Brings them back. Those that were erased become new entries, for which the values are encrypted again.
+pub fn Backup.restore(b: Backup, mut s: vault.State, me: vault.Me) -> u64 needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let gone = b.compare(s).gone
+    let _ = b.keep_files()?
+    for id in gone {
+        if s.entries.contains(id) { s.set_trashed(me, id, false)?; continue }
+        let .Some(e) = b.state.entries.get_cloned(id) else { continue }
+        let texts: Vec<vault.Text> = []
+        for name in e.fields.keys() {
+            // Which devices may read it by themselves is for the owner to say again.
+            if name == "trashed" || (name == "agents" && e.open(name).starts_with("unattended:")) { continue }
+            let .Some(f) = e.fields.get_view(name) else { continue }
+            let .Some(v) = f.current() else { continue }
+            if v.value.sealed.is_empty() {
+                let open = v.value.open ?? ""
+                if !open.is_empty() { texts.push(if vault.is_open_field(name) { vault.Text { field: name.clone(), text: open } } else { vault.Text { field: name.clone(), text: "", open: .Some(open) } }) }
+            } else { texts.push(vault.Text { field: name.clone(), text: b.state.reveal(.Some(b.keys.clone()), id, name, .None)?, open: v.value.open.clone() }) }
+        }
+        let _ = s.add(me, texts)?
+    }
+    gone.len()
+}

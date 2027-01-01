@@ -1,0 +1,23 @@
+/// Zip files, unpacked by `native/src/zip.rs`.
+namespace host
+
+/// The names and contents of all files in a zip.
+pub fn unzip(data: [u8]) -> Vec<(str, Vec<u8>)> needs { Ffi } fails { Failure } {
+    let raw = take_reply(Ffi.unzip(data))?
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at + 4 <= raw.len() {
+        let name_end = at + 4 + u32_at(raw, at).to_u64()
+        let end = name_end + 4 + u32_at(raw, name_end).to_u64()
+        out.push((std.text.from_utf8_lossy(raw.view_of()[at + 4..name_end]), raw.slice(name_end + 4, end)))
+        at = end
+    }
+    out
+}
+
+/// The files of an export: those in a zip, or the one at `path` itself.
+pub fn files_in(path: str, bytes: [u8]) -> Vec<imports.File> needs { Ffi } fails { Failure } {
+    if bytes.len() > 4 && bytes[0] == 'P' && bytes[1] == 'K' { return [imports.File { name: f.0.clone(), bytes: f.1.clone() } for f in unzip(bytes)?] }
+    let parts = path.split("/")
+    [imports.File { name: parts[parts.len() - 1].clone(), bytes: bytes.to_vec() }]
+}

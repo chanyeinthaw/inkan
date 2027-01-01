@@ -1,0 +1,135 @@
+/// What another password manager exported, as entries of a vault. Which program made a file shows in the file itself.
+namespace imports
+
+/// One file of an export, or the only one. Programs that export a zip have several.
+pub struct File { pub name: str, pub bytes: Vec<u8> }
+
+/// An entry that is not in the vault yet.
+pub struct Draft {
+    pub kind: str
+    pub title: str = ""
+    pub username: str = ""
+    pub urls: Vec<str> = []
+    pub tags: Vec<str> = []
+    pub is_favourite: bool = false
+    /// What is encrypted, and custom fields.
+    pub fields: Vec<vault.Plain> = []
+    pub files: Vec<File> = []
+}
+
+/// Something that the vault has no place for. `is_kept` when it became a note, and else it stays behind.
+@derive(std.Json)
+pub struct Left { pub what: str, pub count: u64, pub is_kept: bool }
+
+pub struct Found { pub app: str, pub drafts: Vec<Draft> = [], pub left: Vec<Left> = [] }
+
+/// Why a file cannot be read, for people.
+@derive(Eq, Show)
+pub struct Unreadable { pub message: str }
+
+priv fn unreadable(message: str) -> Unreadable { Unreadable { message: message.clone() } }
+
+pub fn read(files: Vec<File>) -> Found fails { Unreadable } {
+    for f in files {
+        let raw: [u8] = f.bytes
+        if raw.len() > 8 && raw[0] == 0x03 && raw[1] == 0xd9 && raw[2] == 0xa2 && raw[3] == 0x9a { fail unreadable("This is a KeePass database. In KeePass, export it as XML or CSV, and choose that file") }
+        if f.name.ends_with(".pgp") { fail unreadable("This Proton Pass export is encrypted. Export it again without a passphrase") }
+        if f.name.ends_with(".dash") { fail unreadable("This Dashlane export is encrypted. Export it again as CSV") }
+    }
+    let found = Found { app: "" }
+    for f in files {
+        let text = std.text.from_utf8_lossy(f.bytes)
+        let start = text.trim()
+        if start.starts_with("{") && (f.name.ends_with(".json") || f.name.ends_with(".data") || files.len() == 1) {
+            let .Some(j) = parse_json(text) else { fail unreadable("The file is damaged") }
+            if j.has("accounts") { read_1password(mut found, j, files) } else if j.has("vaults") { read_proton(mut found, j) } else if j.has("items") || j.has("encrypted") { read_bitwarden(mut found, j, files)? }
+        } else if start.contains("<KeePassFile>") {
+            let .Some(x) = parse_xml(text) else { fail unreadable("The file is damaged") }
+            read_keepass(mut found, x)
+        } else if f.name.ends_with(".csv") || files.len() == 1 { read_table(mut found, f.name, parse_csv(text)) }
+    }
+    if found.app.is_empty() { fail unreadable("Inkan does not know this file. Choose what Bitwarden, 1Password, LastPass, Dashlane, Proton Pass, KeePass, Chrome or Safari exported") }
+    for d in mut found.drafts { d.finish() }
+    found
+}
+
+pub fn Found.leave(mut f: Found, what: str, is_kept: bool) {
+    for l in mut f.left { if l.what == what { l.count += 1; return } }
+    f.left.push(Left { what: what.clone(), count: 1, is_kept })
+}
+
+/// Adds an encrypted field. Empty ones are nothing, and a second one of the same name becomes a custom field.
+pub fn Draft.put(mut d: Draft, name: str, value: str) {
+    if value.trim().is_empty() { return }
+    if d.fields.any({ f => f.name == name }) { return d.custom(name, "hidden", value) }
+    d.fields.push(vault.Plain { name: name.clone(), value: value.clone() })
+}
+
+pub fn Draft.custom(mut d: Draft, name: str, kind: str, value: str) {
+    if value.trim().is_empty() { return }
+    let clean = name.replace("\n", " ").trim().clone()
+    if clean.is_empty() { clean = "Field" }
+    let (at, n) = ("x:$clean", 2u64)
+    while d.fields.any({ f => f.name == at }) { at = "x:$clean $n"; n += 1 }
+    d.fields.push(vault.Plain { name: at, value: value.clone(), kind: kind.clone() })
+}
+
+/// A one-time code as an address, or as the bare secret that some programs keep.
+pub fn Draft.otp(mut d: Draft, text: str) {
+    if text.trim().is_empty() { return }
+    match try logins.parse(text) {
+        .Ok(otp) => match try logins.address(otp) { .Ok(address) => d.put("otp", address), .Err(_) => d.custom("One-time code", "hidden", text) },
+        // Not every program checks what people write there.
+        .Err(_) => d.custom("One-time code", "hidden", text),
+    }
+}
+
+pub fn Draft.url(mut d: Draft, text: str) { if !text.trim().is_empty() && !d.urls.contains(text.trim()) { d.urls.push(text.trim().clone()) } }
+
+/// Folders and tags, which are one per line in the vault.
+pub fn Draft.tag(mut d: Draft, text: str) {
+    let name = text.replace("\n", " ").trim().clone()
+    if !name.is_empty() && !d.tags.contains(name) { d.tags.push(name) }
+}
+
+/// A note gathers what has no field. It stays the only one.
+pub fn Draft.add_note(mut d: Draft, line: str) {
+    if line.trim().is_empty() { return }
+    for f in mut d.fields { if f.name == "note" { f.value.push("\n$line"); return } }
+    d.fields.push(vault.Plain { name: "note", value: line.clone() })
+}
+
+pub fn Draft.finish(mut d: Draft) {
+    d.title = d.title.replace("\n", " ").trim().clone()
+    d.username = d.username.replace("\n", " ").trim().clone()
+    if d.title.is_empty() && !d.urls.is_empty() { d.title = logins.host(d.urls[0]) }
+    if d.title.is_empty() { d.title = if d.username.is_empty() { "Untitled" } else { d.username.clone() } }
+}
+
+/// What an entry has in the open, by which one that is in the vault already is found.
+pub fn mark_of(kind: str, title: str, username: str, url: str) -> str { std.text.lower("$kind\n${title.trim()}\n${username.trim()}\n${if url.is_empty() { "" } else { logins.host(url) }}") }
+
+pub fn Draft.mark(d: Draft) -> str { mark_of(d.kind, d.title, d.username, if d.urls.is_empty() { "" } else { d.urls[0] }) }
+
+/// The fields to write, with `tag` beside the draft's own.
+pub fn Draft.texts(d: Draft, tag: str) -> Vec<vault.Text> {
+    let out: Vec<vault.Text> = [vault.text_of("kind", d.kind, ""), vault.text_of("title", d.title, "")]
+    let tags = [t.clone() for t in d.tags]
+    if !tags.contains(tag) { tags.push(tag.clone()) }
+    for f in [("username", d.username.clone()), ("urls", std.text.join(d.urls, "\n")), ("tags", std.text.join(tags, "\n")), ("favourite", if d.is_favourite { "1" } else { "" })] {
+        if !f.1.is_empty() { out.push(vault.text_of(f.0, f.1, "")) }
+    }
+    for f in d.fields { out.push(vault.text_of(f.name, f.value, f.kind)) }
+    out
+}
+
+/// `2027`, `27` and a month in digits or words as `04/27`.
+priv fn expiry(month: str, year: str) -> str {
+    let names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let m = std.text.parse_u64(month.trim()) ?? 0
+    let lower = std.text.lower(month.trim())
+    for i in 0..12u64 { if lower.starts_with(names[i]) { m = i + 1 } }
+    let y = year.trim()
+    if m == 0 || m > 12 || y.len() < 2 || !y.is_char_boundary(y.len() - 2) { return "${month.trim()} $y".trim().clone() }
+    "${if m < 10 { "0" } else { "" }}$m/${y[y.len() - 2..]}"
+}

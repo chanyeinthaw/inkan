@@ -1,0 +1,38 @@
+/// Putting what was exported elsewhere into the vault.
+namespace imports
+
+/// What an import adds, and how many entries it leaves out because the vault has them.
+pub struct Plan { pub fresh: Vec<Draft>, pub already: u64 }
+
+pub fn plan(s: vault.State, found: Found) -> Plan {
+    let known: Set<str> = Set.new()
+    for e in s.entries.values() { if !e.is_trashed() { let _ = known.insert(mark_of(e.open("kind"), e.open("title"), e.open("username"), e.open("urls").split("\n")[0])) } }
+    let out = Plan { fresh: [], already: 0 }
+    for d in found.drafts { if known.contains(d.mark()) { out.already += 1 } else { out.fresh.push(d.clone()) } }
+    out
+}
+
+/// Adds one entry, with `tag` beside its own tags. Answers its id. Any device may do this.
+pub fn add(mut s: vault.State, me: vault.Me, d: Draft, tag: str) -> str needs { sync.Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let texts = d.texts(tag)
+    for f in d.files { texts.push(sync.keep_file(f.name, f.bytes)?) }
+    s.add(me, texts)?
+}
+
+/// What an app shows before it adds anything.
+@derive(std.Json)
+pub struct Preview { pub app: str, pub logins: u64, pub cards: u64, pub secrets: u64, pub notes: u64, pub files: u64, pub already: u64, pub left: Vec<Left> }
+
+pub fn Plan.preview(p: Plan, found: Found) -> Preview {
+    let out = Preview { app: found.app.clone(), logins: 0, cards: 0, secrets: 0, notes: 0, files: 0, already: p.already, left: found.left.clone() }
+    for d in p.fresh {
+        match d.kind { "login" => out.logins += 1, "card" => out.cards += 1, "secret" => out.secrets += 1, _ => out.notes += 1 }
+        out.files += d.files.len()
+    }
+    out
+}
+
+/// What people call the program.
+pub fn title_of(app: str) -> str {
+    match app { "bitwarden" => "Bitwarden", "1password" => "1Password", "lastpass" => "LastPass", "dashlane" => "Dashlane", "proton-pass" => "Proton Pass", "keepass" => "KeePass", "safari" => "Safari", _ => "Chrome" }
+}

@@ -39,6 +39,12 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wi
                         sweep(std.path.join(dir, "blobs"))?
                         done
                     },
+                    "import.read" => encode(preview_import(read(input)?)?),
+                    "import.add" => encode(add_import(read(input)?)?),
+                    "import.undo" => encode(undo_import(read(input)?)?),
+                    "backup.save" => encode(save_backup(read(input)?)?),
+                    "backup.read" => encode(read_backup(read(input)?)?),
+                    "backup.restore" => encode(restore_backup(read(input)?)?),
                     "file.add" => encode(add_file(read(input)?)?),
                     "file.open" => encode(open_file(read(input)?)?),
                     "icon.fetch" => encode(site_icon(read(input)?)?),

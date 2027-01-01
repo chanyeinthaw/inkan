@@ -12,6 +12,7 @@ Package {
         Dep { name: "logins", caps: [.Random] }
         Dep { name: "native", allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "imports", caps: [.Random] }
         Dep { name: "logs", caps: [.Clock, .Fs] }
         Dep { name: "sync" }
         Dep { name: "vault" }

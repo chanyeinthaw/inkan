@@ -62,6 +62,12 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `entry.rollback` | `id`, `field`, `version` | `{}`. Also settles a conflict |
 | `file.add` ⇅ | `id`, `path`, `name` | `{ file }` |
 | `file.open` ⇅ | `id`, `file`, `keys` | `{ path }`, decrypted in the app's temporary folder. The app deletes it after showing it |
+| `import.read` | `path` | What the export of another password manager would add: `{ app, logins, cards, secrets, notes, files, already, left }`. `already` counts those that the vault has. `left` lists `{ what, count, is_kept }`, kept as a note or left behind |
+| `import.add` | `path` | `{ ids, tag }`. Adds them, tagged with the app's name |
+| `import.undo` | `ids` | Puts them in the trash |
+| `backup.save` ⇅ | `path` | `{ entries, files, missing }`. Writes one encrypted file, which the recovery phrase opens |
+| `backup.read` | `path`, `keys`, `phrase?` | `{ is_open, at, is_same, entries, gone, changed }`. `gone` come back with `backup.restore`, `changed` stay as they are now. Without `is_open`, ask for the phrase |
+| `backup.restore` | `path`, `keys`, `phrase?` | `{ count }` |
 | `file.remove` | `id`, `file` | `{}` |
 | `icon.fetch` ⇅ | `host` | `{ path }`, the PNG of a website's icon in the vault's folder, or empty when it has none. The primary finds it, so the site does not learn who asks |
 
