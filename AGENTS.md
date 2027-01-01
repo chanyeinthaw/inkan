@@ -29,6 +29,7 @@
 - `logs` writes `.ndjson` files for debugging: `server`, `cli` and `keeper` in `~/.inkan/data/logs`, `app` in the apps' folders. Nothing secret goes in, see `logs.blood`.
 - `commands` is the whole program, for `apps/cli` and the Mac app. The keeper (`keeper.blood`) is the process that holds approved keys in memory.
 - What comes from outside must not trap: check sizes, indexes and numbers first, because Blood ends the program.
+- `skills/inkan` teaches agents to use `inkan`. Change it together with the commands.
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler. Copy it again when the compiler changes.
 
 ## Interface
