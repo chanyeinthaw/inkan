@@ -72,6 +72,7 @@ final class Vault {
                     try? await core.sync { self.progress = $0 }
                     progress = nil
                     await refresh()
+                    Task { [core] in try? await WeeklyFolder.save(core) }
                 }
                 await refreshRequests()
                 do { try await hear() } catch {

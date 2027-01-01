@@ -32,7 +32,25 @@ pub fn Plan.preview(p: Plan, found: Found) -> Preview {
     out
 }
 
-/// What people call the program.
+/// A program that exports can come from, and how to get one.
+@derive(std.Json)
+pub struct Program { pub id: str, pub title: str, pub steps: Vec<str> }
+
+pub fn programs() -> Vec<Program> {
+    let all = [
+        ("bitwarden", "Bitwarden", "Open the web vault\nTools › Export\nChoose .json, or .zip for attachments too"),
+        ("1password", "1Password", "Open the app on a computer\nFile › Export\nChoose 1PUX"),
+        ("lastpass", "LastPass", "Open the web vault\nAdvanced Options › Export\nSave the CSV file"),
+        ("dashlane", "Dashlane", "Open the web app\nSettings › Export Data\nChoose CSV"),
+        ("proton-pass", "Proton Pass", "Open the web app\nSettings › Export\nChoose JSON without encryption"),
+        ("keepass", "KeePass", "File › Export\nChoose KeePass XML 2.x\nIn KeePassXC: Database › Export › CSV"),
+        ("chrome", "Chrome", "Open Google Password Manager\nSettings › Export Passwords"),
+        ("safari", "Safari", "Open the Passwords app on a Mac\nFile › Export All Passwords"),
+    ]
+    [Program { id: p.0.clone(), title: p.1.clone(), steps: p.2.split("\n") } for p in all]
+}
+
 pub fn title_of(app: str) -> str {
-    match app { "bitwarden" => "Bitwarden", "1password" => "1Password", "lastpass" => "LastPass", "dashlane" => "Dashlane", "proton-pass" => "Proton Pass", "keepass" => "KeePass", "safari" => "Safari", _ => "Chrome" }
+    for p in programs() { if p.id == app { return p.title.clone() } }
+    app.clone()
 }

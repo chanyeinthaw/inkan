@@ -53,8 +53,34 @@ pub fn save_backup(mut s: vault.State, me: vault.Me, path: str) -> Saved needs {
         std.sys.Fs.remove(path) ?? ()
         fail bad
     }
+    vault.Log.set_note(LAST, "${head.at}")?
     out
 }
+
+/// The note of when this device saved a backup last.
+priv const LAST: str = "backup"
+priv const WEEK_MS: i64 = 604_800_000
+priv const KEEP_BACKUPS: u64 = 8
+
+/// When this device saved a backup last, or 0.
+pub fn last_backup() -> i64 needs { vault.Log } fails { vault.Problem } { std.text.parse_i64(vault.Log.note(LAST)? ?? "") ?? 0 }
+
+/// Saves a backup in `folder` when the last one is a week old, and deletes its own old ones but the newest eight.
+/// Answers whether it saved one.
+pub fn save_weekly(mut s: vault.State, me: vault.Me, folder: str) -> bool needs { Blobs, crypto.Crypto, vault.Log, Wire, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    if last_backup()? + WEEK_MS > vault.now() { return false }
+    let name = "Inkan ${std.time.format_rfc3339(std.sys.Clock.wall())[0..10]}.inkan"
+    let path = std.path.join(folder, name)
+    if std.sys.Fs.exists(path) ?? false { vault.Log.set_note(LAST, "${vault.now()}")?; return false }
+    let _ = save_backup(mut s, me, path)?
+    let old = [f.name.clone() for f in (try std.sys.Fs.list(folder)).ok() ?? [] if is_weekly(f.name)]
+    old.sort()
+    if old.len() > KEEP_BACKUPS { for i in 0..old.len() - KEEP_BACKUPS { std.sys.Fs.remove(std.path.join(folder, old[i])) ?? () } }
+    true
+}
+
+/// `Inkan 2027-01-01.inkan`
+priv fn is_weekly(name: str) -> bool { name.len() == 22 && name.starts_with("Inkan 2") && name.ends_with(".inkan") }
 
 priv fn part(key: [u8], number: u64, data: [u8]) -> str needs { crypto.Crypto } fails { crypto.Failure } { "${vault.base64(crypto.Crypto.seal(key, data, std.bytes.of_str("backup|$number"))?)}\n" }
 

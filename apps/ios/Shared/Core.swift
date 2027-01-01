@@ -120,6 +120,23 @@ nonisolated struct Core: Sendable {
 
     func removeFile(_ id: String, _ file: String) async throws { try await run("file.remove", ["id": id, "file": file]) }
 
+    // MARK: Import and backup
+
+    func programs() async throws -> [ImportProgram] { try await call("import.programs") }
+    func readImport(_ file: URL) async throws -> ImportPreview { try await call("import.read", ["path": file.path]) }
+    func addImport(_ file: URL) async throws -> Imported { try await call("import.add", ["path": file.path]) }
+    func undoImport(_ ids: [String]) async throws { try await run("import.undo", ["ids": ids]) }
+
+    @discardableResult
+    func saveBackup(to file: URL) async throws -> SavedBackup { try await call("backup.save", ["path": file.path]) }
+    /// When the last one was saved. With a folder, saves one there if that was a week ago.
+    func weeklyBackup(in folder: URL?) async throws -> Date? {
+        let last: LastBackup = try await call("backup.weekly", ["path": folder?.path ?? ""])
+        return last.at == .init(timeIntervalSince1970: 0) ? nil : last.at
+    }
+    func readBackup(_ file: URL, keys: String, phrase: String = "") async throws -> BackupInfo { try await call("backup.read", ["path": file.path, "keys": keys, "phrase": phrase]) }
+    func restoreBackup(_ file: URL, keys: String, phrase: String = "") async throws { let _: Nothing = try await call("backup.restore", ["path": file.path, "keys": keys, "phrase": phrase]) }
+
     // MARK: Tools
 
     func generate(length: Int, hasNumbers: Bool, hasSymbols: Bool, avoidsLookalikes: Bool = false, minNumbers: Int = 1, minSymbols: Int = 1) async throws -> String {
@@ -184,6 +201,7 @@ nonisolated struct Core: Sendable {
     }
 
     private struct Synced: Decodable { let hasMore: Bool, progress: Progress }
+    private struct LastBackup: Decodable { let at: Date }
     private struct Words: Decodable { let words: [String] }
     private struct Keyed: Decodable { let keys: String }
     private struct Changed: Decodable { let hasChanged: Bool }

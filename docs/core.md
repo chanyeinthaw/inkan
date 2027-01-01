@@ -66,6 +66,8 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `import.add` | `path` | `{ ids, tag }`. Adds them, tagged with the app's name |
 | `import.undo` | `ids` | Puts them in the trash |
 | `backup.save` ⇅ | `path` | `{ entries, files, missing }`. Writes one encrypted file, which the recovery phrase opens |
+| `import.programs` | | `[{ id, title, steps }]`: where exports can come from, and how to get one |
+| `backup.weekly` ⇅ | `path` | `{ at, has_saved }`. Saves a backup in the folder when the last is a week old. With an empty `path` it only says when that was |
 | `backup.read` | `path`, `keys`, `phrase?` | `{ is_open, at, is_same, entries, gone, changed }`. `gone` come back with `backup.restore`, `changed` stay as they are now. Without `is_open`, ask for the phrase |
 | `backup.restore` | `path`, `keys`, `phrase?` | `{ count }` |
 | `file.remove` | `id`, `file` | `{}` |

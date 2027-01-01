@@ -48,6 +48,8 @@ struct Pages<First: View>: View {
                     case .unattended: UnattendedPage()
                     case .trash: TrashPage()
                     case .settings: SettingsPage()
+                    case .backup: BackupPage()
+                    case .importing: ImportPage()
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)

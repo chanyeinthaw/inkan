@@ -171,3 +171,30 @@ nonisolated struct Progress: Codable, Hashable {
     var share: Double { total == 0 ? 0 : Double(done) / Double(total) }
     var text: String { total == 0 ? " " : "\(done.formatted()) of \(total.formatted())" }
 }
+
+// MARK: Import and backup
+
+nonisolated struct ImportProgram: Codable, Identifiable, Hashable {
+    let id: String, title: String, steps: [String]
+}
+
+/// What an export would add.
+nonisolated struct ImportPreview: Codable, Hashable {
+    nonisolated struct Left: Codable, Hashable { let what: String, count: Int, isKept: Bool }
+    let app: String
+    let logins: Int, cards: Int, secrets: Int, notes: Int, files: Int, already: Int
+    let left: [Left]
+    var total: Int { logins + cards + secrets + notes }
+}
+
+nonisolated struct Imported: Codable { let ids: [String], tag: String }
+nonisolated struct SavedBackup: Codable { let entries: Int, files: Int, missing: Int }
+
+/// What a backup holds, and what it would bring back.
+nonisolated struct BackupInfo: Codable, Hashable {
+    /// False when it needs another phrase than this vault's.
+    let isOpen: Bool
+    var at = Date.distantPast
+    var isSame = false
+    var entries = 0, gone = 0, changed = 0
+}

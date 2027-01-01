@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension Request {
-    var title: String { want == .vault ? "Turn On PIN" : titles.joined(separator: ", ") }
+    var title: String { want == .vault ? "Turn On PIN" : titles.count > 3 ? "\(titles.count) Entries" : titles.joined(separator: ", ") }
 }
 
 /// A request with the seal beside it, as it waits.

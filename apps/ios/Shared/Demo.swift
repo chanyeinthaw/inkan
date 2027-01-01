@@ -123,6 +123,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             try files[file.id]?.write(to: path, options: .completeFileProtection)
             return try json(["path": path.path])
         case "file.remove": stored[try index(id)].entry.files.removeAll { $0.id == text("file") }
+        case "import.programs":
+            return try json([ImportProgram(id: "bitwarden", title: "Bitwarden", steps: ["Open the web vault", "Tools › Export", "Choose .json, or .zip for attachments too"])] + [("1password", "1Password"), ("lastpass", "LastPass"), ("dashlane", "Dashlane"), ("proton-pass", "Proton Pass"), ("keepass", "KeePass"), ("chrome", "Chrome"), ("safari", "Safari")].map { ImportProgram(id: $0.0, title: $0.1, steps: ["Export"]) })
+        case "import.read": return try json(ImportPreview(app: "bitwarden", logins: 214, cards: 6, secrets: 0, notes: 31, files: 4, already: 12, left: [.init(what: "Identities", count: 3, isKept: true), .init(what: "Passkeys", count: 2, isKept: false)]))
+        case "import.add": return try json(Imported(ids: (0..<251).map(String.init), tag: "bitwarden"))
+        case "import.undo", "backup.restore": break
+        case "backup.save":
+            try Data("demo".utf8).write(to: URL(filePath: text("path")))
+            return try json(SavedBackup(entries: 9, files: 1, missing: 0))
+        case "backup.weekly": return try json(["at": Date.now.addingTimeInterval(-90000)])
+        case "backup.read": return try json(BackupInfo(isOpen: true, at: .now.addingTimeInterval(-900000), isSame: true, entries: 248, gone: 5, changed: 9))
         case "generate": return try json(["password": generate(input)])
         case "passphrase": return try json(["password": ["orbit", "velvet", "canoe", "amber", "ladder"].shuffled().prefix(input["count"] as? Int ?? 5).joined(separator: input["separator"] as? String ?? "-")])
         case "generator.keep": made.insert((PastPassword(id: Self.id(), at: .now), text("password")), at: 0)

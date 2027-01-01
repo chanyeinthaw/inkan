@@ -43,6 +43,8 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wi
                     "import.add" => encode(add_import(read(input)?)?),
                     "import.undo" => encode(undo_import(read(input)?)?),
                     "backup.save" => encode(save_backup(read(input)?)?),
+                    "import.programs" => encode(imports.programs()),
+                    "backup.weekly" => encode(weekly_backup(read(input)?)?),
                     "backup.read" => encode(read_backup(read(input)?)?),
                     "backup.restore" => encode(restore_backup(read(input)?)?),
                     "file.add" => encode(add_file(read(input)?)?),

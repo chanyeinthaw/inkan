@@ -77,6 +77,10 @@ struct SettingsPage: View {
                 Card { Button { isChanging = true } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain) }
             }
             Card {
+                NavigationLink(value: Navigator.Page.backup) { Line(label: "Backup") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                NavigationLink(value: Navigator.Page.importing) { Line(label: "Import Passwords") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+            }
+            Card {
                 Line("Version", Bundle.main.object(forInfoDictionaryKey: "InkanVersion") as? String ?? "")
                 if FileManager.default.fileExists(atPath: vault.core.log.path) {
                     ShareLink(item: vault.core.log) { Line(label: "Share Log") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)

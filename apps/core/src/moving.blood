@@ -45,6 +45,19 @@ priv fn save_backup(q: FileAt) -> sync.Saved needs { crypto.Crypto, sync.Blobs, 
     sync.save_backup(mut s, me, q.path)?
 }
 
+@derive(Copy, std.Json)
+priv struct LastBackup { priv at: i64, priv has_saved: bool = false }
+
+/// Saves one in the folder at `path` when the last is a week old. Without a path it only says when that was.
+priv fn weekly_backup(q: FileAt) -> LastBackup needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let has_saved = if q.path.is_empty() { false } else {
+        let me = need_me()?
+        let s = vault.load()?
+        sync.save_weekly(mut s, me, q.path)?
+    }
+    LastBackup { at: sync.last_backup()?, has_saved }
+}
+
 /// `phrase` is for a backup that the keys of this device do not open: another vault's, or one from before a change of
 /// the phrase that this vault does not know.
 @derive(std.Json)
