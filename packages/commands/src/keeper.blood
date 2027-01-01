@@ -151,7 +151,7 @@ priv fn serve_orders() needs { host.Local, Held, std.sys.Clock } {
 priv const FORGET_MS: u64 = 60_000
 
 /// Drops keys whose approval the owner ended, and all when this computer left the vault. Ends when nothing is kept, or
-/// when its socket was removed, because then nobody can ask it anything. While the primary cannot be reached,
+/// when its socket was removed, because then nobody can ask it anything. While no meeting point can be reached,
 /// keys stay until their time is over.
 priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
@@ -171,7 +171,7 @@ priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held
                         if t.is_active(vault.now()) { let _ = Held.answer(.Refresh { request: t.request.id.clone(), until: t.until() }, now) }
                         else { ended.push(t.request.id.clone()) }
                     }
-                    if ended.is_empty() { news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)? }
+                    if ended.is_empty() { news = sync.wait_news(h.s, h.me, news, FORGET_MS)? }
                     ended
                 }
             }

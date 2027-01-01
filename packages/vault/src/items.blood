@@ -5,9 +5,11 @@ namespace vault
 @derive(Eq, std.Json)
 pub struct Signed { pub text: str, pub sig: str }
 
-/// `by` is a device, or `OWNER`. `epoch` says which owner key signed it.
+/// `by` is a device, or `OWNER`. What the owner does, an approver signs with its own key, and `own` is that device. Only
+/// where there is none yet, the phrase itself signs. `phrase` is the item that made the phrase which counted then. Items
+/// from before phrases had that name only have its number, in `epoch`.
 @derive(std.Json)
-pub struct Item { pub id: str, pub vault: str, pub by: str, pub epoch: u64 = 0, pub body: Body }
+pub struct Item { pub id: str, pub vault: str, pub by: str, pub epoch: u64 = 0, @std.Json(omit_empty) pub phrase: str = "", @std.Json(omit_empty) pub own: str = "", pub body: Body }
 
 pub const OWNER: str = "owner"
 
@@ -18,9 +20,25 @@ pub struct Standby { pub device: str, pub url: str }
 @std.Json(tag: "type", rename_all: "lowercase")
 pub enum Body {
     Genesis { owner: str, box: str }
-    Epoch { next: u64, owner: str, box: str, previous: str, approvers: Vec<Lock> }
+    /// A changed phrase, which only an approver's own key can sign. `approvers` have its secrets, and `previous` those of
+    /// the phrase before it. `kept` are the items that the phrase before it signed until then. What it signs later does
+    /// not count.
+    Epoch { next: u64, owner: str, box: str, previous: str, approvers: Vec<Lock>, kept: Option<Vec<str>> = .None, at: i64 = 0 }
+    /// Ends a phrase that was made apart from the one that counts. `lock` holds its secrets for the one that counts, and
+    /// `kept` are the items that it signed.
+    Merge { loser: str, lock: str, kept: Vec<str> }
     Device { device: str, name: str, kind: str, sign: str, box: str, approver: bool }
     Remove { device: str }
+    /// The public keys that an approver made for itself, whose secrets only Touch ID or Face ID opens. `proof` is the
+    /// signature of a phrase, which shows that the owner was there.
+    Own { at: i64, sign: str, box: str, proof: str }
+    /// The secrets of the phrase that `name` names, for the own key of the approver `device`.
+    Hold { device: str, name: str, lock: str }
+    /// A device has the phrase that the item `phrase` made. Each says so once.
+    Ack { phrase: str }
+    /// A computer that devices sync and ask through, which answers at `url`, or does not anymore when that is empty.
+    Point { at: i64, device: str, url: str, rank: i64, is_on: bool }
+    /// From before there were several. Its computers are points until a `Point` says otherwise.
     Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }
     Add { at: i64, fields: Vec<FirstValue> }
     Set { entry: str, field: str, at: i64, base: Vec<str>, value: Value }

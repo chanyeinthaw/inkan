@@ -30,7 +30,6 @@ const readIds = json(Schema.Array(Schema.String))
 const readRows = json(
   Schema.Array(
     Schema.Struct({
-      seq: Schema.Finite,
       id: Schema.String,
       text: Schema.String,
       sig: Schema.String,
@@ -62,10 +61,11 @@ async function callWire(input: string) {
 const services = new Map<string, (input: string) => Promise<unknown>>([
   ['log.rows', () => database.rows()],
   ['log.get', input => database.row(readText(input))],
-  ['log.is_settled', input => database.isSettled(readText(input))],
+  ['log.last', () => database.last()],
+  ['log.unsent', () => database.unsent()],
   ['log.put', input => database.put(readRows(input))],
   ['log.remove', input => database.remove(readIds(input))],
-  ['log.renumber', () => database.renumber()],
+  ['log.settle', input => database.settle(readIds(input))],
   ['note.get', input => database.note(readText(input))],
   ['note.set', input => database.setNote(readNote(input))],
 ])

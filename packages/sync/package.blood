@@ -1,4 +1,4 @@
-/// Keeping the devices of a vault alike: a device's side, and the primary's.
+/// Keeping the devices of a vault alike: a device's side, and a meeting point's.
 Package {
     name: "sync"
     src: "src"

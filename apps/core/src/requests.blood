@@ -96,7 +96,7 @@ priv fn request_values(q: OpenWrites) -> NewValues needs { crypto.Crypto, sync.W
     let me = need_me()?
     let s = vault.load()?
     let r = sync.ticket(mut s, me, q.id)?.request
-    let keys = keys_of(s, me, q.keys)?
+    let keys = keys_of(mut s, me, q.keys)?
     let values: Vec<NewValue> = []
     for w in r.writes {
         values.push(NewValue { entry: w.entry.clone(), name: w.field.clone(), value: sync.new_value(s, keys, r, w)? })
@@ -118,7 +118,7 @@ priv fn answer_request(q: Answer) -> Nothing needs { crypto.Crypto, sync.Wire, v
             r.reads.retain { x => members.contains(x.entry) }
             if r.reads.is_empty() { fail vault.problem("Select a secret") }
         }
-        sync.approve_request(mut s, me, keys_of(s, me, keys)?, r, q.hours)?
+        sync.approve_request(mut s, me, keys_of(mut s, me, keys)?, r, q.hours)?
     }
     Nothing {}
 }
@@ -144,7 +144,7 @@ priv fn ask(q: Ask) -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sy
     if reads.is_empty() { fail vault.problem("There is nothing to ask for") }
     let p = approval.ask(s, me, reads, [], "", "", q.site)?
     if !q.is_local { return send_request(mut s, me, p)? }
-    // An approver on this computer answers it without the primary.
+    // An approver on this computer answers it without a meeting point.
     try { send_request(mut s, me, p)? } catch { t => if t.is_offline() { Asked { request: std.json.encode(p), link: "" } } else { fail t } }
 }
 
@@ -186,7 +186,7 @@ priv struct Standing { priv state: str, priv answer: Option<approval.Answer> = .
 
 priv fn standing_of(mut s: vault.State, me: vault.Me, p: approval.Pending) -> Standing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let id = p.request.id.clone()
-    let a = sync.call<sync.Id, sync.Asked>(mut s, me, "request", sync.Id { id: id.clone() })?
+    let a = sync.call<sync.Id, sync.Asked>(s, me, "request", sync.Id { id: id.clone() })?
     if a.revoke is .Some(signed) {
         let _ = approval.read_revoke(s, id, signed)?
         return Standing { state: "revoked" }
@@ -225,7 +225,7 @@ priv fn approved_of(s: vault.State, me: vault.Me, p: approval.Pending, answer: a
 @derive(std.Json)
 priv struct Taken { priv request: str, priv answer: vault.Signed }
 
-/// Takes an answer that an approver on this computer gave directly. It is checked like one from the primary.
+/// Takes an answer that an approver on this computer gave directly. It is checked like one from a meeting point.
 priv fn take_answer(q: Taken) -> Polled needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let s = vault.load()?
     let p = read<approval.Pending>(q.request)?
@@ -257,7 +257,7 @@ priv fn edit_session(q: SessionEdit) -> Nothing needs { crypto.Crypto, sync.Wire
     let s = vault.load()?
     let (t, _) = sync.session(mut s, me, q.id)?
     if t.answered_at != q.revision { fail vault.problem("The session changed. Open it again") }
-    sync.edit_session(mut s, me, keys_of(s, me, q.keys)?, t, approval.session_reads(s, q.members, t.request.reads)?, q.hours)?
+    sync.edit_session(mut s, me, keys_of(mut s, me, q.keys)?, t, approval.session_reads(s, q.members, t.request.reads)?, q.hours)?
     Nothing {}
 }
 
@@ -267,7 +267,7 @@ priv struct CreateSession { priv title: str, priv device: str, priv members: Vec
 priv fn create_session(q: CreateSession) -> Ref needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let keys = keys_of(s, me, q.keys)?
+    let keys = keys_of(mut s, me, q.keys)?
     let p = approval.invite(s, me, q.device, q.title, approval.session_reads(s, q.members, [])?, q.hours)?
     let _ = sync.send_request(mut s, me, p)?
     sync.approve_request(mut s, me, keys, p.request, q.hours)?

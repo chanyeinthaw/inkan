@@ -39,6 +39,8 @@ interface Request {
 }
 interface Replies {
   'phrase.new': { words: ReadonlyArray<string> }
+  'phrase.change': { keys: string }
+  status: { waiting: ReadonlyArray<string> }
   'vault.create': { keys: string }
   'vault.recover': { keys: string }
   'join.start': { link: string }
@@ -74,7 +76,7 @@ interface Replies {
   'passkey.use': { auth_data: string; signature: string; handle: string }
   'file.add': { file: string }
   'file.open': { path: string }
-  'primary.promote': object
+  'points.away': { devices: ReadonlyArray<string> }
   servers: { servers: ReadonlyArray<{ device: string; url: string }> }
   'backup.save': { entries: number }
 }
@@ -174,10 +176,10 @@ const freePort = () =>
 
 const servers: Array<ChildProcess> = []
 
-/** Starts a server and answers what it says first. */
-async function serve(name: string, until: RegExp, isKnown = false) {
-  const port = await freePort()
-  const address = isKnown ? ['--url', `http://127.0.0.1:${port}`] : []
+/** Starts a server and answers what it says first. `known` is for one that says its address: a port, or 0 for any. */
+async function serve(name: string, until: RegExp, known?: number) {
+  const port = known || (await freePort())
+  const address = known !== undefined ? ['--url', `http://127.0.0.1:${port}`] : []
   const child = spawn(program, ['serve', '--listen', `127.0.0.1:${port}`, ...address], {
     env: environment(name),
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -194,6 +196,13 @@ async function serve(name: string, until: RegExp, isKnown = false) {
   }
   throw new Error(`The server of ${name} ended: ${said}`)
 }
+
+const stop = async (child: ChildProcess) => {
+  child.kill()
+  await new Promise(resolve => child.once('exit', resolve))
+}
+
+const port = (at: string) => Number(new URL(at).port)
 
 // ---- Steps ----
 
@@ -760,22 +769,107 @@ try {
   })
 
   const marks = async () => (await inkan('laptop', ['devices'])).out
-  await step('the primary moves to the laptop and back', async () => {
-    const { child } = await serve('laptop', /(\S+:\d+)/, true)
-    await until('The address of the laptop', async () =>
-      (await phone.call('servers')).servers.length > 0 ? true : undefined,
-    )
-    await allowed(['standby', 'add', 'laptop'])
-    assert.match(await marks(), /laptop {2}cli, standby/)
-    await allowed(['primary', 'set', 'laptop'])
-    assert.match(await marks(), /laptop {2}cli, primary/)
+  const save = (device: { call: Call }, title: string) =>
+    device.call('entry.save', {
+      fields: Object.entries({ kind: 'secret', title, key: title, value: title }).map(
+        ([name, value]) => ({
+          name,
+          value,
+        }),
+      ),
+    })
+  const has = (device: Awaited<ReturnType<typeof app>>, title: string) =>
+    until(title, async () => {
+      await device.sync()
+      const { entries } = await device.call('entries')
+      return entries.some(entry => entry.title === title) || undefined
+    })
+
+  let silicon = first
+  await step(
+    'either of two meeting points is enough, and both end up with everything',
+    async () => {
+      const laptop = await serve('laptop', /(\S+:\d+)/, 0)
+      await until('The address of the laptop', async () =>
+        (await phone.call('servers')).servers.length > 0 ? true : undefined,
+      )
+      await allowed(['point', 'add', 'laptop'])
+      assert.match(await marks(), /laptop {2}cli, meeting point/)
+      for (const device of [phone, mac]) await device.sync()
+      assert.deepEqual((await phone.call('points.away')).devices, [])
+
+      // Without silicon, the laptop takes what is written, and requests and answers.
+      await stop(silicon)
+      assert.deepEqual((await phone.call('points.away')).devices, [await deviceId('silicon')])
+      await save(mac, 'without-silicon')
+      await mac.sync()
+      await has(phone, 'without-silicon')
+      assert.equal((await allowed(['show', 'without-silicon'])).out, 'without-silicon\n')
+
+      // Silicon learns it when it comes back, and is enough without the laptop.
+      silicon = (await serve('silicon', /(This is a meeting point)/, port(url))).child
+      await stop(laptop.child)
+      await save(phone, 'without-laptop')
+      await phone.sync()
+      await has(mac, 'without-laptop')
+      const late = await app('late')
+      const about = { url, phrase, name: 'Late', kind: 'iphone' }
+      await late.call('vault.recover', about)
+      await has(late, 'without-silicon')
+      late.end()
+      await phone.sync()
+      await phone.call('device.remove', { id: await deviceId('Late'), keys })
+
+      // A request that one took is answered through the other.
+      const again = await serve('laptop', /(This is a meeting point)/, port(laptop.url))
+      await allowed(['point', 'first', 'laptop'])
+      assert.match(await marks(), /laptop {2}cli, first meeting point/)
+      await has(mac, 'without-laptop')
+      await allowed(['point', 'remove', 'laptop'])
+      assert.doesNotMatch(await marks(), /laptop.*meeting point/)
+      for (const device of [phone, mac]) await device.sync()
+      await stop(again.child)
+    },
+  )
+
+  await step('a new phrase reaches every device, and the old words stop working', async () => {
+    const laptop = await serve('laptop', /(This is a meeting point|\S+:\d+)/, 0)
+    await allowed(['point', 'add', 'laptop'])
     for (const device of [phone, mac]) await device.sync()
-    await allowed(['primary', 'set', 'silicon'])
-    assert.match(await marks(), /silicon {2}cli, primary/)
-    await allowed(['standby', 'remove', 'laptop'])
-    assert.doesNotMatch(await marks(), /standby/)
+    await stop(laptop.child)
+
+    // Nobody types anything on the Mac, whose keys go on working.
+    const words = (await phone.call('phrase.new')).words.join(' ')
+    assert.equal((await phone.call('phrase.change', { phrase: words, keys })).keys, keys)
+    await mac.sync()
+    assert.equal(await readOn(mac, macKeys, 'demo/server'), 'new-value')
+    await save(mac, 'new-phrase')
+    await mac.sync()
+    await has(phone, 'new-phrase')
+    assert.equal(await readOn(phone, keys, 'new-phrase'), 'new-phrase')
+
+    // The laptop is off, and the app says so until it has it.
+    const behind = async (names: ReadonlyArray<string>) => {
+      await phone.sync()
+      const { waiting } = await phone.call('status')
+      return String(waiting) === String(names) ? true : undefined
+    }
+    await until('Only the laptop is left', () => behind(['laptop']))
+    const again = await serve('laptop', /(This is a meeting point)/, port(laptop.url))
+    await until('Every device has the phrase', () => behind([]))
+
+    const late = await app('late-phrase')
+    const about = { url, name: 'Late', kind: 'iphone' }
+    await refused(late.call('vault.recover', { ...about, phrase }), /does not open/)
+    const { keys: own } = await late.call('vault.recover', { ...about, phrase: words })
+    assert.equal(await readOn(late, own, 'demo/server'), 'new-value')
+    late.end()
+    phrase = words
+    await phone.sync()
+    await phone.call('device.remove', { id: await deviceId('Late'), keys })
+    await allowed(['point', 'remove', 'laptop'])
     for (const device of [phone, mac]) await device.sync()
-    child.kill()
+    await stop(again.child)
   })
 
   await step('a removed laptop learns nothing new', async () => {
@@ -795,8 +889,7 @@ try {
   await step('without the server, a backup and the phrase bring all of it back', async () => {
     for (const device of [phone, mac]) await device.sync()
     await phone.call('backup.save', { path: `${home}/backup` })
-    first.kill()
-    await new Promise(resolve => first.once('exit', resolve))
+    await stop(silicon)
     await refused(phone.sync(), /reach/)
     const restored = await inkan('new', ['restore', `${home}/backup`], { input: phrase })
     assert.equal(restored.code, 0, restored.err)

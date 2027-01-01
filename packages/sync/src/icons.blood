@@ -1,4 +1,4 @@
-/// The icons of websites, which the primary finds, so that no site learns who asks.
+/// The icons of websites, which a meeting point finds, so that no site learns who asks.
 namespace sync
 
 priv const DAY_MS: i64 = 86_400_000
@@ -25,7 +25,7 @@ pub fn is_site(name: str) -> bool {
     name.len() <= 253 && name.contains(".") && !name.starts_with(".")
 }
 
-/// Asks the primary for the icon of a website, with status 404 when there is none.
+/// Asks a meeting point for the icon of a website, with status 404 when there is none.
 @derive(std.Json)
 pub struct IconAsk { pub site: str }
 
@@ -33,24 +33,24 @@ pub struct IconAsk { pub site: str }
 @derive(std.Json)
 pub struct IconFound { pub png: str }
 
-pub fn fetch_icon(mut s: vault.State, me: vault.Me, site: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+pub fn fetch_icon(s: vault.State, me: vault.Me, site: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     if !is_site(site) { fail Trouble { message: "This is not a website", status: 404 } }
-    call<IconAsk, IconFound>(mut s, me, "icon", IconAsk { site: site.clone() })?.png
+    call<IconAsk, IconFound>(s, me, "icon", IconAsk { site: site.clone() })?.png
 }
 
-priv fn fetch_png(mut s: vault.State, me: vault.Me, site: str) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let png = fetch_icon(mut s, me, site)?
+priv fn fetch_png(s: vault.State, me: vault.Me, site: str) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let png = fetch_icon(s, me, site)?
     vault.unbase64(png) catch { e => fail trouble(e) }
 }
 
 /// Where in `folder` the icon of a website is kept, as a PNG, or empty when the site has none. One that was found is
 /// kept for a week, and that there was none for a day.
-pub fn site_icon(mut s: vault.State, me: vault.Me, folder: str, site: str) -> str needs { crypto.Crypto, Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+pub fn site_icon(s: vault.State, me: vault.Me, folder: str, site: str) -> str needs { crypto.Crypto, Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { Trouble } {
     if !is_site(site) { return "" }
     let (file, none) = ("$folder/$site.png", "$folder/$site.none")
     if is_fresh(file, 7 * DAY_MS) { return file }
     if is_fresh(none, DAY_MS) { return "" }
-    let found: Option<Vec<u8>> = try { Option.Some(fetch_png(mut s, me, site)?) } catch { t => {
+    let found: Option<Vec<u8>> = try { Option.Some(fetch_png(s, me, site)?) } catch { t => {
         // Only that there is none is worth remembering.
         if t.status != 404 { fail t }
         Option<Vec<u8>>.None

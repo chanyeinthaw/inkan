@@ -11,6 +11,10 @@ pub struct Settings {
     pub latest: str = ""
     pub is_looking: bool = false
     pub is_updating: bool = false
+    /// The computers that do not answer, of which the owner has to say whether they are still theirs.
+    pub away: Vec<str> = []
+    /// The one that the owner removes before the phrase changes.
+    pub leaving: str = ""
     /// When to look again, in milliseconds.
     pub look_at: i64 = 0
     /// Whether the channel has to be saved.
@@ -40,7 +44,7 @@ pub fn settings_save(mut s: App, home: str) needs { std.sys.Fs } {
 }
 
 @derive(Copy)
-pub enum SettingsMsg { Choose { on: bool }, Serve, StopServing, ChangePhrase, Channel { is_stable: bool }, Look, ShowLog, Update }
+pub enum SettingsMsg { Choose { on: bool }, Serve, StopServing, ChangePhrase, Mine, Channel { is_stable: bool }, Look, ShowLog, Update }
 
 priv const DAY: i64 = 86_400_000
 
@@ -73,9 +77,10 @@ pub fn settings_update(mut s: App, m: SettingsMsg) {
             ask_for(mut s, .Serve { reach: Reach { address: u.url.clone(), token: if u.is_tunnel { u.token.clone() } else { "" } }, name: s.name.clone() })
         },
         .StopServing => if !is_busy(s) { ask_for(mut s, .StopServing) },
-        .ChangePhrase => {
-            s.phrase = Phrase { is_changing: true }
-            ask_for(mut s, .NewPhrase)
+        .ChangePhrase => if !is_busy(s) { ask_for(mut s, .Away) },
+        .Mine => {
+            s.confirm = .None
+            next_phrase(mut s)
         },
         .Channel { is_stable } => {
             s.settings.is_stable = is_stable
@@ -93,6 +98,17 @@ pub fn settings_update(mut s: App, m: SettingsMsg) {
     }
 }
 
+/// Asks about each computer that does not answer, since a stolen one has to go before the phrase changes. Then it is time
+/// for the new phrase.
+pub fn next_phrase(mut s: App) {
+    if (try s.settings.away.pop()).ok() is .Some(id) {
+        s.confirm = .Some(.StillYours { id: id.clone() })
+        return
+    }
+    s.phrase = Phrase { is_changing: true }
+    ask_for(mut s, .NewPhrase)
+}
+
 priv fn can_serve(s: App) -> bool { !is_busy(s) && has_address(s) }
 
 /// The server on this Mac: where it is, or how to reach a new one.
@@ -103,7 +119,8 @@ priv fn server_draw(s: App, mut v: ui.View<Msg>) {
             line_fill(mut v, "n", "Server on this Mac", 13.0, SANS, k.ink)
             if s.settings.serving is .Some(now) {
                 line(mut v, "v", if now.is_running { host_of(now.url) } else { "Stopped" }, 13.0, SANS, k.dim)
-                if now.is_primary { line(mut v, "p", "Primary", 13.0, SANS, k.dim) } else { small_button(k, mut v, "off", "Turn Off", .Settings { m: .StopServing }) }
+                let points = s.state.points()
+                if points.len() != 1 || host_of(points[0].url) != host_of(now.url) { small_button(k, mut v, "off", "Turn Off", .Settings { m: .StopServing }) }
             } else if !s.settings.is_choosing { small_button(k, mut v, "on", "Turn On", .Settings { m: .Choose { on: true } }) }
         }
     }
@@ -127,6 +144,8 @@ pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
             card(k, mut v, "phrase") { mut v =>
                 row(k, mut v, "r", true) { mut v =>
                     line_fill(mut v, "n", "Recovery phrase", 13.0, SANS, k.ink)
+                    let behind = sync.behind(s.state)
+                    if !behind.is_empty() { line(mut v, "wait", "Waiting for ${std.text.join(behind, ", ")}", 13.0, SANS, k.dim) }
                     small_button(k, mut v, "change", "Change", .Settings { m: .ChangePhrase })
                 }
             }

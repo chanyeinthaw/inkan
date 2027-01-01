@@ -127,7 +127,7 @@ priv fn insert_many(mut h: Here, args: Vec<str>, dir: str) needs { crypto.Crypto
     }
     if !new.is_empty() {
         let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
-        for n in new { note("Saved ${n.0}${if is_sent { "" } else { ". It is sent when the primary can be reached" }}") }
+        for n in new { note("Saved ${n.0}${if is_sent { "" } else { ". It is sent when a meeting point can be reached" }}") }
     }
     if !writes.is_empty() || new.is_empty() { write_all(mut h, dir, writes, args, changed)? }
 }

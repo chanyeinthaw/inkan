@@ -1,7 +1,7 @@
-/// The primary: it numbers items and passes on requests. It checks everything and can decrypt nothing.
+/// A meeting point: it takes and gives items and passes on requests. It checks everything and can decrypt nothing.
 namespace sync
 
-/// What the primary keeps beside its log.
+/// What a meeting point keeps beside its log. Every change gets a `rev`, which counts up and is never less than the time.
 pub service Desk {
     /// `kind` is `request`, `join`, `server` or `seen`.
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
@@ -11,11 +11,15 @@ pub service Desk {
     /// Up to `limit` from before `before` whose id starts with `start`, the latest first.
     fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem }
     fn remove_before(kind: str, at: i64) fails { vault.Problem }
+    /// Up to `limit` requests, joins and openings that changed after `rev`, in order.
+    fn changed(rev: u64, limit: u64) -> Vec<Letter> fails { vault.Problem }
+    /// The `rev` of the last change that people wait for, which is a request or a join.
+    fn news() -> u64 fails { vault.Problem }
 }
 
 priv struct Guest { priv device: str, priv until: i64 }
 
-/// The primary while it runs. Sessions end with it, and devices then sign in again.
+/// A server while it runs. Sessions end with it, and devices then sign in again.
 pub struct Host {
     pub state: vault.State
     /// The machine's own introduction, for the setup.
@@ -24,11 +28,10 @@ pub struct Host {
     /// Empty once the vault is set up.
     pub setup_code: str
     /// It got the vault from a backup and is not in it. Then it serves the owner, who comes with the phrase to recover
-    /// and makes it the primary.
+    /// and makes it a meeting point.
     priv is_restored: bool = false
     priv log: str
     priv last: u64
-    /// Starts at the time, so that it is never again what a device saw before a restart.
     priv news: u64
     /// Seals the time into nonces, so that strangers who ask for many cost nothing.
     priv nonce_key: Vec<u8>
@@ -45,52 +48,33 @@ pub const SERVING_MS: i64 = 3_600_000
 priv const KEEP_MS: i64 = 2_592_000_000
 priv const MAX_WRONG_CODES: u64 = 10
 
-/// Opens this machine's log as a server. The log is the same that the machine's own commands use. A machine that
-/// is not the primary answers as a standby: it only says so, and takes the item that makes it the primary.
-pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+/// Opens this machine's log as a server. The log is the same that the machine's own commands use. A machine that is no
+/// meeting point only says so, and becomes one when the owner's word for it arrives.
+pub fn Host.open(who: vault.Introduction, version: str, setup_code: str) -> Host needs { crypto.Crypto, Desk, vault.Log } fails { vault.Problem } {
     let h = Host {
         setup_code: setup_code.clone(), state: vault.State.new(), me: who.clone(), version: version.clone(),
-        log: "", last: 0, news: vault.now().to_u64(), used: Map.new(), sessions: Map.new(),
+        log: "", last: 0, news: 0, used: Map.new(), sessions: Map.new(),
         nonce_key: crypto.Crypto.random(32) catch { crypto.Failure { message } => fail vault.Problem { message } }
     }
-    h.reload()?
+    h.look()?
     h
 }
 
-/// Reads the log again, after this machine synced as a device.
-pub fn Host.reload(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+/// Takes in what others wrote to this machine's files since: its own commands, and what it fetched from other points.
+priv fn Host.look(mut h: Host) needs { crypto.Crypto, Desk, vault.Log } fails { vault.Problem } {
+    h.news = Desk.news()?
+    let (log, last) = (vault.log_id()?, vault.Log.last()?)
+    if log == h.log && last == h.last { return }
     h.state = vault.load()?
+    h.log = log
+    h.last = last
     h.is_restored = !h.state.id.is_empty() && !h.state.devices.contains(h.me.device)
-    if h.is_primary() { h.begin()? }
+    // What is here is at a meeting point.
+    if h.is_point() { vault.Log.settle([r.id.clone() for r in vault.Log.unsent(MOST)?])? }
 }
 
-/// Starts to number items. A log that another primary numbered last gets a new id and new numbers, so that devices offer
-/// everything they have, and no number of the other one counts on.
-priv fn Host.begin(mut h: Host) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    let hosted = vault.Log.note("hosted")? ?? ""
-    let is_new = hosted.is_empty() || hosted != (vault.Log.note("log")? ?? "")
-    if is_new {
-        vault.Log.renumber()?
-        hosted = vault.new_id()?
-        vault.Log.set_note("hosted", hosted)?
-        vault.Log.set_note("log", hosted)?
-    }
-    h.log = hosted
-    h.last = 0
-    let rows = vault.Log.rows()?
-    for row in rows { h.last = std.num.max(h.last, row.seq) }
-    let missing: Vec<vault.Row> = []
-    for row in rows { if row.seq == 0 {
-        h.last += 1
-        missing.push(vault.Row { seq: h.last, id: row.id.clone(), signed: row.signed.clone() })
-    } }
-    vault.Log.put(missing)?
-    // This machine's own commands read the same log, and have all of it.
-    if is_new { vault.Log.set_note("after", "${h.last}")? }
-}
-
-/// Whether this machine is the one that numbers items. Before the setup it waits to become that.
-pub fn Host.is_primary(h: Host) -> bool { h.state.id.is_empty() || h.state.primary.device == h.me.device || h.is_restored }
+/// Whether devices sync and ask through this machine. Before the setup it waits to become that.
+pub fn Host.is_point(h: Host) -> bool { h.state.id.is_empty() || h.state.point(h.me.device).is_some() || h.is_restored }
 
 priv struct Fault { priv status: u32, priv message: str }
 
@@ -98,7 +82,12 @@ priv fn fault(status: u32, message: str) -> Fault { Fault { status, message: mes
 
 /// Answers one call. `wait` answers at once here: the server asks again when something changed.
 pub fn Host.handle(mut h: Host, path: str, token: str, body: str) -> Answer needs { crypto.Crypto, vault.Log, Desk, std.sys.Clock } {
-    let done: str = try { h.answer(path, token, body)? } catch {
+    let done: str = try {
+        h.look()?
+        let said = h.answer(path, token, body)?
+        h.look()?
+        said
+    } catch {
         Fault { status, message } => return Answer { status, body: refusal(message) },
         vault.Problem { message } => return Answer { status: 400, body: refusal(message) },
     }
@@ -121,13 +110,14 @@ pub fn Host.knows(mut h: Host, token: str) -> bool needs { std.sys.Clock } { (tr
 
 priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs { crypto.Crypto, vault.Log, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     match path {
-        "status" => return std.json.encode(h.status()?),
+        "status" => return std.json.encode(h.status()),
         "setup" => return h.setup(vault.read<Setup>(body)?)?,
-        "promote" => return h.promoted(vault.read<Proof>(body)?)?,
         _ => {},
     }
     if h.state.id.is_empty() { fail fault(409, "This vault is not set up yet") }
-    if !h.is_primary() { fail fault(421, "Another device is the primary now") }
+    // One that was a meeting point still has the vault, and tells where the others are.
+    let is_open = match path { "nonce" | "session" | "sync" | "introduction" => !(h.state.devices.get_view(h.me.device) is .Some(d) && d.is_removed), _ => false }
+    if !is_open && !h.is_point() { fail fault(421, "This computer is no meeting point") }
     match path {
         "nonce" => return std.json.encode(h.nonce()?),
         "session" => return std.json.encode(h.login(vault.read<Carried>(body)?.signed)?),
@@ -138,6 +128,13 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
     let device = h.guest(token)?
     match path {
         "sync" => std.json.encode(h.exchange(device, vault.read<Push>(body)?)?),
+        "mail" => {
+            if h.state.point(device).is_none() { fail fault(403, "Only meeting points may do that") }
+            let m = vault.read<Mail>(body)?
+            let _ = take_letters(h.state, m.letters)?
+            let letters = Desk.changed(m.after, MAIL_PAGE)?
+            std.json.encode(Delivered { after: if letters.is_empty() { m.after } else { letters[letters.len() - 1].rev }, more: letters.len() == MAIL_PAGE, letters })
+        },
         "wait" => {
             let w = vault.read<Wait>(body)?
             std.json.encode(News { has_items: w.log != h.log || w.after < h.last, news: h.news })
@@ -145,10 +142,10 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
         "introduction" => std.json.encode(h.me),
         "ask" => h.ask(device, vault.read<Carried>(body)?.signed)?,
         "requests" => std.json.encode(AskedList { requests: h.requests(device)? }),
-        "request" => std.json.encode(h.find_request(vault.read<Id>(body)?.id)?),
-        "seen" => keep_seen(mut h, device, vault.read<Proof>(body)?.items)?,
+        "request" => std.json.encode(with_usage(h.find_request(vault.read<Id>(body)?.id)?)?),
+        "seen" => keep_seen(h.state, device, vault.read<Several>(body)?.items)?,
         "activity" => std.json.encode(activity_for(h, device, vault.read<Lookup>(body)?)?),
-        "answer" => h.take_answer(vault.read<Carried>(body)?.signed)?,
+        "answer" => h.take_answer(vault.read<Carried>(body)?)?,
         "revoke" => h.take_revoke(vault.read<Carried>(body)?.signed)?,
         "serving" => {
             let said = vault.read<Serving>(body)?.url
@@ -180,11 +177,10 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
     }
 }
 
-priv fn Host.status(h: Host) -> Status needs { vault.Log } fails { vault.Problem } {
+priv fn Host.status(h: Host) -> Status {
     Status {
         protocol: PROTOCOL, version: h.version.clone(), vault: h.state.id.clone(), device: h.me.device.clone(),
-        is_primary: !h.state.id.is_empty() && h.is_primary(),
-        proof: proof(h.state)?
+        is_point: !h.state.id.is_empty() && h.is_point()
     }
 }
 
@@ -197,39 +193,9 @@ priv fn Host.setup(mut h: Host, s: Setup) -> str needs { crypto.Crypto, vault.Lo
     }
     if s.items.is_empty() { return std.json.encode(h.me) }
     let next = vault.State.new()
-    let rows: Vec<vault.Row> = []
-    for signed in s.items {
-        let item = next.check(signed, false) catch { _ => fail fault(400, "The vault's first items are not valid") }
-        next.apply(item)
-        rows.push(vault.Row { seq: rows.len() + 1, id: item.id.clone(), signed: signed.clone() })
-    }
-    if next.primary.device != h.me.device { fail fault(400, "The vault names another primary") }
-    vault.Log.put(rows)?
-    h.last = rows.len()
-    h.state = next
+    if !next.take(s.items, true)?.refused.is_empty() { fail fault(400, "The vault's first items are not valid") }
+    if next.point(h.me.device).is_none() { fail fault(400, "The vault does not name this computer as a meeting point") }
     h.setup_code = ""
-    std.json.encode(Empty {})
-}
-
-/// The items that prove which device is the primary to one that missed them.
-pub fn proof(s: vault.State) -> Vec<vault.Signed> needs { vault.Log } fails { vault.Problem } {
-    let out: Vec<vault.Signed> = []
-    let .Some(last) = vault.Log.get(s.primary.item)? else { return out }
-    // In the order they were signed, so that each is checked with the phrase of its time.
-    let epoch = vault.read<vault.Item>(last.text)?.epoch
-    for at in 0..s.owners.len() {
-        if at > 0 && vault.Log.get(s.owners[at].item)? is .Some(signed) { out.push(signed) }
-        if at == epoch { out.push(last.clone()) }
-    }
-    out
-}
-
-/// The owner tells a standby that it takes over, when the primary cannot.
-priv fn Host.promoted(mut h: Host, p: Proof) -> str needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
-    if h.state.id.is_empty() { fail fault(409, "This vault is not set up yet") }
-    for signed in p.items {
-        if !h.state.known.contains(vault.read<vault.Item>(signed.text)?.id) { let _ = h.take(signed, false)? }
-    }
     std.json.encode(Empty {})
 }
 
@@ -251,7 +217,7 @@ priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.
     let until = h.nonce_end(claimed.nonce)
     if until < now || h.used.contains(claimed.nonce) { fail fault(401, "Try again") }
     let public = if claimed.device == vault.OWNER { h.state.owners[h.state.epoch()].sign.clone() } else {
-        let .Some(d) = h.state.devices.get_view(claimed.device) else { fail fault(403, "This device is not in the vault") }
+        let .Some(d) = h.state.devices.get_view(claimed.device) else { fail fault(421, "This device is not in the vault") }
         if d.is_removed { fail fault(403, REMOVED) }
         d.sign.clone()
     }
@@ -279,44 +245,27 @@ priv fn Host.need_approver(h: Host, device: str) fails { Fault } {
     if !(h.state.devices.get_view(device) is .Some(d) && d.is_approver) { fail fault(403, "Only your Mac or iPhone can do that") }
 }
 
-/// Numbers an item, or fails with why not.
-priv fn Host.take(mut h: Host, signed: vault.Signed, is_vouched: bool) -> Taken needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
-    let item = h.state.check(signed, is_vouched) catch { why => fail fault(400, "$why") }
-    if h.is_primary() { h.last += 1 }
-    let seq = if h.is_primary() { h.last } else { 0 }
-    vault.Log.put([vault.Row { seq, id: item.id.clone(), signed: signed.clone() }])?
-    h.state.apply(item)
-    if item.body is .Erase { entry } { vault.Log.remove(vault.items_of(entry)?)? }
-    // Commands on this machine may have written what this server has not read.
-    if seq == 0 && h.is_primary() { h.reload()? }
-    Taken { id: item.id.clone(), seq }
-}
-
-priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
-    let out = Pull { log: h.log.clone(), items: [], taken: [], refused: [], more: false, last: h.last }
-    // It counts in another primary's log, so it has to offer everything again.
-    if p.log != h.log && !p.log.is_empty() { return Pull { more: true, ..out } }
-    let is_vouched = device == vault.OWNER || (h.state.devices.get_view(device) is .Some(d) && d.is_approver)
-    for signed in p.items {
-        let id = (vault.read<vault.Item>(signed.text) catch { vault.Problem { .. } => continue }).id
-        if vault.Log.number(id)? is .Some(seq) {
-            out.taken.push(Taken { id, seq })
-            continue
-        }
-        // It moved while this exchange went on.
-        if !h.is_primary() { fail fault(421, "Another device is the primary now") }
-        let taken = h.take(signed, is_vouched) catch { Fault { .. } => {
-            out.refused.push(id)
-            continue
-        }, _ => ? }
-        out.taken.push(taken)
+priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let is_vouched = device == vault.OWNER || h.state.point(device).is_some() || (h.state.devices.get_view(device) is .Some(d) && d.is_approver)
+    let before = h.last
+    let taken = h.state.take(p.items, is_vouched)?
+    if taken.has_changed {
+        h.log = vault.log_id()?
+        h.last = vault.Log.last()?
+        vault.Log.settle([r.id.clone() for r in vault.Log.unsent(MOST)?])?
     }
-    let rows = vault.Log.after(std.num.min(p.after, h.last), PAGE)?
+    // It counts in another log, or in one that this machine lost a part of.
+    let after = if p.log == h.log && p.after <= before { p.after } else { 0 }
+    let rows = vault.Log.after(after, PAGE)?
     let page = page_of(rows, TAKE_BYTES)
-    out.items = [Numbered { seq: rows[i].seq, signed: page[i].clone() } for i in 0..page.len()]
-    out.more = rows.len() == PAGE || page.len() < rows.len()
-    out.last = h.last
-    out
+    let sent: Set<str> = Set.new()
+    for x in p.items { let _ = sent.insert(x.text.clone()) }
+    let more = rows.len() == PAGE || page.len() < rows.len()
+    Pull {
+        log: h.log.clone(), refused: taken.refused, more, last: h.last, after: if more { rows[page.len() - 1].place } else { h.last },
+        // It has what it just sent.
+        items: [Placed { place: rows[i].place, signed: page[i].clone() } for i in 0..page.len() if !sent.contains(page[i].text)]
+    }
 }
 
 priv fn Host.ask(mut h: Host, device: str, signed: vault.Signed) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
@@ -326,7 +275,6 @@ priv fn Host.ask(mut h: Host, device: str, signed: vault.Signed) -> str needs { 
     let now = vault.now()
     Desk.remove_before("request", now - KEEP_MS)?
     Desk.put("request", r.id, now, std.json.encode(Asked { at: now, request: signed.clone() }))?
-    h.news += 1
     std.json.encode(Empty {})
 }
 
@@ -349,12 +297,14 @@ priv fn Host.requests(h: Host, device: str) -> Vec<Asked> needs { Desk, std.sys.
     let out: Vec<Asked> = []
     for text in Desk.all("request")? {
         let a = vault.read<Asked>(text)?
-        if is_approver || vault.read<approval.Request>(a.request.text)?.device == device {
+        // One from before an update may ask for what there is not anymore.
+        let asked = vault.read<approval.Request>(a.request.text) catch { vault.Problem { .. } => continue }
+        if is_approver || asked.device == device {
             if !a.is_open(vault.now()) {
                 past += 1
                 if past > PAST { continue }
             }
-            out.push(a)
+            out.push(with_usage(a)?)
         }
     }
     out
@@ -365,8 +315,13 @@ priv fn Host.find_request(h: Host, id: str) -> Asked needs { Desk } fails { Faul
     vault.read<Asked>(text)?
 }
 
-priv fn Host.take_answer(mut h: Host, signed: vault.Signed) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
+priv fn Host.take_answer(mut h: Host, c: Carried) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
+    let signed = c.signed
     let id = vault.read<approval.Answer>(signed.text)?.request
+    if c.about is .Some(request) && Desk.get("request", id)?.is_none() {
+        let at = vault.now()
+        let _ = take_letters(h.state, [Letter { kind: "request", id: id.clone(), at, rev: 0, text: std.json.encode(Asked { at, request: request.clone() }) }])?
+    }
     let a = h.find_request(id)?
     let answer = approval.read_answer(h.state, id, signed)?
     // Sent again, because the connection broke before the device heard that it is here.
@@ -378,7 +333,6 @@ priv fn Host.take_answer(mut h: Host, signed: vault.Signed) -> str needs { crypt
         }
     } else if a.at + approval.WAIT_MS < vault.now() { fail fault(409, "This request is too old") }
     Desk.put("request", id, vault.now(), std.json.encode(Asked { answer: .Some(signed.clone()), ..a }))?
-    h.news += 1
     std.json.encode(Empty {})
 }
 
@@ -387,21 +341,21 @@ priv fn Host.take_revoke(mut h: Host, signed: vault.Signed) -> str needs { crypt
     let a = h.find_request(id)?
     approval.check_end(h.state, approval.read_request(h.state, a.request)?, signed)?
     Desk.put("request", id, a.at, std.json.encode(Asked { revoke: .Some(signed.clone()), ..a }))?
-    h.news += 1
     std.json.encode(Empty {})
 }
 
 @derive(std.Json)
 priv struct Asking { priv at: i64, priv asked: str, priv answered: str = "" }
 
+priv const MOST_ASKED: u64 = 16384
+
 /// Keeps what a new device says of itself, sealed, for the approver who has its link.
 priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } fails { Fault, vault.Problem } {
-    if !vault.is_id(s.id) || s.sealed.len() > 16384 { fail fault(400, "The link is damaged") }
+    if !vault.is_id(s.id) || s.sealed.len() > MOST_ASKED { fail fault(400, "The link is damaged") }
     let now = vault.now()
     Desk.remove_before("join", now - JOIN_MS)?
     if Desk.all("join")?.len() >= 20 || Desk.get("join", s.id)?.is_some() { fail fault(429, "Too many devices are joining. Try again later") }
     Desk.put("join", s.id, now, std.json.encode(Asking { at: now, asked: s.sealed.clone() }))?
-    h.news += 1
     std.json.encode(Empty {})
 }
 

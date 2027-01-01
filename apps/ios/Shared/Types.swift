@@ -10,13 +10,13 @@ nonisolated struct Status: Codable, Equatable {
     var stage: Stage
     /// While joining: an approver said yes, and the vault is on its way.
     var isLetIn: Bool? = nil
-    /// When this iPhone had the same as the primary last.
+    /// When this iPhone had the same as a meeting point last.
     var syncedAt: Date? = nil
     var device: String?
     var name: String?
     var url: String?
-    /// Counts how often the phrase was changed.
-    var epoch: Int
+    /// The devices that did not get the new phrase yet.
+    var waiting: [String]
 }
 
 nonisolated struct Entry: Codable, Identifiable, Hashable {
@@ -200,13 +200,16 @@ nonisolated struct Device: Codable, Identifiable, Hashable {
     var fingerprint: String
     var isApprover: Bool
     var isThis: Bool
-    var isPrimary: Bool
+    /// Where it answers, when it is a meeting point.
     var url: String?
+    /// Whether the others try it before all other meeting points.
+    var isFirst = false
     /// The device on the same computer: a Mac app and its server show as one.
     var twin: String? = nil
 }
 
 extension [Device] {
+    var points: [Device] { filter { $0.url != nil } }
     /// As people count them: the server of a Mac belongs to the Mac.
     var computers: [Device] { filter { $0.kind != .cli || $0.twin == nil } }
     /// The one that serves: the server of a Mac, or the computer itself.

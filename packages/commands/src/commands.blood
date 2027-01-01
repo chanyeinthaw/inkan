@@ -67,13 +67,13 @@ Access, which the owner always decides on
   unattended allow|end NAME... [--collection NAME] [--device NAME]
                                     Without --device it is this computer
   device remove NAME                Remove a device from the vault
-  primary set NAME                  Make another computer the primary
-  standby add|remove NAME
+  point add|remove NAME             Have devices sync and ask through a computer, or end that
+  point first NAME                  Have them try it before the other meeting points
 
 This computer
   join URL [--name NAME]            Ask to join a vault
   sync                              Take and send changes
-  status [--json]                   Which vault and primary this computer uses, and whether it is in sync
+  status [--json]                   The meeting point that this computer uses, and whether it is in sync
   devices                           The devices of the vault
   logs [server|cli|keeper] [--lines N]
                                     What they did and what went wrong, without any secrets
@@ -235,7 +235,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "health" | "trash" | "history" | "rollback" | "file" | "collection" | "unattended" | "device" | "primary" | "standby" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
+        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "health" | "trash" | "history" | "rollback" | "file" | "collection" | "unattended" | "device" | "point" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
@@ -265,7 +265,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         "collection" => collection(mut h, w, args, dir)?,
         "unattended" => unattended(mut h, w, args, dir)?,
         "device" => device(mut h, w, args, dir)?,
-        "primary" | "standby" => serving(mut h, command, w, args, dir)?,
+        "point" => point(mut h, w, args, dir)?,
         "edit" => edit(mut h, w, args, dir)?,
         "rm" => {
             let _ = w.need(0, "a name")?
@@ -280,13 +280,12 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             let _ = sync.run(mut h.s, h.me)?
             for name in names { note("$name is in the trash") }
         },
-        "sync" => note("Up to date with ${h.s.primary.url}"),
+        "sync" => note("Up to date with ${sync.point_now(h.s)?}"),
         "devices" => for d in h.s.devices.values() {
             if d.is_removed { continue }
             let marks: Vec<str> = [d.kind.clone()]
             if d.is_approver { marks.push("approves") }
-            if d.id == h.s.primary.device { marks.push("primary") }
-            if h.s.primary.standbys.any({ b => b.device == d.id }) { marks.push("standby") }
+            if h.s.point(d.id).is_some() { marks.push(if h.s.points()[0].device == d.id { "first meeting point" } else { "meeting point" }) }
             if d.kind == "cli" && h.s.twin(d.id).is_some() { marks.push("on the Mac ${d.name}") }
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
@@ -295,12 +294,12 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         "export" => export(mut h, w, args, dir)?,
         _ => {
             let file = w.need(0, "a file to write")?
-            let done = sync.save_backup(mut h.s, h.me, file)?
+            let done = sync.save_backup(h.s, h.me, file)?
             note("Saved ${done.entries} entries and ${done.files} files. Your recovery phrase opens it")
             if done.missing > 0 { fail failure("${done.missing} files are not on this computer and could not be fetched. The backup does not have them") }
         },
     }
-    sync.send_files(mut h.s, h.me)?
+    sync.send_files(h.s, h.me)?
     0
 }
 
@@ -324,7 +323,7 @@ priv fn inkan_line(args: Vec<str>) -> Vec<str> {
 
 /// What `inkan status --json` prints.
 @derive(std.Json)
-priv struct StatusInfo { priv computer: str, priv primary: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str> }
+priv struct StatusInfo { priv computer: str, priv point: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str> }
 
 /// `inkan status`
 priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Stdio } fails { Failure, sync.Trouble } {
@@ -334,10 +333,10 @@ priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vau
     let waiting = sync.unsent()?
     let unsent = [name_of(e) for e in h.s.entries.values() if waiting.contains(e.id)]
     let name = if h.s.devices.get_view(h.me.device) is .Some(d) { if d.is_removed { "${d.name}, which was removed" } else { d.name.clone() } } else { "waiting for approval" }
-    let info = StatusInfo { computer: name, primary: h.s.primary.url.clone(), is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent }
+    let info = StatusInfo { computer: name, point: sync.point_now(h.s)?, is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent }
     if is_json { return print("${std.json.encode(info)}\n")? }
     let last = if info.synced_at == 0 { "never" } else { std.time.format_rfc3339(std.time.Timestamp { ns: info.synced_at / 1000 * 1_000_000_000 }) }
-    print("Computer: ${info.computer}\nPrimary: ${info.primary}\nEntries: ${info.entries}\nSync: ${if is_online { "up to date" } else { "$problem. Last synced $last" }}\n")?
+    print("Computer: ${info.computer}\nMeeting point: ${info.point}\nEntries: ${info.entries}\nSync: ${if is_online { "up to date" } else { "$problem. Last synced $last" }}\n")?
     if !info.unsent.is_empty() { print("To send: ${std.text.join(info.unsent, ", ")}\n")? }
 }
 
@@ -460,7 +459,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     if !w.has("--title") { texts.push(vault.Text { field: "title", text: name.clone() }) }
     let _ = h.s.add(h.me, texts)?
     let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
-    note("Saved $name${if is_sent { "" } else { ". It is sent when the primary can be reached" }}")
+    note("Saved $name${if is_sent { "" } else { ". It is sent when a meeting point can be reached" }}")
 }
 
 /// Before the name of a field of one's own.
@@ -513,7 +512,7 @@ priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<st
 }
 
 /// `inkan join URL`
-priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } fails { Failure, sync.Trouble, vault.Problem } {
     let s = vault.load()?
     // It was stopped halfway.
     if sync.is_let_in()? { return take_vault(mut s, sync.join_step(mut s)?)? }
@@ -530,7 +529,7 @@ priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, st
 }
 
 /// Takes the rest of the vault after the first page, and says how far it is.
-priv fn take_vault(mut s: vault.State, move now: sync.Joining.State) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble } {
+priv fn take_vault(mut s: vault.State, move now: sync.Joining.State) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } fails { Failure, sync.Trouble } {
     let is_terminal = std.sys.Stdio.is_tty(2)
     let at = sync.Progress { done: 0, total: 0 }
     let is_shown = false

@@ -1,12 +1,12 @@
 import Foundation
 import LocalAuthentication
 
-/// The vault and owner secrets, which only Face ID or the iPhone's passcode opens.
+/// This iPhone's own keys to the vault, which only Face ID or the iPhone's passcode opens.
 struct Keys {
     let core: Core
     private var url: URL { core.dir.appending(path: "keys") }
-    /// Holds the epoch of the kept keys.
-    private var epochURL: URL { core.dir.appending(path: "keys-epoch") }
+    /// Is there once the kept keys are this iPhone's own, and not those of a phrase as before.
+    private var ownURL: URL { core.dir.appending(path: "keys-own") }
 
     /// Whether Face ID's sheet is up, which makes the app inactive too.
     private(set) static var isAsking = false
@@ -18,24 +18,21 @@ struct Keys {
 
     // The simulator has no Secure Enclave keys that ask for Face ID, so there they are in a plain file.
     func keep(_ keys: String) async throws {
-        let epoch = try await core.status().epoch
         #if targetEnvironment(simulator)
         try Data(keys.utf8).write(to: url)
         #else
         try Enclave.keep(secret: Data(keys.utf8), at: url)
         #endif
-        try Data(String(epoch).utf8).write(to: epochURL)
+        try Data().write(to: ownURL)
     }
 
-    /// Asks for Face ID. Keys from before another device changed the phrase are renewed on the way.
+    /// Asks for Face ID. An iPhone that still has the keys of a phrase gets its own on the way.
     func open(_ reason: String) async throws -> String {
         let keys = try await ask(reason)
-        // Without the file, renewing does nothing to keys that are new.
-        let kept = (try? String(contentsOf: epochURL, encoding: .utf8)).flatMap(Int.init) ?? -1
-        guard try await core.status().epoch > kept else { return keys }
-        let renewed = try await core.renew(keys: keys)
-        try await keep(renewed)
-        return renewed
+        if FileManager.default.fileExists(atPath: ownURL.path) { return keys }
+        let own = try await core.renew(keys: keys)
+        try await keep(own)
+        return own
     }
 
     private func ask(_ reason: String) async throws -> String {
@@ -51,7 +48,7 @@ struct Keys {
 
     func forget() throws {
         try Enclave.forget(at: url)
-        try? FileManager.default.removeItem(at: epochURL)
+        try? FileManager.default.removeItem(at: ownURL)
     }
 
     /// Asks once before there is something to keep.

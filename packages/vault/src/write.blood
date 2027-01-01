@@ -5,8 +5,9 @@ namespace vault
 @derive(std.Json)
 pub struct Me { pub device: str, pub sign: str, pub box: str }
 
-/// What only approvers hold: the secrets of the phrase.
-pub struct Keys { pub vault: Vec<u8>, pub owner: Vec<u8> }
+/// What only approvers hold: the secrets of a phrase, or an approver's own. Those of the phrase that counts come with the
+/// approver `by` that opened them and the secret `own` that it signs with.
+pub struct Keys { pub vault: Vec<u8>, pub owner: Vec<u8>, pub own: Vec<u8> = [], pub by: str = "" }
 
 pub fn new_me() -> Me needs { crypto.Crypto } fails { Problem } {
     try {
@@ -33,14 +34,15 @@ pub fn Keys.from_text(text: str) -> Keys fails { Problem } {
     Keys { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
 }
 
-/// Signs, stores and applies one item. `secret` is the device's, or the owner's when `by` is `OWNER`.
-priv fn State.write(mut s: State, id: str, by: str, secret: [u8], body: Body) needs { crypto.Crypto, Log } fails { Problem } {
+/// Signs, stores and applies one item. `secret` is that of the device `by`. When that is `OWNER`, it is the phrase's or
+/// that of the approver `own`.
+priv fn State.write(mut s: State, id: str, by: str, secret: [u8], body: Body, own: str = "") needs { crypto.Crypto, Log } fails { Problem } {
     let vault = if s.id.is_empty() { id.clone() } else { s.id.clone() }
-    let epoch = if by == OWNER && !s.owners.is_empty() { s.epoch() } else { 0 }
-    let item = Item { id: id.clone(), vault, by: by.clone(), epoch, body: body.clone() }
+    let (epoch, phrase) = if by == OWNER && !s.owners.is_empty() { (s.owners[s.epoch()].number, s.owners[s.epoch()].item.clone()) } else { (0u64, "") }
+    let item = Item { id: id.clone(), vault, by: by.clone(), epoch, phrase, own: own.clone(), body: body.clone() }
     let signed = sign(secret, "item", item)?
     if !(body is .Genesis { .. }) { check_rules(s, item, false) catch { why => fail refused(why) } }
-    Log.put([Row { seq: 0, id: id.clone(), signed }])?
+    Log.put([Row { place: 0, id: id.clone(), signed }])?
     s.apply(item)
 }
 
@@ -57,7 +59,7 @@ priv fn State.write_mine(mut s: State, me: Me, body: Body) needs { crypto.Crypto
 }
 
 priv fn State.write_owner(mut s: State, keys: Keys, body: Body) needs { crypto.Crypto, Log } fails { Problem } {
-    s.write(new_id()?, OWNER, keys.owner, body)?
+    if keys.by.is_empty() { s.write(new_id()?, OWNER, keys.owner, body)? } else { s.write(new_id()?, OWNER, keys.own, body, keys.by)? }
 }
 
 /// Starts a vault with the public keys of a phrase.
@@ -91,46 +93,121 @@ pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver
 
 /// Removes a device. With a Mac goes its server, which shows as a part of it.
 pub fn State.remove_device(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log } fails { Problem } {
-    let is_mac = s.devices.get_view(device) is .Some(d) && d.kind == "mac"
-    if is_mac && s.twin(device) is .Some(server) { s.remove_device(keys, server)? }
-    if device == s.primary.device { fail problem("Make another device the primary first") }
-    if s.primary.standbys.any({ b => b.device == device }) { s.set_standby(keys, device, "")? }
-    s.write_owner(keys, .Remove { device: device.clone() })?
+    let out: Vec<str> = [device.clone()]
+    if s.devices.get_view(device) is .Some(d) && d.kind == "mac" && s.twin(device) is .Some(server) { out.push(server) }
+    if s.points().all({ p => out.contains(p.device) }) { fail problem("Add another meeting point first") }
+    for id in out { s.write_owner(keys, .Remove { device: id.clone() })? }
 }
 
-/// Makes `device`, which answers at `url`, the primary. The primary before it stays a standby.
-pub fn State.promote(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log } fails { Problem } {
+/// A machine keeps up with all others at once, so there is an end to how many.
+pub const MOST_POINTS: u64 = 5
+
+/// Makes `device`, which answers at `url`, a meeting point after the others, or ends that when `url` is empty.
+pub fn State.set_point(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     if !(s.devices.get_view(device) is .Some(d) && !d.is_removed) { fail problem("This device is not in the vault") }
-    let standbys = [b.clone() for b in s.primary.standbys if b.device != device]
-    if !s.primary.device.is_empty() && s.primary.device != device {
-        standbys.push(Standby { device: s.primary.device.clone(), url: s.primary.url.clone() })
+    let all = s.points()
+    if url.is_empty() && all.all({ p => p.device == device }) { fail problem("Add another meeting point first") }
+    if !url.is_empty() && s.point(device).is_none() && all.len() >= MOST_POINTS { fail problem("There can be up to $MOST_POINTS meeting points") }
+    let rank = match s.point(device) { .Some(p) => p.rank, .None => if all.is_empty() { 0i64 } else { all[all.len() - 1].rank + 1 } }
+    let known = match s.point(device) { .Some(p) => p.url, .None => "" }
+    if url.is_empty() && known.is_empty() { return }
+    s.say_point(keys, device, if url.is_empty() { known } else { url.clone() }, rank, !url.is_empty())?
+}
+
+/// Has all devices try this meeting point before the others.
+pub fn State.put_first(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let .Some(p) = s.point(device) else { fail problem("This is no meeting point") }
+    s.say_point(keys, device, p.url, s.points()[0].rank - 1, true)?
+}
+
+priv fn State.say_point(mut s: State, keys: Keys, device: str, url: str, rank: i64, is_on: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let last = match s.places.get_view(device) { .Some(p) => p.at, .None => 0i64 }
+    s.write_owner(keys, .Point { at: std.num.max(now(), last + 1), device: device.clone(), url: url.clone(), rank, is_on })?
+}
+
+/// An approver's own keys, which no phrase changes. `given` are those, or a phrase's, which it had before them.
+pub fn State.make_own(mut s: State, me: Me, given: Keys) -> Keys needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if s.is_own(me, given)? { return given.clone() }
+    let keys = s.renew(me, given)?
+    try {
+        let own = Keys { vault: crypto.Crypto.random(crypto.VAULT_SECRET.to_u32())?, owner: crypto.Crypto.random(crypto.OWNER_SECRET.to_u32())? }
+        let (sign, box) = (base64(crypto.Crypto.sign_public(own.owner)?), crypto.Crypto.box_public(own.vault)?)
+        let proof = base64(crypto.Crypto.sign(keys.owner, "own", proof_text(me.device, sign, base64(box)))?)
+        s.write_mine(me, .Own { at: now(), sign, box: base64(box), proof })?
+        let name = lock_name(s.owners[s.epoch()].box)?
+        let lock = hold(keys, box, name, me.device)?
+        s.write_owner(keys.signed_by(me, own), .Hold { device: me.device.clone(), name, lock })?
+        own
+    } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+}
+
+/// A phrase's secrets, with the approver's own key that signs.
+priv fn Keys.signed_by(k: Keys, me: Me, own: Keys) -> Keys { Keys { vault: k.vault.clone(), owner: k.owner.clone(), own: own.owner.clone(), by: me.device.clone() } }
+
+/// A phrase's secrets, for an approver's own key.
+priv fn hold(keys: Keys, box: [u8], name: str, device: str) -> str needs { crypto.Crypto } fails { Problem } {
+    let both = unbase64(keys.to_text())?
+    base64(crypto.Crypto.lock(box, both, std.bytes.of_str("phrase|$name|$device")) catch { e => fail broken(e) })
+}
+
+/// The owner's keys as they are now, for an approver. What two devices did to the phrase apart is brought together here:
+/// the phrase that counts gets the secrets of the other one, and each approver those of the phrase that counts.
+pub fn State.current_keys(mut s: State, me: Me, keys: Keys) -> Keys needs { crypto.Crypto, Log } fails { Problem } {
+    if !s.is_own(me, keys)? { return s.renew(me, keys)? }
+    let now = s.renew(me, keys)?.signed_by(me, keys)
+    let held = s.held_by(me, keys)?
+    let known = s.all_keys(now)?
+    for i in 0..s.owners.len() {
+        if known.contains(i) { continue }
+        let .Some(lost) = held.get_cloned(i) else { continue }
+        // One that another was put on comes with that one.
+        let loser = s.owners[i].item.clone()
+        if s.owners.any({ o => o.parent == loser }) { continue }
+        let both = unbase64(lost.to_text())?
+        let lock = base64(crypto.Crypto.lock(s.owners[s.epoch()].box, both, std.bytes.of_str("merge|$loser")) catch { e => fail broken(e) })
+        s.write_owner(now, .Merge { loser: loser.clone(), lock, kept: [x.0.clone() for x in s.owned if x.1 == loser] })?
     }
-    s.write_owner(keys, .Primary { term: s.primary.term + 1, device: device.clone(), url: url.clone(), standbys })?
+    let name = lock_name(s.owners[s.epoch()].box)?
+    for device in s.own.keys() {
+        if s.hold_of(s.epoch(), name, device).is_some() || !(s.devices.get_view(device) is .Some(d) && d.is_approver) { continue }
+        let .Some(own) = s.own_of(device) else { continue }
+        let lock = hold(now, own.box, name, device)?
+        s.write_owner(now, .Hold { device: device.clone(), name: name.clone(), lock })?
+    }
+    now
 }
 
-/// Registers where a device answers when it has to take over, or forgets it when `url` is empty.
-pub fn State.set_standby(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log } fails { Problem } {
-    let standbys = [b.clone() for b in s.primary.standbys if b.device != device]
-    if !url.is_empty() { standbys.push(Standby { device: device.clone(), url: url.clone() }) }
-    s.write_owner(keys, .Primary { term: s.primary.term + 1, device: s.primary.device.clone(), url: s.primary.url.clone(), standbys })?
-}
-
-/// Replaces the phrase. The new keys also open what the old ones locked, through `previous`.
-pub fn State.change_phrase(mut s: State, keys: Keys, new: Keys) needs { crypto.Crypto, Log } fails { Problem } {
-    let next = s.epoch() + 1
+/// Replaces the phrase. The new keys also open what the old ones locked, through `previous`. `own` are this approver's
+/// own keys, which get the new secrets like those of all approvers.
+pub fn State.change_phrase(mut s: State, me: Me, own: Keys, new: Keys) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if !s.is_own(me, own)? { fail problem("Only your Mac or iPhone can do that") }
+    let keys = s.current_keys(me, own)?
+    let parent = s.owners[s.epoch()].clone()
+    let (next, at) = (parent.number + 1, std.num.max(now(), parent.at + 1))
     try {
         let box = crypto.Crypto.box_public(new.vault)?
-        let both = keys.vault.clone()
-        for b in keys.owner { both.push(b) }
-        let previous = base64(crypto.Crypto.lock(box, both, std.bytes.of_str("epoch|$next"))?)
-        // The other approvers get the new secrets, for which they need the old ones and their own.
-        let inner = crypto.Crypto.lock(s.owners[s.epoch()].box, unbase64(new.to_text())?, std.bytes.of_str("renew|$next"))?
+        if s.owners.any({ o => o.box == box }) { fail problem("This phrase was used before. Choose another") }
+        let owner = base64(crypto.Crypto.sign_public(new.owner)?)
+        let previous = base64(crypto.Crypto.lock(box, unbase64(keys.to_text())?, std.bytes.of_str("epoch|$next"))?)
+        let inner = crypto.Crypto.lock(parent.box, unbase64(new.to_text())?, std.bytes.of_str("renew|$next"))?
+        let name = lock_name(box)?
         let approvers: Vec<Lock> = []
         for d in s.devices.values() {
-            if d.is_approver { approvers.push(Lock { to: d.id.clone(), box: base64(crypto.Crypto.lock(d.box, inner, std.bytes.of_str("renew|$next|${d.id}"))?) }) }
+            if !d.is_approver { continue }
+            if s.own_of(d.id) is .Some(o) { approvers.push(Lock { to: "own:${d.id}", box: hold(new, o.box, name, d.id)? }) } else {
+                // It gets its own keys when it is used next, and needs its old ones until then.
+                approvers.push(Lock { to: d.id.clone(), box: base64(crypto.Crypto.lock(d.box, inner, std.bytes.of_str("renew|$next|${d.id}"))?) })
+            }
         }
-        s.write_owner(keys, .Epoch { next, owner: base64(crypto.Crypto.sign_public(new.owner)?), box: base64(box), previous, approvers })?
+        s.write_owner(keys, .Epoch { next, owner, box: base64(box), previous, approvers, kept: .Some([x.0.clone() for x in s.owned]), at })?
     } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+}
+
+/// Says that this device has the phrase that counts, if it did not yet. Answers whether it said so now.
+pub fn State.acknowledge(mut s: State, me: Me) -> bool needs { crypto.Crypto, Log } fails { Problem } {
+    if !s.behind().contains(me.device) { return false }
+    s.write_mine(me, .Ack { phrase: s.owners[s.epoch()].item.clone() })?
+    true
 }
 
 /// The time for a new version of a field: never before one that this device has seen, whatever its clock says.
@@ -148,7 +225,7 @@ priv fn State.heads(s: State, entry: str, field: str) -> Vec<str> {
     match e.fields.get_view(field) { .Some(f) => f.heads.clone(), .None => [] }
 }
 
-/// So that an item always fits into one exchange with the primary.
+/// So that an item always fits into one exchange.
 pub const MAX_TEXT: u64 = 1_048_576
 
 /// What someone writes into a field: `text`, and for an encrypted field what may be read beside it.
@@ -163,10 +240,11 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
     if t.text.is_empty() && t.open.is_some() { return Value { open: t.open.clone() } }
     let context = std.bytes.of_str("${s.id}|$id|$entry|${t.field}")
     let value = Value { open: t.open.clone() }
+    let owner = lock_name(s.owners[s.epoch()].box)?
     try {
         let key = crypto.Crypto.random(32)?
         value.sealed = base64(crypto.Crypto.seal(key, padded(t.text), context)?)
-        value.locks.push(Lock { to: "vault:${s.epoch()}", box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
+        value.locks.push(Lock { to: owner, box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
         let allowed = match s.entries.get_view(entry) { .Some(e) => e.allowed_devices(), .None => [] }
         for device in allowed {
             if s.devices.get_view(device) is .Some(d) && !d.is_removed {

@@ -1,4 +1,4 @@
-/// The app with made-up data and a primary of its own, for checks without a Mac: it draws itself into PNGs.
+/// The app with made-up data and a meeting point of its own, for checks without a Mac: it draws itself into PNGs.
 Package {
     name: "stage"
     src: "src"

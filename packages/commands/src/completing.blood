@@ -60,7 +60,7 @@ priv fn known_commands() -> Vec<(str, Vec<str>)> {
     [
         ("ls", ["--json", "--flat"]), ("find", ["--json"]), ("info", ["--json"]),
         ("session", ["--collection", "--for"]), ("health", ["--json"]), ("trash", ["--json"]), ("history", ["--json"]), ("rollback", []), ("file", ["--json", "--out"]),
-        ("collection", ["--json"]), ("unattended", ["--json", "--collection", "--device"]), ("device", []), ("primary", []), ("standby", []),
+        ("collection", ["--json"]), ("unattended", ["--json", "--collection", "--device"]), ("device", []), ("point", []),
         ("env", ["--collection", "--file", "--stdin", "--terminal"]), ("show", ["--env"]), ("otp", []), ("activity", ["--json"]),
         ("insert", ["--env", "--json", "--visible", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
         ("generate", ["--words", "--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("edit", ["--json", "--rename", "--title", "--username", "--url", "--hint", "--tag", "--remove"]), ("rm", []),
@@ -103,8 +103,7 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
         "collection" => if is_first { ["show", "add", "remove", "rm"] } else if words.len() == 3 { collections_here() } else { names_here() },
         "unattended" => if is_first { ["allow", "end"] } else { names_here() },
         "device" => if is_first { ["remove"] } else { devices_here("") },
-        "primary" => if is_first { ["set"] } else { devices_here("cli") },
-        "standby" => if is_first { ["add", "remove"] } else { devices_here("cli") },
+        "point" => if is_first { ["add", "remove", "first"] } else { devices_here("cli") },
         "rm" => names_here(),
         "show" | "insert" | "generate" | "history" | "rollback" => if is_first { refs_here(typed) } else { [] },
         "ls" | "info" | "otp" | "activity" | "edit" => if is_first { names_here() } else { [] },

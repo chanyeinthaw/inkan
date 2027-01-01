@@ -182,9 +182,7 @@ pub fn address_changed(mut s: App) {
 
 /// The computer of the vault that has an address, or empty.
 priv fn owner_of(s: App, address: str) -> str {
-    let p = s.state.primary
-    if host_of(p.url) == address { return device_name(s, p.device) }
-    for b in p.standbys { if host_of(b.url) == address { return device_name(s, b.device) } }
+    for p in s.state.points() { if host_of(p.url) == address { return device_name(s, p.device) } }
     ""
 }
 

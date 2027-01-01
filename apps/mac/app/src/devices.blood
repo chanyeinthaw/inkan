@@ -1,4 +1,4 @@
-/// The devices of the vault: letting one in, removing one, and which is the primary.
+/// The devices of the vault: letting one in, removing one, and which are the meeting points.
 namespace app
 
 /// A device that wants to join, from its link.
@@ -32,11 +32,6 @@ pub fn joiner_update(mut s: App, m: JoinerMsg) {
     }
 }
 
-priv fn standby_url(s: App, id: str) -> str {
-    for b in s.state.primary.standbys { if b.device == id { return b.url.clone() } }
-    ""
-}
-
 /// The device that serves, of what shows as one: the server of a Mac, or the computer itself.
 pub fn serving_part(s: App, id: str) -> str {
     let is_mac = s.state.devices.get_view(id) is .Some(d) && d.kind == "mac"
@@ -48,7 +43,7 @@ priv fn role(s: App, d: vault.Device) -> str {
     let server = serving_part(s, d.id)
     let all: Vec<str> = []
     if d.id == s.me { all.push("This Mac") }
-    if server == s.state.primary.device { all.push("Primary") } else if !standby_url(s, server).is_empty() { all.push("Standby") } else if d.id != s.me && d.is_approver { all.push("Approves") }
+    if s.state.point(server).is_some() { all.push("Meeting point") } else if d.id != s.me && d.is_approver { all.push("Approves") }
     std.text.join(all, " · ")
 }
 
@@ -69,10 +64,9 @@ pub fn device_list(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// Where a machine answers: as a standby, or as it says itself.
+/// Where a machine answers: as the owner signed it, or as it says itself.
 priv fn known_url(s: App, id: str) -> str {
-    let standby = standby_url(s, id)
-    if !standby.is_empty() { return standby }
+    if s.state.point(id) is .Some(p) { return p.url.clone() }
     for x in s.servers { if x.device == id { return x.url.clone() } }
     ""
 }
@@ -88,10 +82,12 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
     let .Some(d) = s.state.devices.get_view(s.selected) else { return }
     let k = s.look
     let part = serving_part(s, d.id)
-    let is_primary = part == s.state.primary.device
-    let standby = standby_url(s, part)
-    // Only a computer that runs the server can number the vault's items.
-    let can_serve = (d.kind == "cli" || part != d.id) && !is_primary
+    let points = s.state.points()
+    let is_point = points.any({ p => p.device == part })
+    let is_only = is_point && points.len() == 1
+    let is_first = !points.is_empty() && points[0].device == part
+    // Only a computer can run the server.
+    let can_serve = (d.kind == "cli" || part != d.id) && !is_point
     let url = known_url(s, part)
     page_body(mut v) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
@@ -102,10 +98,12 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
             fact(k, mut v, "mark", true, "Fingerprint", mark_of(d.sign), MONO)
             if part != d.id && s.state.devices.get_view(part) is .Some(x) { fact(k, mut v, "mark2", false, "Server's fingerprint", mark_of(x.sign), MONO) }
             fact(k, mut v, "approves", false, "Approves", if d.is_approver { "Yes" } else { "No" }, SANS)
-            if is_primary { fact(k, mut v, "primary", false, "Primary", host_of(s.state.primary.url), SANS) }
-            if !standby.is_empty() { fact(k, mut v, "standby", false, "Standby", host_of(standby), SANS) } else if can_serve { fact(k, mut v, "server", false, "Server", if url.is_empty() { "Not reachable" } else { host_of(url) }, SANS) }
+            if is_point {
+                fact(k, mut v, "point", false, "Meeting point", host_of(url), SANS)
+                if !is_only { fact(k, mut v, "first", false, "Used first", if is_first { "Yes" } else { "No" }, SANS) }
+            } else if can_serve { fact(k, mut v, "server", false, "Server", if url.is_empty() { "Not reachable" } else { host_of(url) }, SANS) }
         }
-        // Without the primary nobody says where a machine answers, and the owner has to.
+        // Without a meeting point nobody says where a machine answers, and the owner has to.
         if can_serve && url.is_empty() && !s.is_online {
             card(k, mut v, "serve") { mut v =>
                 row(k, mut v, "address", true) { mut v =>
@@ -116,10 +114,10 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
         }
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             let is_ready = !is_busy(s) && !server_url(s, part).trim().is_empty()
-            if can_serve && standby.is_empty() && !url.is_empty() { button(k, mut v, "standby", "Add as Standby", 0, .No, .Hug, is_ready, .Standby { is_on: true }) }
-            if can_serve && (!url.is_empty() || !s.is_online) { button(k, mut v, "promote", "Make Primary", 0, .No, .Hug, is_ready, .Promote) }
-            if !standby.is_empty() { button(k, mut v, "end", "End Standby", 0, .No, .Hug, !is_busy(s), .Standby { is_on: false }) }
-            if !is_primary && d.id != s.me { button(k, mut v, "remove", "Remove", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } }) }
+            if can_serve && (!url.is_empty() || !s.is_online) { button(k, mut v, "point", "Make Meeting Point", 0, .No, .Hug, is_ready, .Point { is_on: true }) }
+            if is_point && !is_first { button(k, mut v, "first", "Use First", 0, .No, .Hug, !is_busy(s), .PutFirst) }
+            if is_point && !is_only { button(k, mut v, "end", "End Meeting Point", 0, .No, .Hug, !is_busy(s), .Point { is_on: false }) }
+            if !is_only && d.id != s.me { button(k, mut v, "remove", "Remove", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } }) }
         }
     }
 }

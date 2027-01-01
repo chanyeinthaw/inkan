@@ -42,7 +42,7 @@ priv fn undo_import(q: Ids) -> Nothing needs { crypto.Crypto, vault.Log, std.sys
 priv fn save_backup(q: FileAt) -> sync.Saved needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    sync.save_backup(mut s, me, q.path)?
+    sync.save_backup(s, me, q.path)?
 }
 
 @derive(Copy, std.Json)
@@ -53,7 +53,7 @@ priv fn weekly_backup(q: FileAt) -> LastBackup needs { crypto.Crypto, sync.Blobs
     let has_saved = if q.path.is_empty() { false } else {
         let me = need_me()?
         let s = vault.load()?
-        sync.save_weekly(mut s, me, q.path)?
+        sync.save_weekly(s, me, q.path)?
     }
     LastBackup { at: sync.last_backup()?, has_saved }
 }
@@ -66,14 +66,14 @@ priv struct BackupAt { priv path: str, priv keys: str, priv phrase: str = "" }
 @derive(Copy, std.Json)
 priv struct BackupInfo { priv is_open: bool, priv at: i64 = 0, priv is_same: bool = false, priv entries: u64 = 0, priv gone: u64 = 0, priv changed: u64 = 0 }
 
-priv fn open_backup(s: vault.State, me: vault.Me, q: BackupAt) -> Option<sync.Backup> needs { crypto.Crypto, std.sys.Fs } fails { vault.Problem } {
-    sync.open_backup(s, q.path, if q.phrase.is_empty() { keys_of(s, me, q.keys)? } else { vault.phrase_keys(q.phrase)? })?
+priv fn open_backup(mut s: vault.State, me: vault.Me, q: BackupAt) -> Option<sync.Backup> needs { crypto.Crypto, vault.Log, std.sys.Fs } fails { vault.Problem } {
+    sync.open_backup(s, q.path, if q.phrase.is_empty() { keys_of(mut s, me, q.keys)? } else { vault.phrase_keys(q.phrase)? })?
 }
 
 priv fn read_backup(q: BackupAt) -> BackupInfo needs { crypto.Crypto, vault.Log, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    let .Some(b) = open_backup(s, me, q)? else { return BackupInfo { is_open: false } }
+    let .Some(b) = open_backup(mut s, me, q)? else { return BackupInfo { is_open: false } }
     let r = b.compare(s)
     BackupInfo { is_open: true, at: b.at, is_same: b.state.id == s.id, entries: b.entries(), gone: r.gone.len(), changed: r.changed }
 }
@@ -84,6 +84,6 @@ priv struct Returned { priv count: u64 }
 priv fn restore_backup(q: BackupAt) -> Returned needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    let .Some(b) = open_backup(s, me, q)? else { fail vault.problem("This phrase does not open the backup") }
+    let .Some(b) = open_backup(mut s, me, q)? else { fail vault.problem("This phrase does not open the backup") }
     Returned { count: b.restore(mut s, me)? }
 }

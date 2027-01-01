@@ -34,7 +34,7 @@ pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { logs.Log, ui.desktop.De
     settle(mut s)
 }
 
-/// An answer that the primary may not have yet.
+/// An answer that no meeting point may have yet.
 pub struct Settling { pub id: str, pub outcome: sync.Outcome, pub hours: u64, pub at: i64 }
 
 /// Shows requests as the owner just answered them.

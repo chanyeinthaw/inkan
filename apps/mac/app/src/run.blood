@@ -115,7 +115,7 @@ priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: s
             let site = sites.recv() catch { std.sync.ChannelClosed { .. } => return }
             loop {
                 let found = icon_file(folder, site) catch { sync.Trouble { .. } => {
-                    // Without the primary it waits, and asks again.
+                    // Without a meeting point it waits, and asks again.
                     std.tasks.sleep(std.time.seconds(60)) catch { std.tasks.Cancelled { .. } => return }
                     continue
                 } }
@@ -135,7 +135,7 @@ priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: s
 priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { sync.Trouble } {
     let .Some(me) = sync.me()? else { return "" }
     let s = vault.load() catch { e => fail sync.Trouble { message: e.message } }
-    sync.site_icon(mut s, me, folder, site)?
+    sync.site_icon(s, me, folder, site)?
 }
 
 priv fn clear(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }

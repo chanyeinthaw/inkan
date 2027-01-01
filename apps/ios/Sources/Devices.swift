@@ -69,7 +69,7 @@ private struct DeviceRow: View {
     let device: Device
     let server: Device
 
-    private var role: String? { device.isThis ? "This iPhone" : server.isPrimary ? "Primary" : server.url != nil ? "Standby" : nil }
+    private var role: String? { device.isThis ? "This iPhone" : server.url != nil ? "Meeting point" : nil }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -123,10 +123,40 @@ struct AddDeviceSheet: View {
                 WideButton("Cancel", look: .quiet) { close() }
                 WideButton("Add", icon: "face") {
                     action.run {
-                        let new = Device(id: link, name: device.name, kind: device.kind, fingerprint: device.fingerprint, isApprover: canApprove, isThis: false, isPrimary: false)
+                        let new = Device(id: link, name: device.name, kind: device.kind, fingerprint: device.fingerprint, isApprover: canApprove, isThis: false)
                         try await vault.act("Add \(device.name)") { shown in
                             if !shown.devices.contains(where: { $0.fingerprint == new.fingerprint }) { shown.devices.append(new) }
                         } _: { try await $0.approveJoin(link, canApprove: canApprove, keys: $1) }
+                        close()
+                    }
+                }
+            }
+        }
+        .acting(action)
+    }
+}
+
+/// Asks before a new computer gets the vault and becomes a meeting point.
+struct SetUpSheet: View {
+    let url: String
+    let code: String
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+    @State private var action = Action()
+
+    private var host: String { url.replacing("https://", with: "") }
+
+    var body: some View {
+        FittedSheet {
+            VStack(spacing: 12) {
+                Icon(name: DeviceKind.cli.icon, style: .color, side: 60)
+                Text("Set Up \(host)?").font(.title3.weight(.semibold))
+            }
+            HStack(spacing: 10) {
+                WideButton("Cancel", look: .quiet) { close() }
+                WideButton("Set Up", icon: "face") {
+                    action.run {
+                        try await vault.act("Set up \(host)") { _ in } _: { try await $0.setUp(url: url, code: code, keys: $1) }
                         close()
                     }
                 }
@@ -142,17 +172,17 @@ private struct DeviceSheet: View {
     @Environment(\.dismiss) private var close
     @State private var action = Action()
     @State private var isRemoving = false
-    @State private var isPromoting = false
+    @State private var isTyping = false
     /// Where it says it answers, if it runs a server.
     @State private var server: String?
-    /// Nobody says where a machine answers without the primary, and then the owner has to.
+    /// Nobody says where a machine answers without a meeting point, and then the owner has to.
     @State private var isOffline = false
     @State private var url = ""
 
     /// The one that serves, which on a Mac is beside the app.
     private var host: Device { vault.devices.server(of: device) }
-    /// Only these can serve a vault, and so wait to take over.
-    private var canServe: Bool { host.kind == .cli && !host.isPrimary }
+    /// The last meeting point cannot go.
+    private var isOnly: Bool { host.url != nil && vault.devices.points.count == 1 }
     private var known: String? { host.url ?? server }
 
     var body: some View {
@@ -166,21 +196,22 @@ private struct DeviceSheet: View {
                 Line(label: "Key") { Text(device.fingerprint).font(.callout.monospaced()) }
                 if host.id != device.id { Line(label: "Server's key") { Text(host.fingerprint).font(.callout.monospaced()) } }
                 Line("Can approve", device.isApprover ? "Yes" : "No")
-                if host.isPrimary { Line("Primary", host.url ?? "") }
-                if canServe {
+                if host.kind == .cli {
                     Line("Server", known.map { $0.replacing("https://", with: "") } ?? "Not reachable")
-                    if let known, vault.keys.isHere {
-                        Toggle("Standby", isOn: .init { host.url != nil } set: { isOn in
-                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { $0.device(host.id) { $0.url = isOn ? known : nil } } _: { try await $0.setStandby(host.id, url: isOn ? known : "", keys: $1) }
+                    if let known, vault.keys.isHere, !isOnly {
+                        Toggle("Meeting point", isOn: .init { host.url != nil } set: { isOn in
+                            run(isOn ? "Make \(device.name) a meeting point" : "End \(device.name) as a meeting point") { $0.device(host.id) { $0.url = isOn ? known : nil } } _: { try await $0.setPoint(host.id, url: isOn ? known : "", keys: $1) }
                         })
                         .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
                     }
+                    if host.url != nil, !isOnly { Line("Used first", host.isFirst ? "Yes" : "No") }
                 }
             }
-            if vault.keys.isHere, !host.isPrimary, !device.isThis {
+            if vault.keys.isHere {
                 HStack(spacing: 10) {
-                    WideButton("Remove", look: .quiet) { isRemoving = true }
-                    if canServe, known != nil || isOffline { WideButton("Make Primary") { isPromoting = true } }
+                    if !isOnly, !device.isThis { WideButton("Remove", look: .quiet) { isRemoving = true } }
+                    if host.url != nil, !host.isFirst { WideButton("Use First") { run("Use \(device.name) first") { $0.putFirst(host.id) } _: { try await $0.putFirst(host.id, keys: $1) } } }
+                    if host.kind == .cli, known == nil, isOffline { WideButton("Make Meeting Point") { isTyping = true } }
                 }
             }
         }
@@ -189,13 +220,13 @@ private struct DeviceSheet: View {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { run("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) } }
         }
-        .alert("Make \(device.name) the primary?", isPresented: $isPromoting) {
-            if known == nil { TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled() }
+        .alert("Where does \(device.name) answer?", isPresented: $isTyping) {
+            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("Cancel", role: .cancel) {}
-            Button("Make Primary") { run("Make \(device.name) the primary") { $0.promote(host.id, url: known ?? address(url)) } _: { try await $0.promote(host.id, url: known ?? address(url), keys: $1) } }
+            Button("Make Meeting Point") { run("Make \(device.name) a meeting point") { $0.device(host.id) { $0.url = address(url) } } _: { try await $0.setPoint(host.id, url: address(url), keys: $1) } }
         }
         .task {
-            guard canServe, host.url == nil else { return }
+            guard host.kind == .cli, host.url == nil else { return }
             do { server = try await vault.core.servers()[host.id] } catch { isOffline = true }
         }
     }

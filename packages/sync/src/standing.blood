@@ -1,4 +1,4 @@
-/// Where a device stands with its primary, for people to see.
+/// Where a device stands with the meeting points, for people to see.
 namespace sync
 
 /// More than anyone changes without a network.
@@ -16,7 +16,7 @@ pub fn unsent() -> Set<str> needs { vault.Log } fails { Trouble } {
     out
 }
 
-/// Remembers that this device and the primary have the same now.
+/// Remembers that this device and a meeting point have the same now.
 pub fn mark_synced() needs { vault.Log, std.sys.Clock } fails { Trouble } { set_note("synced", "${vault.now()}")? }
 
 /// When that was last, or 0.

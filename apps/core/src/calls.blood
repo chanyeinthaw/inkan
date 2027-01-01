@@ -76,9 +76,11 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
         "request.revoke" => encode(revoke_request(read(input)?)?),
         "devices" => encode(devices()?),
         "device.remove" => encode(remove_device(read(input)?)?),
-        "primary.promote" => encode(promote(read(input)?)?),
+        "point.set" => encode(set_point(read(input)?)?),
+        "point.first" => encode(put_first(read(input)?)?),
+        "points.away" => encode(away()?),
+        "vault.set_up" => encode(set_up(read(input)?)?),
         "servers" => encode(servers()?),
-        "standby.set" => encode(set_standby(read(input)?)?),
         "ask" => encode(ask(read(input)?)?),
         "ask.write" => encode(ask_write(read(input)?)?),
         "ask.vault" => encode(ask_vault()?),
@@ -98,7 +100,7 @@ priv struct Download { priv id: str, priv file: str, priv key: str }
 pub fn download(input: str) -> Vec<u8> needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem } {
     let q = read<Download>(input)?
     let s = vault.load()?
-    sync.download(mut s, need_me()?, q.id, q.file, vault.unbase64(q.key)?) catch {
+    sync.download(s, need_me()?, q.id, q.file, vault.unbase64(q.key)?) catch {
         sync.Trouble { message, .. } => fail vault.Problem { message },
         vault.Problem { message } => fail vault.Problem { message },
     }
@@ -112,9 +114,9 @@ priv fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
 
 /// The keys that an app kept, renewed when another device changed the phrase. An extension with a PIN has only the
 /// vault secret, which cannot be renewed.
-priv fn keys_of(s: vault.State, me: vault.Me, text: str) -> vault.Keys needs { crypto.Crypto } fails { vault.Problem } {
+priv fn keys_of(mut s: vault.State, me: vault.Me, text: str) -> vault.Keys needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let bytes = vault.unbase64(text)?
-    if bytes.len() != crypto.VAULT_SECRET { return s.renew(me, vault.Keys.from_text(text)?)? }
+    if bytes.len() != crypto.VAULT_SECRET { return s.current_keys(me, vault.Keys.from_text(text)?)? }
     let public = crypto.Crypto.box_public(bytes) catch { crypto.Failure { message } => fail vault.Problem { message } }
     if public != s.owners[s.epoch()].box { fail vault.problem("The recovery phrase was changed. Turn the PIN on again") }
     vault.Keys { vault: bytes, owner: [] }

@@ -23,6 +23,7 @@ struct Shell: View {
             switch asked {
             case .request(let request): ApproveSheet(request: request)
             case .join(let link, let device): AddDeviceSheet(link: link, device: device)
+            case .setUp(let url, let code): SetUpSheet(url: url, code: code)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in withAnimation(.snappy(duration: 0.25)) { navigator.isTyping = true } }

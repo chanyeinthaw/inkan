@@ -804,11 +804,9 @@ const devicesView = (h: H, view: View) =>
             const server = twin ?? device
             const role = device.is_this
               ? 'This browser'
-              : server.is_primary
-                ? 'Primary'
-                : server.url === undefined
-                  ? ''
-                  : 'Standby'
+              : server.url === undefined
+                ? ''
+                : 'Meeting point'
             const what = twin === undefined ? label : 'Mac app and server'
             return h.li
               .key(device.id)

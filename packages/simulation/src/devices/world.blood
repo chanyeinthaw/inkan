@@ -1,7 +1,7 @@
 /// What people did, and what should come of it, worked out without the code under test.
 namespace simulation.devices
 
-/// A device. One with a `url` can be the primary.
+/// A device. One with a `url` can be a meeting point.
 pub struct Person {
     pub name: str
     pub url: str = ""

@@ -5,47 +5,56 @@ namespace db
 pub fn prepare() needs { sql.Db } fails { vault.Problem } {
     try {
         sql.exec_script("""
-            create table if not exists log (place integer primary key, id text not null unique, seq integer unique, text text not null, sig text not null, settled integer not null default 0);
+            create table if not exists log (place integer primary key, id text not null unique, text text not null, sig text not null, settled integer not null default 0);
             create table if not exists notes (key text primary key, value text not null) without rowid;
-            create table if not exists desk (kind text not null, id text not null, at integer not null, text text not null, primary key (kind, id)) without rowid;
+            create table if not exists board (kind text not null, id text not null, at integer not null, rev integer not null, text text not null, primary key (kind, id)) without rowid;
+            create index if not exists board_rev on board (rev);
         """)?
+        // From before there were several meeting points.
+        if sql"select count(*) from sqlite_master where name='desk'".scalar<i64>()? > 0 {
+            sql.exec_script("insert or ignore into board select kind,id,at,at,text from desk; drop table desk;")?
+        }
     } catch { e => fail unable(e) }
 }
 
 priv fn unable(e: sql.Error) -> vault.Problem { vault.problem("The database does not work: $e") }
 
 @derive(sql.Row)
-priv struct Kept { priv id: str, priv seq: Option<i64>, priv text: str, priv sig: str }
+priv struct Kept { priv id: str, priv place: i64, priv text: str, priv sig: str }
 
 priv fn rows_of(kept: Vec<Kept>) -> Vec<vault.Row> {
-    [vault.Row { seq: (k.seq ?? 0).to_u64(), id: k.id.clone(), signed: vault.Signed { text: k.text.clone(), sig: k.sig.clone() } } for k in kept]
+    [vault.Row { place: k.place.to_u64(), id: k.id.clone(), signed: vault.Signed { text: k.text.clone(), sig: k.sig.clone() } } for k in kept]
 }
 
 pub layer Log: vault.Log needs { sql.Db } {
     fn rows() -> Vec<vault.Row> fails { vault.Problem } {
-        rows_of(sql"select id,seq,text,sig from log order by place".query_as<Kept>() catch { e => fail unable(e) })
+        rows_of(sql"select id,place,text,sig from log order by place".query_as<Kept>() catch { e => fail unable(e) })
     }
     fn get(id: str) -> Option<vault.Signed> fails { vault.Problem } {
-        let found = sql"select id,seq,text,sig from log where id=$id".query_opt<Kept>() catch { e => fail unable(e) }
+        let found = sql"select id,place,text,sig from log where id=$id".query_opt<Kept>() catch { e => fail unable(e) }
         match found { .Some(k) => .Some(vault.Signed { text: k.text.clone(), sig: k.sig.clone() }), .None => .None }
     }
-    fn number(id: str) -> Option<u64> fails { vault.Problem } {
-        let found = sql"select seq from log where id=$id and seq is not null".scalar_opt<i64>() catch { e => fail unable(e) }
-        match found { .Some(n) => .Some(n.to_u64()), .None => .None }
+    fn after(place: u64, limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
+        rows_of(sql"select id,place,text,sig from log where place>${place.to_i64()} order by place limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
     }
-    fn after(seq: u64, limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
-        rows_of(sql"select id,seq,text,sig from log where seq>${seq.to_i64()} order by seq limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
+    fn last() -> u64 fails { vault.Problem } {
+        (sql"select coalesce(max(place),0) from log".scalar<i64>() catch { e => fail unable(e) }).to_u64()
     }
     fn unsent(limit: u64) -> Vec<vault.Row> fails { vault.Problem } {
-        rows_of(sql"select id,seq,text,sig from log where seq is null order by place limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
+        rows_of(sql"select id,place,text,sig from log where settled=0 order by place limit ${limit.to_i64()}".query_as<Kept>() catch { e => fail unable(e) })
     }
     fn put(rows: Vec<vault.Row>) fails { vault.Problem } {
         try {
             sql.tx { tx =>
-                for r in rows {
-                    let seq: Option<i64> = if r.seq == 0 { .None } else { .Some(r.seq.to_i64()) }
-                    let _ = tx.exec(sql"insert into log(id,seq,text,sig,settled) values(${r.id},$seq,${r.signed.text},${r.signed.sig},$seq is not null) on conflict(id) do update set seq=coalesce(excluded.seq,seq),settled=max(settled,excluded.settled)")?
-                }
+                for r in rows { let _ = tx.exec(sql"insert into log(id,text,sig) values(${r.id},${r.signed.text},${r.signed.sig}) on conflict(id) do nothing")? }
+                ()
+            }?
+        } catch { e => fail unable(e) }
+    }
+    fn settle(ids: Vec<str>) fails { vault.Problem } {
+        try {
+            sql.tx { tx =>
+                for id in ids { let _ = tx.exec(sql"update log set settled=1 where id=$id")? }
                 ()
             }?
         } catch { e => fail unable(e) }
@@ -58,12 +67,6 @@ pub layer Log: vault.Log needs { sql.Db } {
             }?
         } catch { e => fail unable(e) }
     }
-    fn renumber() fails { vault.Problem } {
-        let _ = sql"update log set seq=null".exec() catch { e => fail unable(e) }
-    }
-    fn is_settled(id: str) -> bool fails { vault.Problem } {
-        (sql"select settled from log where id=$id".scalar_opt<i64>() catch { e => fail unable(e) }) == .Some(1i64)
-    }
     fn note(key: str) -> Option<str> fails { vault.Problem } {
         sql"select value from notes where key=$key".scalar_opt<str>() catch { e => fail unable(e) }
     }
@@ -72,25 +75,35 @@ pub layer Log: vault.Log needs { sql.Db } {
     }
 }
 
-pub layer Desk: sync.Desk needs { sql.Db } {
+pub layer Desk: sync.Desk needs { sql.Db, std.sys.Clock } {
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem } {
-        let _ = sql"insert or replace into desk values($kind,$id,$at,$text)".exec() catch { e => fail unable(e) }
+        let _ = sql"insert or replace into board values($kind,$id,$at,max(${vault.now()},(select coalesce(max(rev),0)+1 from board)),$text)".exec() catch { e => fail unable(e) }
     }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem } {
-        sql"select text from desk where kind=$kind and id=$id".scalar_opt<str>() catch { e => fail unable(e) }
+        sql"select text from board where kind=$kind and id=$id".scalar_opt<str>() catch { e => fail unable(e) }
     }
     fn all(kind: str) -> Vec<str> fails { vault.Problem } {
-        let found = sql"select text from desk where kind=$kind order by at desc, id".query_as<Text>() catch { e => fail unable(e) }
+        let found = sql"select text from board where kind=$kind order by at desc, id".query_as<Text>() catch { e => fail unable(e) }
         [t.text.clone() for t in found]
     }
     fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem } {
-        let found = sql"select text from desk where kind=$kind and id>=$start and id<${"$start~"} and at<$before order by at desc, id limit ${limit.to_i64()}".query_as<Text>() catch { e => fail unable(e) }
+        let found = sql"select text from board where kind=$kind and id>=$start and id<${"$start~"} and at<$before order by at desc, id limit ${limit.to_i64()}".query_as<Text>() catch { e => fail unable(e) }
         [t.text.clone() for t in found]
     }
+    fn changed(rev: u64, limit: u64) -> Vec<sync.Letter> fails { vault.Problem } {
+        let found = sql"select kind,id,at,rev,text from board where rev>${rev.to_i64()} and kind<>'server' order by rev limit ${limit.to_i64()}".query_as<Changed>() catch { e => fail unable(e) }
+        [sync.Letter { kind: c.kind.clone(), id: c.id.clone(), at: c.at, rev: c.rev.to_u64(), text: c.text.clone() } for c in found]
+    }
+    fn news() -> u64 fails { vault.Problem } {
+        (sql"select coalesce(max(rev),0) from board where kind in ('request','join')".scalar<i64>() catch { e => fail unable(e) }).to_u64()
+    }
     fn remove_before(kind: str, at: i64) fails { vault.Problem } {
-        let _ = sql"delete from desk where kind=$kind and at<$at".exec() catch { e => fail unable(e) }
+        let _ = sql"delete from board where kind=$kind and at<$at".exec() catch { e => fail unable(e) }
     }
 }
 
 @derive(sql.Row)
 priv struct Text { priv text: str }
+
+@derive(sql.Row)
+priv struct Changed { priv kind: str, priv id: str, priv at: i64, priv rev: i64, priv text: str }

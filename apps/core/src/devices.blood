@@ -9,9 +9,10 @@ priv struct Device {
     priv fingerprint: str
     priv is_approver: bool
     priv is_this: bool
-    priv is_primary: bool
-    /// Where it answers, when it is the primary or a standby.
+    /// Where it answers, when it is a meeting point.
     @std.Json(omit_empty) priv url: Option<str> = .None
+    /// Whether the others try it before all other meeting points.
+    priv is_first: bool
     /// The device on the same computer, for a Mac app and its server, which show as one.
     @std.Json(omit_empty) priv twin: Option<str> = .None
 }
@@ -23,14 +24,13 @@ priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Pr
     let s = vault.load()?
     let me = need_me()?
     let out: Vec<Device> = []
+    let points = s.points()
     for d in s.devices.values() {
         if d.is_removed { continue }
-        let is_primary = d.id == s.primary.device
-        let url: Option<str> = if is_primary { .Some(s.primary.url.clone()) } else { .None }
-        for b in s.primary.standbys { if b.device == d.id { url = .Some(b.url.clone()) } }
+        let url: Option<str> = match s.point(d.id) { .Some(p) => .Some(p.url.clone()), .None => .None }
         out.push(Device {
             id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), fingerprint: vault.fingerprint(d.sign)?,
-            is_approver: d.is_approver, is_this: d.id == me.device, is_primary, url, twin: s.twin(d.id)
+            is_approver: d.is_approver, is_this: d.id == me.device, url, is_first: !points.is_empty() && points[0].device == d.id, twin: s.twin(d.id)
         })
     }
     Devices { devices: out }
@@ -40,7 +40,7 @@ priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Pr
 priv fn servers() -> sync.Servers needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    sync.Servers { servers: sync.servers(mut s, me)? }
+    sync.Servers { servers: sync.servers(s, me)? }
 }
 
 @derive(std.Json)
@@ -48,7 +48,7 @@ priv struct Newcomer { priv name: str, priv kind: str, priv fingerprint: str }
 
 priv fn open_join(q: Linked) -> Newcomer needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
-    let who = sync.open_join(mut s, need_me()?, sync.read_link(q.link)?)?
+    let who = sync.open_join(s, need_me()?, sync.read_link(q.link)?)?
     Newcomer { name: who.name.clone(), kind: who.kind.clone(), fingerprint: vault.fingerprint(vault.unbase64(who.sign)?)? }
 }
 
@@ -59,7 +59,7 @@ priv fn approve_join(q: ApproveJoin) -> Nothing needs { crypto.Crypto, sync.Wire
     let me = need_me()?
     let s = vault.load()?
     let _ = sync.run(mut s, me)?
-    sync.approve_join(mut s, me, keys_of(s, me, q.keys)?, sync.read_link(q.link)?, q.can_approve)?
+    sync.approve_join(mut s, me, keys_of(mut s, me, q.keys)?, sync.read_link(q.link)?, q.can_approve)?
     Nothing {}
 }
 
@@ -70,7 +70,7 @@ priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, 
     let me = need_me()?
     let s = vault.load()?
     let _ = sync.run(mut s, me)?
-    s.remove_device(keys_of(s, me, q.keys)?, q.id)?
+    s.remove_device(keys_of(mut s, me, q.keys)?, q.id)?
     let _ = sync.run(mut s, me)?
     Nothing {}
 }
@@ -78,19 +78,40 @@ priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, 
 @derive(std.Json)
 priv struct PlaceDevice { priv id: str, priv url: str, priv keys: str }
 
-priv fn promote(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    sync.promote(mut s, me, keys_of(s, me, q.keys)?, q.id, sync.clean_url(q.url)?)?
-    Nothing {}
-}
-
-priv fn set_standby(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+/// Makes a computer a meeting point, or ends that when `url` is empty.
+priv fn set_point(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let url = if q.url.is_empty() { "" } else { sync.clean_url(q.url)? }
     let me = need_me()?
     let s = vault.load()?
     let _ = sync.run(mut s, me)?
-    s.set_standby(keys_of(s, me, q.keys)?, q.id, url)?
+    s.set_point(keys_of(mut s, me, q.keys)?, q.id, url)?
     let _ = sync.run(mut s, me)?
+    Nothing {}
+}
+
+/// Has all devices try this meeting point before the others.
+priv fn put_first(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me)?
+    s.put_first(keys_of(mut s, me, q.keys)?, q.id)?
+    let _ = sync.run(mut s, me)?
+    Nothing {}
+}
+
+@derive(std.Json)
+priv struct Away { priv devices: Vec<str> }
+
+/// The computers that are meeting points and do not answer now.
+priv fn away() -> Away needs { sync.Wire, vault.Log } fails { vault.Problem } { Away { devices: sync.away(vault.load()?) } }
+
+@derive(std.Json)
+priv struct SetUp { priv url: str, priv code: str, priv keys: str }
+
+/// Puts the vault on a new computer, which shows a setup code.
+priv fn set_up(q: SetUp) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    sync.set_up(mut s, me, keys_of(mut s, me, q.keys)?, sync.clean_url(q.url)?, q.code)?
     Nothing {}
 }

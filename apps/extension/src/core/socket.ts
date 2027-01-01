@@ -1,5 +1,5 @@
 /**
- * Calls to a primary over one WebSocket for each address. The first call opens it, and the next one opens it again
+ * Calls to a server over one WebSocket for each address. The first call opens it, and the next one opens it again
  * after it broke. `native/src/socket.rs` does the same for native programs and describes the messages.
  */
 import { log } from './log.ts'

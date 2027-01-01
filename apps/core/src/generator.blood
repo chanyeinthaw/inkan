@@ -46,7 +46,7 @@ priv struct Reveal { priv id: str, priv keys: str }
 
 priv fn reveal_generated(q: Reveal) -> Generated needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
-    Generated { password: vault.open_made(s, keys_of(s, need_me()?, q.keys)?, q.id)? }
+    Generated { password: vault.open_made(s, keys_of(mut s, need_me()?, q.keys)?, q.id)? }
 }
 
 priv fn clear_generated() -> Nothing needs { vault.Log } fails { vault.Problem } {

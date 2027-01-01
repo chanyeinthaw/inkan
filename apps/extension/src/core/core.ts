@@ -59,7 +59,7 @@ export const Device = Schema.Struct({
   fingerprint: Schema.String,
   is_approver: Schema.Boolean,
   is_this: Schema.Boolean,
-  is_primary: Schema.Boolean,
+  /** Where it answers, when it is a meeting point. */
   url: Schema.optional(Schema.String),
   twin: Schema.optional(Schema.String),
 })
@@ -167,7 +167,7 @@ export class Core extends Context.Service<
     readonly download: (
       file: Readonly<{ id: string; file: string; key: string }>,
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, CoreError>
-    /** Waits, beside all calls, until the primary tells of a change or ten minutes went by. */
+    /** Waits, beside all calls, until a meeting point tells of a change or ten minutes went by. */
     readonly hear: Effect.Effect<boolean, CoreError>
   }
 >()('@inkan/extension/core/core') {

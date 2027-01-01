@@ -1,4 +1,4 @@
-/// Approving what the browser extension on this Mac asks for, with Touch ID and without the way through the primary.
+/// Approving what the browser extension on this Mac asks for, with Touch ID and without the way through a meeting point.
 ///
 /// Chrome starts this program for each message (see `bridge`), and that passes it to the app over a socket. Neither has
 /// to be trusted: the extension's device signs what it asks for, and the answer is locked to that request.
@@ -96,21 +96,21 @@ priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { E
     let a = ask_of(s, sync.Ticket { request: r.clone(), at: r.at, outcome: .Waiting })
     let site = if r.site.is_empty() { "" } else { " for ${r.site}" }
     let reason = if r.want == "write" { "let ${a.device} change ${changed_fields(r)} of ${a.title}" } else { "give ${a.title} to ${a.device}$site" }
-    let keys = keys_for(s, me, reason)?
+    let keys = keys_for(mut s, me, reason)?
     Reply { answer: .Some(approval.approve(mut s, me, keys, r, 0)?) }
 }
 
-/// The primary learns of the answer too, so that it shows on all devices and can be revoked there.
+/// A meeting point learns of the answer too, so that it shows on all devices and can be revoked there.
 priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, logs.Log } {
     try { provide { host.Sqlite(path, false), db.Log } {
         let s = vault.load()?
         let me = need_me()?
         // What was approved to be written goes first.
         let _ = sync.run(mut s, me)?
-        let _ = sync.call<sync.Carried, sync.Empty>(mut s, me, "answer", sync.Carried { signed: signed.clone() })?
+        let _ = sync.call<sync.Carried, sync.Empty>(s, me, "answer", sync.Carried { signed: signed.clone() })?
         tell_asks(news, mut s, me)?
     } } catch {
-        vault.Problem { message } | sync.Trouble { message, .. } => logs.Log.error("The primary does not know of an approval: $message"),
+        vault.Problem { message } | sync.Trouble { message, .. } => logs.Log.error("No meeting point knows of an approval: $message"),
         e => logs.Log.error("The vault does not open: $e"),
     }
 }
@@ -131,7 +131,7 @@ priv fn manage_sessions(news: std.sync.Channel<News>, signed: vault.Signed) -> R
     if !q.end.is_empty() {
         let (t, _) = sync.session(mut s, me, q.end)?
         let a = ask_of(s, t)
-        let _ = keys_for(s, me, "end session ${a.title} on ${a.device}")?
+        let _ = keys_for(mut s, me, "end session ${a.title} on ${a.device}")?
         sync.revoke_request(mut s, me, q.end)?
         tell_asks(news, mut s, me)?
     }

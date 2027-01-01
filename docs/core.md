@@ -14,7 +14,7 @@ uint64_t inkan_buf_take(uint64_t handle, uint8_t *out, size_t cap);
 
 The core keeps nothing between calls. Every input has `dir`, a folder for `inkan.db` and files, which the app creates. Calls on one folder may run at the same time.
 
-`keys` is what Touch ID or Face ID protects: the vault and owner secrets, in base64. The app gets them from `vault.create`, `vault.recover`, `join.poll` or `phrase.change`, keeps them only in the Secure Enclave's file (`apple/Enclave.swift`), and passes them to calls that need them. Nothing else in a reply is worth protecting, except `values` and phrases.
+`keys` is what Touch ID or Face ID protects: the secrets of this device's own keys, in base64, which no change of the phrase changes. The app gets them from `vault.create`, `vault.recover` or `join.poll`, keeps them only in the Secure Enclave's file (`apple/Enclave.swift`), and passes them to calls that need them. Nothing else in a reply is worth protecting, except `values` and phrases.
 
 ## Building
 
@@ -35,9 +35,9 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `status` | | `{ stage, device?, name?, url?, primary?, epoch, synced_at }`. `synced_at` is when this device had the same as the primary last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
+| `status` | | `{ stage, device?, name?, url?, point?, waiting, synced_at }`. `url` and `point` are the meeting point that this device uses now. `waiting` names the devices that did not get a changed phrase yet. `synced_at` is when this device had the same as a meeting point last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
 | `forget` | | `{}`. Forgets a vault that this device was removed from, or stops joining one. `vault.create`, `vault.recover` and `join.start` do this too, unless the device is in a vault |
-| `keys.renew` | `keys` | `{ keys }`. When `status` has a higher `epoch` than when the app kept its keys, the phrase was changed on another device: open the old keys, renew them and keep the new ones |
+| `keys.renew` | `keys` | `{ keys }`, this device's own keys, for an app that still has those of a phrase, from before approvers had their own |
 | `phrase.new` | | `{ words: [12] }` |
 | `phrase.words` | | `{ words: [2048] }`, for suggestions |
 | `phrase.check` | `phrase` | `{}`, or fails with what is wrong |
@@ -51,7 +51,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | Call | Input | Reply |
 | --- | --- | --- |
 | `sync` ⇅ | | `{ has_changed, has_more, progress }`. Takes one page: call it again while `has_more` |
-| `wait` ⇅ | | `{ has_changed }`, once the primary tells of a change, or after 10 minutes. Syncs too. New requests and devices that want to join are changes as well |
+| `wait` ⇅ | | `{ has_changed }`, once a meeting point tells of a change, or after 10 minutes. Syncs too. New requests and devices that want to join are changes as well |
 | `hear` ⇅ | | The same without the sync, for an app that waits beside its other calls |
 | `entries` | | `{ entries: [Entry] }`, with trash. `is_unsent` marks those with changes that only this device has |
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
@@ -72,7 +72,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `backup.read` | `path`, `keys`, `phrase?` | `{ is_open, at, is_same, entries, gone, changed }`. `gone` come back with `backup.restore`, `changed` stay as they are now. Without `is_open`, ask for the phrase |
 | `backup.restore` | `path`, `keys`, `phrase?` | `{ count }` |
 | `file.remove` | `id`, `file` | `{}` |
-| `icon.fetch` ⇅ | `host` | `{ path }`, the PNG of a website's icon in the vault's folder, or empty when it has none. The primary finds it, so the site does not learn who asks |
+| `icon.fetch` ⇅ | `host` | `{ path }`, the PNG of a website's icon in the vault's folder, or empty when it has none. A meeting point finds it, so the site does not learn who asks |
 
 ```
 Entry = {
@@ -144,14 +144,16 @@ For `session`, `hours` is the suggested or approved duration. An `expand` reques
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `devices` | | `{ devices: [{ id, name, kind, fingerprint, is_approver, is_this, is_primary, url?, twin? }] }`. `twin` links a Mac app and the server on the same Mac, which show as one |
+| `devices` | | `{ devices: [{ id, name, kind, fingerprint, is_approver, is_this, is_first, url?, twin? }] }`. One with a `url` is a meeting point, and `is_first` the one that devices try first. `twin` links a Mac app and the server on the same Mac, which show as one |
 | `join.open` ⇅ | `link` | `{ name, kind, fingerprint }`, from a scanned or pasted link |
 | `join.approve` ⇅ | `link`, `can_approve`, `keys` | `{}` |
 | `device.remove` ⇅ | `id`, `keys` | `{}` |
-| `primary.promote` ⇅ | `id`, `url`, `keys` | `{}` |
-| `servers` ⇅ | | `{ servers: [{ device, url }] }`, the machines that run a server beside the primary, and where they answer |
-| `standby.set` ⇅ | `id`, `url`, `keys` | `{}`. An empty `url` ends it |
-| `phrase.change` ⇅ | `phrase`, `keys` | `{ keys }` |
+| `point.set` ⇅ | `id`, `url`, `keys` | `{}`. Makes a computer a meeting point, or ends that when `url` is empty |
+| `point.first` ⇅ | `id`, `keys` | `{}`. Has all devices try it first |
+| `points.away` ⇅ | | `{ devices: [id] }`, the computers that are meeting points and do not answer now. Empty when none does |
+| `servers` ⇅ | | `{ servers: [{ device, url }] }`, the machines that run a server, and where they answer |
+| `vault.set_up` ⇅ | `url`, `code`, `keys` | `{}`. Puts the vault of this device on a new computer, which shows the setup code `code`, and makes it a meeting point |
+| `phrase.change` ⇅ | `phrase`, `keys` | `{ keys }`. Ask about the computers of `points.away` before, because a stolen one has to go first |
 
 ### Asking, for the extension
 

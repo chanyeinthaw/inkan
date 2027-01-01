@@ -20,6 +20,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private var made: [(PastPassword, String)] = []
     private var url = "https://vault.example.com"
     private var polls = 0
+    /// Who did not get a changed phrase yet.
+    private var waiting: [String] = []
     private var stored: [Stored] = []
     private var requests = Requests()
     private var devices: [Device] = []
@@ -58,7 +60,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         let id = text("id")
         switch name {
-        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, epoch: 0))
+        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, waiting: waiting))
         case "forget": stage = .new
         case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])
@@ -214,17 +216,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "join.open":
             guard text("link").contains("/j/") else { throw Refusal(message: "That is not a link to join") }
             return try json(Newcomer(name: "oxygen", kind: .mac, fingerprint: "7F2A 91C4"))
-        case "join.approve": devices.append(Device(id: Self.id(), name: "oxygen", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false, isPrimary: false))
+        case "join.approve": devices.append(Device(id: Self.id(), name: "oxygen", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false))
         case "device.remove": devices.removeAll { $0.id == id }
-        case "primary.promote":
-            for at in devices.indices {
-                devices[at].isPrimary = devices[at].id == id
-                if devices[at].isPrimary { devices[at].url = text("url") }
-            }
-        case "standby.set": for at in devices.indices where devices[at].id == id { devices[at].url = text("url").isEmpty ? nil : text("url") }
+        case "point.set": for at in devices.indices where devices[at].id == id { devices[at].url = text("url").isEmpty ? nil : text("url") }
+        case "point.first": for at in devices.indices { devices[at].isFirst = devices[at].id == id }
+        case "vault.set_up": devices.append(Device(id: Self.id(), name: "neon", kind: .cli, fingerprint: "7F2A 91C4", isApprover: false, isThis: false, url: text("url")))
         case "phrase.change":
             try check(text("phrase"))
+            waiting = ["neon"]
             return try json(["keys": Self.keys])
+        case "points.away": return try json(["devices": devices.filter { $0.url != nil && $0.isFirst != true }.map(\.id)])
         default: throw Refusal(message: "The demo does not know \(name)")
         }
         touch()
@@ -364,13 +365,13 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         saw("AWS", "oxygen", .cli, .once, 1600, "terraform plan")
         requests.sessions[0].usage = [.init(entry: requests.sessions[0].members![0], at: .now.addingTimeInterval(-130))]
         devices = [
-            Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),
-            Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, isPrimary: true, url: url),
-            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, isPrimary: false, twin: "d7"),
-            Device(id: "d7", name: "oxygen", kind: .cli, fingerprint: "B546 A4C9", isApprover: false, isThis: false, isPrimary: false, url: "https://oxygen.example.com", twin: "d4"),
-            Device(id: "d5", name: "helium", kind: .cli, fingerprint: "0C2F 91DE", isApprover: false, isThis: false, isPrimary: false),
-            Device(id: "d6", name: "neon", kind: .cli, fingerprint: "E7A0 4471", isApprover: false, isThis: false, isPrimary: false),
-            Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false, isPrimary: false),
+            Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true),
+            Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, url: url, isFirst: true),
+            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, twin: "d7"),
+            Device(id: "d7", name: "oxygen", kind: .cli, fingerprint: "B546 A4C9", isApprover: false, isThis: false, url: "https://oxygen.example.com", twin: "d4"),
+            Device(id: "d5", name: "helium", kind: .cli, fingerprint: "0C2F 91DE", isApprover: false, isThis: false),
+            Device(id: "d6", name: "neon", kind: .cli, fingerprint: "E7A0 4471", isApprover: false, isThis: false),
+            Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false),
         ]
     }
 }

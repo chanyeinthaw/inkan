@@ -3,7 +3,7 @@
 namespace vault
 
 @derive(std.Json)
-priv struct Made { priv id: str, priv at: i64, priv epoch: u64, priv lock: str }
+priv struct Made { priv id: str, priv at: i64, priv lock: str }
 
 @derive(std.Json)
 pub struct PastMade { pub id: str, pub at: i64 }
@@ -19,9 +19,8 @@ priv fn made() -> Vec<Made> needs { Log } fails { Problem } {
 
 pub fn keep_made(s: State, password: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let id = new_id()?
-    let epoch = s.epoch()
-    let lock = crypto.Crypto.lock(s.owners[epoch].box, std.bytes.of_str(password), std.bytes.of_str("generated|$id")) catch { e => fail Problem { message: e.message } }
-    let all: Vec<Made> = [Made { id, at: now(), epoch, lock: base64(lock) }]
+    let lock = crypto.Crypto.lock(s.owners[s.epoch()].box, std.bytes.of_str(password), std.bytes.of_str("generated|$id")) catch { e => fail Problem { message: e.message } }
+    let all: Vec<Made> = [Made { id, at: now(), lock: base64(lock) }]
     for old in made()? { if all.len() < MADE_KEPT { all.push(old.clone()) } }
     Log.set_note(MADE, std.json.encode(all))?
 }
@@ -32,9 +31,11 @@ pub fn past_made() -> Vec<PastMade> needs { Log } fails { Problem } { [PastMade 
 pub fn open_made(s: State, keys: Keys, id: str) -> str needs { crypto.Crypto, Log } fails { Problem } {
     for m in made()? {
         if m.id != id { continue }
-        let then = s.keys_of(keys, m.epoch)?
-        let plain = crypto.Crypto.unlock(then.vault, unbase64(m.lock)?, std.bytes.of_str("generated|$id")) catch { _ => fail problem("These keys do not open it") }
-        return std.text.from_utf8_lossy(plain)
+        let lock = unbase64(m.lock)?
+        for k in s.all_keys(keys)?.values() {
+            if (try crypto.Crypto.unlock(k.vault, lock, std.bytes.of_str("generated|$id"))).ok() is .Some(plain) { return std.text.from_utf8_lossy(plain) }
+        }
+        fail problem("These keys do not open it")
     }
     fail problem("It is not in the history anymore")
 }

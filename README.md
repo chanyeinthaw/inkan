@@ -51,7 +51,7 @@ unset INKAN_SESSION
 
 `inkan env` hides the secrets that it gave in what the command writes, also in base64 and as parts of addresses. Use `--terminal` for programs that need a terminal, such as `psql`: then nothing is hidden.
 
-Start and add wait for approval. You can name entries instead of a collection. If the command is stopped while it waits, run it again within an hour: it takes the answer that came meanwhile. The owner can approve a part of the request, change the secrets later or end the session in an app. Adding secrets keeps the deadline. When a value has changed since the approval, the next read asks for the new one. Each read checks with the primary. In a session, a command can read what is in it and what is unattended for that computer, and nothing else.
+Start and add wait for approval. You can name entries instead of a collection. If the command is stopped while it waits, run it again within an hour: it takes the answer that came meanwhile. The owner can approve a part of the request, change the secrets later or end the session in an app. Adding secrets keeps the deadline. When a value has changed since the approval, the next read asks for the new one. Each read checks with a meeting point. In a session, a command can read what is in it and what is unattended for that computer, and nothing else.
 
 Start prints only the path of a private file. Pass that path in `INKAN_SESSION` to chosen subagents on the same device. Any process that can read the file and use that device's Inkan account can use the session. Keep it out of source control and chat.
 
@@ -63,7 +63,9 @@ The apps show under Activity which device opened what, and when. `inkan activity
 
 Inkan also keeps passkeys. The browser extension makes them and signs in with them, and so does AutoFill on the iPhone, which needs a paid Apple account to build: `INKAN_AUTOFILL=1 scripts/ios-app.sh`. Health in the apps and `inkan health` find passwords that are weak, old or used twice.
 
-If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase. While it still runs, `inkan primary set NAME` asks to move it.
+Make more than one computer a meeting point, in the app or with `inkan point add NAME`. Each has all of the vault, devices use the first that they can reach, and when one is off the others go on. If all are lost, run `inkan serve` on a new computer and scan its setup code with the iPhone app, which puts your vault on it. Without the phone, run `inkan restore FILE` there and choose Recover in the app with your phrase.
+
+You can change the recovery phrase in an app. All devices get the new one by themselves, and the app shows which did not yet.
 
 ## Develop
 

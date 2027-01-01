@@ -105,35 +105,27 @@ priv fn unattended(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { cryp
 priv fn device(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
     if w.need(0, "remove")? != "remove" { fail failure("Use inkan device remove NAME. inkan devices lists them") }
     let d = need_device(h.s, w.need(1, "the name of a device")?, "")?
-    if d.id == h.s.primary.device || h.s.twin(d.id) == .Some(h.s.primary.device.clone()) { fail failure("${d.name} is the primary. Choose another first: inkan primary set NAME") }
+    if h.s.points().all({ p => p.device == d.id || h.s.twin(d.id) == .Some(p.device.clone()) }) { fail failure("${d.name} is the only meeting point. Add another first: inkan point add NAME") }
     if d.id == h.me.device { fail failure("This is this computer. Remove it in an app, or from another computer") }
     act(mut h, dir, [.Remove { device: d.id.clone() }], args)?
     note("${d.name} is removed")
 }
 
-/// How long a new primary may take to be there.
-priv const MOVE_MS: i64 = 30_000
-
-/// `inkan primary set NAME` and `inkan standby add|remove NAME`
-priv fn serving(mut h: Here, command: str, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
-    let op = w.need(0, if command == "primary" { "set" } else { "add or remove" })?
-    if !(if command == "primary" { op == "set" } else { op == "add" || op == "remove" }) { fail failure(if command == "primary" { "Use inkan primary set NAME" } else { "Use inkan standby add NAME or inkan standby remove NAME" }) }
+/// `inkan point add|remove|first NAME`
+priv fn point(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let op = w.need(0, "add, remove or first")?
+    if op != "add" && op != "remove" && op != "first" { fail failure("Use inkan point add NAME, inkan point remove NAME or inkan point first NAME") }
     let d = need_device(h.s, w.need(1, "the name of a computer")?, "cli")?
-    let is_standby = h.s.primary.standbys.any({ b => b.device == d.id })
-    if command == "standby" {
-        if is_standby == (op == "add") { return note("Nothing to change") }
-        if d.id == h.s.primary.device { fail failure("${d.name} is the primary") }
-        act(mut h, dir, [.Standby { device: d.id.clone(), is_on: op == "add" }], args)?
-        return note(if op == "add" { "${d.name} is a standby" } else { "${d.name} is no standby anymore" })
+    let all = h.s.points()
+    let is_point = h.s.point(d.id).is_some()
+    if op == "first" {
+        if !is_point { fail failure("${d.name} is no meeting point. Add it first: inkan point add ${d.name}") }
+        if all[0].device == d.id { return note("Nothing to change") }
+        act(mut h, dir, [.First { device: d.id.clone() }], args)?
+        return note("Devices use ${d.name} first")
     }
-    if d.id == h.s.primary.device { return note("Nothing to change") }
-    act(mut h, dir, [.Primary { device: d.id.clone() }], args)?
-    // The app moves it after its answer, which this computer gets from the old primary.
-    let until = vault.now() + MOVE_MS
-    while h.s.primary.device != d.id {
-        if vault.now() > until { fail failure("It was approved, but ${d.name} is not the primary yet. Look with: inkan devices") }
-        std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled { .. } => fail failure("Stopped") }
-        let _ = sync.run(mut h.s, h.me) catch { t => if t.is_offline() { false } else { fail t } }
-    }
-    note("${d.name} is the primary")
+    if is_point == (op == "add") { return note("Nothing to change") }
+    if op == "remove" && all.len() == 1 { fail failure("${d.name} is the only meeting point. Add another first: inkan point add NAME") }
+    act(mut h, dir, [.Point { device: d.id.clone(), is_on: op == "add" }], args)?
+    note(if op == "add" { "${d.name} is a meeting point" } else { "${d.name} is no meeting point anymore" })
 }

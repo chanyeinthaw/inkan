@@ -53,9 +53,12 @@ pub enum Job {
     OpenJoin { link: str }
     Admit { link: str, name: str, can_approve: bool }
     RemoveDevice { id: str, name: str }
-    Promote { id: str, name: str, url: str }
-    Standby { id: str, name: str, url: str }
+    /// Makes a computer a meeting point, or ends that when `url` is empty.
+    Point { id: str, name: str, url: str }
+    PutFirst { id: str, name: str }
     ChangePhrase { phrase: str }
+    /// Looks which computers do not answer, before the phrase is changed.
+    Away
     /// Remembers a password that was copied from the generator.
     KeepMade { password: str }
     PastMade
@@ -67,7 +70,7 @@ pub enum Job {
     Servers
     /// Whether a server runs on this Mac.
     Serving
-    /// Runs a server on this Mac that can take over from the primary.
+    /// Runs a server on this Mac, and makes it a meeting point.
     Serve { reach: Reach, name: str }
     StopServing
     ReadImport { path: str }
@@ -98,7 +101,7 @@ pub enum News {
     Domains { token: str, all: Vec<str> }
     /// `found` is none when Cloudflare did not say.
     Checked { address: str, found: Option<tunnel.Use> }
-    /// Something was written here that the primary does not have.
+    /// Something was written here that no meeting point has.
     Unsent
     /// Show this to a device that may approve.
     JoinLink { link: str }
@@ -119,9 +122,9 @@ pub enum News {
     Saved { id: str }
     FileAt { path: str }
     Found { id: str }
-    /// The owner said yes, so an answer shows before the primary has it.
+    /// The owner said yes, so an answer shows before a meeting point has it.
     Settled { id: str, outcome: sync.Outcome, hours: u64 }
-    /// The primary has the answer, or it did not work and `ask` still waits.
+    /// A meeting point has the answer, or it did not work and `ask` still waits.
     AccessSaved { name: str }
     Answered { id: str }
     Unsettled { ask: Ask }
@@ -131,6 +134,7 @@ pub enum News {
     Newcomer { link: str, name: str, kind: str, mark: str }
     Admitted
     PhraseChanged
+    Away { devices: Vec<str> }
     Latest { version: str }
     /// The new version is in place, and waits for this one to end.
     Replaced
@@ -194,28 +198,23 @@ priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native
     tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()?, is_let_in: sync.is_let_in()?, unsent: sync.unsent()?, synced_at: sync.synced_at()? })
 }
 
-/// The secrets of the phrase, after asking the owner. Those of a phrase that another device replaced are renewed.
-pub fn keys_for(s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log } fails { vault.Problem } {
+/// The secrets of the phrase that counts now, after asking the owner. This Mac keeps its own keys, which lead to them.
+pub fn keys_for(mut s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } { s.current_keys(me, own_keys(mut s, me, reason)?)? }
+
+/// This Mac's own keys, after asking the owner. One from before approvers had their own gets them here.
+priv fn own_keys(mut s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let keys = Enclave.open(reason)?
-    if vault.Log.note(KEPT)? == .Some("${s.epoch()}") { return keys }
-    let new = s.renew(me, keys)?
-    keep_keys(s, new)?
-    new
-}
-
-/// The note that says for which phrase the secrets were kept.
-priv const KEPT: str = "keys"
-
-priv fn keep_keys(s: vault.State, keys: vault.Keys) needs { Enclave, vault.Log } fails { vault.Problem } {
-    Enclave.keep(keys)?
-    vault.Log.set_note(KEPT, "${s.epoch()}")?
+    if s.is_own(me, keys)? { return keys }
+    let own = s.make_own(me, keys)?
+    Enclave.keep(own)?
+    own
 }
 
 /// Sends what was just written, and has the vault that came back shown.
 priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, sync.Blobs, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let _ = sync.run(mut s, me)?
     sync.mark_synced()?
-    sync.send_files(mut s, me)?
+    sync.send_files(s, me)?
     tell(d, .Online { is_online: true })
     tell_state(d, s)?
 }
@@ -260,9 +259,9 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .Create { url, code, phrase, name } => tell_state(d, make(sync.clean_url(url)?, code, vault.phrase_keys(phrase)?, name)?)?,
         .Recover { url, phrase, name } => {
             let keys = vault.phrase_keys(phrase)?
-            let s = sync.recover(sync.clean_url(url)?, keys, name, "mac")?
-            keep_keys(s, keys)?
-            tell_state(d, s)?
+            let made = sync.recover(sync.clean_url(url)?, keys, name, "mac")?
+            Enclave.keep(made.own)?
+            tell_state(d, made.state)?
         },
         .Join { url, name } => tell(d, .JoinLink { link: sync.start_joining(sync.clean_url(url)?, name, "mac")? }),
         .JoinPoll => {
@@ -271,7 +270,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
                 .Waiting => {},
                 .Getting { progress } => tell(d, .Getting { progress }),
                 .Done { done } => {
-                    if done.keys is .Some(keys) { keep_keys(s, keys)? }
+                    if done.keys is .Some(keys) { Enclave.keep(keys)? }
                     tell_state(d, s)?
                 },
             }
@@ -290,7 +289,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .Open { entry, title, purpose } => {
             let (s, me) = (vault.load()?, need_me()?)
-            let keys = keys_for(s, me, if purpose == .Edit { "edit $title" } else { "show $title" })?
+            let keys = keys_for(mut s, me, if purpose == .Edit { "edit $title" } else { "show $title" })?
             let values = opened(s, keys, entry, "")?
             note_own(d, me, entry, [c.name.clone() for c in values])?
             tell(d, .Opened { entry: entry.clone(), purpose, values })
@@ -304,24 +303,26 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let url = sync.clean_url(reach.address)?
             let s = vault.load()?
             let me = need_me()?
-            // Its tunnel would take the address away from the primary.
-            if host_of(url) == host_of(s.primary.url) { fail vault.problem("The primary has this address. Choose another") }
-            let keys = keys_for(s, me, "run a server on this Mac")?
-            let link = Station.join(Invite { url: s.primary.url.clone(), id: s.id.clone(), name: name.clone() })?
+            // Its tunnel would take the address away from the other one.
+            let twin = s.twin(me.device) ?? ""
+            for p in s.points() {
+                if host_of(p.url) == host_of(url) && p.device != twin { fail vault.problem("Another meeting point has this address. Choose another") }
+            }
+            let keys = keys_for(mut s, me, "run a server on this Mac")?
+            let link = Station.join(Invite { url: sync.point_now(s)?, id: s.id.clone(), name: name.clone() })?
             if !link.is_empty() { sync.approve_join(mut s, me, keys, sync.read_link(link)?, false)? }
             let device = Station.joined()?
             Station.serve(reach)?
             let _ = sync.run(mut s, me)?
-            s.set_standby(keys, device, url)?
+            s.set_point(keys, device, url)?
             wrote(d, s)?
             tell(d, .Serving { now: Station.serving()? })
         },
         .StopServing => {
             let .Some(now) = Station.serving()? else { return tell(d, .Serving { now: .None }) }
             let s = vault.load()?
-            if now.is_primary || host_of(now.url) == host_of(s.primary.url) { fail vault.problem("This is the primary. Make another computer the primary first") }
-            for b in s.primary.standbys.clone() {
-                if host_of(b.url) == host_of(now.url) { s.set_standby(keys_for(s, need_me()?, "stop the server on this Mac")?, b.device, "")? }
+            for p in s.points() {
+                if host_of(p.url) == host_of(now.url) { s.set_point(keys_for(mut s, need_me()?, "stop the server on this Mac")?, p.device, "")? }
             }
             Station.stop(Reach { address: now.url.clone() })?
             wrote(d, s)?
@@ -330,23 +331,23 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .Servers => {
             let s = vault.load()?
             let me = need_me()?
-            tell(d, .Servers { all: sync.servers(mut s, me)? })
+            tell(d, .Servers { all: sync.servers(s, me)? })
         },
         .PastMade => tell(d, .PastMade { all: vault.past_made()? }),
         .OpenMade { id } => {
             let s = vault.load()?
-            let keys = keys_for(s, need_me()?, "show a password")?
+            let keys = keys_for(mut s, need_me()?, "show a password")?
             tell(d, .MadeOpened { id: id.clone(), password: vault.open_made(s, keys, id)? })
         },
         .Activity { before } => {
             let (s, me) = (vault.load()?, need_me()?)
-            sync.send_seen(mut s, me)?
-            let (items, has_more) = sync.activity(mut s, me, sync.Lookup { before })?
+            sync.send_seen(s, me)?
+            let (items, has_more) = sync.activity(s, me, sync.Lookup { before })?
             tell(d, .Activity { items, has_more, is_first: before == 0 })
         },
         .Health => {
             let s = vault.load()?
-            let keys = keys_for(s, need_me()?, "check your passwords")?
+            let keys = keys_for(mut s, need_me()?, "check your passwords")?
             tell(d, .Findings { all: provide { host.Strength } { health.check(s, keys, vault.now())? } })
         },
         .ClearMade => {
@@ -355,7 +356,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .CopyField { entry, title, field } => {
             let (s, me) = (vault.load()?, need_me()?)
-            let keys = keys_for(s, me, "copy from $title")?
+            let keys = keys_for(mut s, me, "copy from $title")?
             note_own(d, me, entry, [field.clone()])?
             for c in opened(s, keys, entry, field)? { tell(d, .CopyThis { text: if field == "otp" { code_now(c.value).0 } else { c.value.clone() } }) }
         },
@@ -378,7 +379,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let reason = if form.collection { if n == 0 { "delete ${form.title}" } else if form.devices.is_empty() { "save ${form.title}" } else { "let $computers read $secrets without asking" } }
                 else if form.ticket.is_some() { if form.hours == 0 { "change ${form.title} to $secrets" } else { "change ${form.title} to $secrets for ${length_of(form.hours)}" } }
                 else { "give $computers $secrets for ${length_of(form.hours)}" }
-            let keys = keys_for(s, me, reason)?
+            let keys = keys_for(mut s, me, reason)?
             if form.collection {
                 s.set_collection(me, keys, vault.Collection { name: form.title.trim(), devices: form.devices.clone() }, form.members)?
                 wrote(d, s)?
@@ -396,7 +397,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .SetAgents { id, title, agents } => {
             // Letting a device read by itself takes the keys of what it may read.
             let (s, me) = (vault.load()?, need_me()?)
-            let keys = if vault.unattended(agents).is_empty() { vault.Keys { vault: [], owner: [] } } else { keys_for(s, me, "let agents read $title")? }
+            let keys = if vault.unattended(agents).is_empty() { vault.Keys { vault: [], owner: [] } } else { keys_for(mut s, me, "let agents read $title")? }
             s.set_agents(me, keys, id, agents)?
             wrote(d, s)?
         },
@@ -414,9 +415,9 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .OpenFile { id, file, name } => {
             let s = vault.load()?
             let me = need_me()?
-            let keys = keys_for(s, me, "open $name")?
+            let keys = keys_for(mut s, me, "open $name")?
             note_own(d, me, id, ["file:$file"])?
-            tell(d, .FileAt { path: keep_open(folder, file, name, sync.read_file(mut s, me, keys, id, file)?)? })
+            tell(d, .FileAt { path: keep_open(folder, file, name, sync.read_file(s, me, keys, id, file)?)? })
         },
         .RemoveField { id, field } => {
             let s = vault.load()?
@@ -444,7 +445,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             if r.is_session() || r.want == "expand" { r.reads.retain { x => !ask.omitted.contains(x.entry) } }
             let keys: Option<vault.Keys> = .None
             if hours.is_some() {
-                keys = .Some(keys_for(s, me, reason_of(ask, hours ?? 0))?)
+                keys = .Some(keys_for(mut s, me, reason_of(ask, hours ?? 0))?)
             }
             tell(d, .Settled { id: r.id.clone(), outcome: if hours.is_some() { .Approved } else { .Denied }, hours: hours ?? 0 })
             tell(d, .Freed)
@@ -460,7 +461,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .OpenWrites { ask } => {
             let s = vault.load()?
             let r = ask.ticket.request
-            let keys = if has_sealed(r) { keys_for(s, need_me()?, "show the changes to ${ask.title}")? } else { vault.Keys { vault: [], owner: [] } }
+            let keys = if has_sealed(r) { keys_for(mut s, need_me()?, "show the changes to ${ask.title}")? } else { vault.Keys { vault: [], owner: [] } }
             tell(d, .Written { id: r.id.clone(), values: written_values(s, keys, r)? })
         },
         .Revoke { ask } => {
@@ -479,13 +480,13 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .OpenJoin { link } => {
             let s = vault.load()?
-            let who = sync.open_join(mut s, need_me()?, sync.read_link(link)?)?
+            let who = sync.open_join(s, need_me()?, sync.read_link(link)?)?
             tell(d, .Newcomer { link: link.clone(), name: who.name.clone(), kind: who.kind.clone(), mark: vault.fingerprint(vault.unbase64(who.sign)?)? })
         },
         .Admit { link, name, can_approve } => {
             let s = vault.load()?
             let me = need_me()?
-            let keys = keys_for(s, me, "add $name")?
+            let keys = keys_for(mut s, me, "add $name")?
             tell(d, .Admitted)
             tell(d, .Freed)
             sync.approve_join(mut s, me, keys, sync.read_link(link)?, can_approve)?
@@ -494,28 +495,26 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .RemoveDevice { id, name } => {
             let s = vault.load()?
-            s.remove_device(keys_for(s, need_me()?, "remove $name")?, id)?
+            s.remove_device(keys_for(mut s, need_me()?, "remove $name")?, id)?
             wrote(d, s)?
         },
-        .Promote { id, name, url } => {
-            let to = sync.clean_url(url)?
-            let me = need_me()?
-            let s = vault.load()?
-            sync.promote(mut s, me, keys_for(s, me, "make $name the primary")?, id, to)?
-            send(d, mut s, me)?
-        },
-        .Standby { id, name, url } => {
+        .Point { id, name, url } => {
             let to = if url.is_empty() { "" } else { sync.clean_url(url)? }
             let s = vault.load()?
-            s.set_standby(keys_for(s, need_me()?, "change how $name takes over")?, id, to)?
+            s.set_point(keys_for(mut s, need_me()?, if to.is_empty() { "end $name as a meeting point" } else { "make $name a meeting point" })?, id, to)?
             wrote(d, s)?
         },
+        .PutFirst { id, name } => {
+            let s = vault.load()?
+            s.put_first(keys_for(mut s, need_me()?, "use $name first")?, id)?
+            wrote(d, s)?
+        },
+        .Away => tell(d, .Away { devices: sync.away(vault.load()?) }),
         .ChangePhrase { phrase } => {
             let new = vault.phrase_keys(phrase)?
             let me = need_me()?
             let s = vault.load()?
-            s.change_phrase(keys_for(s, me, "change the recovery phrase")?, new)?
-            keep_keys(s, new)?
+            sync.change_phrase(mut s, me, own_keys(mut s, me, "change the recovery phrase")?, new)?
             tell(d, .PhraseChanged)
             send(d, mut s, me)?
         },
@@ -547,26 +546,26 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .SaveBackup { path } => {
             let s = vault.load()?
-            let done = sync.save_backup(mut s, need_me()?, path)?
+            let done = sync.save_backup(s, need_me()?, path)?
             tell(d, .BackedUp { at: sync.last_backup()? })
             tell(d, .Said { text: if done.missing > 0 { "Saved without ${done.missing} files, which could not be fetched" } else { "Saved ${done.entries} entries" } })
         },
         .Weekly { folder: into } => {
             if !into.is_empty() {
                 let s = vault.load()?
-                let _ = sync.save_weekly(mut s, need_me()?, into)?
+                let _ = sync.save_weekly(s, need_me()?, into)?
             }
             tell(d, .BackedUp { at: sync.last_backup()? })
         },
         .ReadBackup { path } => {
             let s = vault.load()?
-            let b = open_backup(s, path)?
+            let b = open_backup(mut s, path)?
             let x = b.compare(s)
             tell(d, .Moved { at: .Backup { path: path.clone(), info: BackupInfo { at: b.at, is_same: b.state.id == s.id, entries: b.entries(), gone: x.gone.len(), changed: x.changed } } })
         },
         .RestoreBackup { path } => {
             let s = vault.load()?
-            let count = open_backup(s, path)?.restore(mut s, need_me()?)?
+            let count = open_backup(mut s, path)?.restore(mut s, need_me()?)?
             tell(d, .Moved { at: .Nowhere })
             tell(d, .Said { text: "$count entries are back" })
             wrote(d, s)?
@@ -584,10 +583,10 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
 }
 
 /// Starts a vault, and puts its secrets behind Touch ID.
-priv fn make(url: str, code: str, keys: vault.Keys, name: str) -> vault.State needs { Enclave, crypto.Crypto, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
-    let s = sync.create(url, code, keys, name, "mac")?
-    keep_keys(s, keys)?
-    s
+priv fn make(url: str, code: str, keys: vault.Keys, name: str) -> vault.State needs { Enclave, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let made = sync.create(url, code, keys, name, "mac")?
+    Enclave.keep(made.own)?
+    made.state
 }
 
 priv fn text_of(c: Change) -> vault.Text { vault.text_of(c.name, c.value, c.kind) }
@@ -626,7 +625,7 @@ priv fn opened(s: vault.State, keys: vault.Keys, entry: str, field: str) -> Vec<
     out
 }
 
-/// Waits for changes on the primary and fetches them, until the app ends.
+/// Waits for changes at a meeting point and fetches them, until the app ends.
 pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.tasks.Tasks } {
     let news: u64 = 0
     let pause: i64 = 5
@@ -678,8 +677,8 @@ priv fn read_import(path: str) -> imports.Found needs { host.Ffi, std.sys.Fs } f
     imports.read(files) catch { imports.Unreadable { message } => fail vault.Problem { message } }
 }
 
-priv fn open_backup(s: vault.State, path: str) -> sync.Backup needs { Enclave, crypto.Crypto, vault.Log, std.sys.Fs } fails { sync.Trouble, vault.Problem } {
-    let keys = keys_for(s, need_me()?, "open the backup")?
+priv fn open_backup(mut s: vault.State, path: str) -> sync.Backup needs { Enclave, crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let keys = keys_for(mut s, need_me()?, "open the backup")?
     let .Some(b) = sync.open_backup(s, path, keys)? else { fail vault.problem("This backup is from another vault. Restore it in Inkan on your iPhone, which asks for its phrase") }
     b
 }

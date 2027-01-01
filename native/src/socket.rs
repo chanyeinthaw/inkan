@@ -1,4 +1,4 @@
-//! Calls to a primary over one WebSocket for each address, which all callers in this program share. It is opened by
+//! Calls to a server over one WebSocket for each address, which all callers in this program share. It is opened by
 //! the first call, kept alive by pings, and opened again by the next call after it broke.
 //!
 //! A call is `[id: u32][head length: u32][head as JSON][body]`, and its answer `[id: u32][status: u32][body]`. Numbers

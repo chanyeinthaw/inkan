@@ -16,9 +16,9 @@ pub const MENU_BAR: str = "--menu-bar"
 pub struct Started { pub url: str, pub code: str }
 
 /// The server that runs on this Mac. `device` is what the vault calls it, or empty while it does not answer.
-pub struct Serving { pub url: str, pub device: str = "", pub is_primary: bool = false, pub is_running: bool = false }
+pub struct Serving { pub url: str, pub device: str = "", pub is_running: bool = false }
 
-/// A vault, where its primary is, and what the server on this Mac is called there.
+/// A vault, where one of its meeting points is, and what the server on this Mac is called there.
 pub struct Invite { pub url: str, pub id: str, pub name: str }
 
 pub shareable service Station {
@@ -47,7 +47,7 @@ pub shareable service Station {
 priv const LABEL: str = "app.inkan.server"
 
 /// `program` is this one, and `home` the user's folder. The server keeps its vault where the `inkan` command does.
-pub layer Station.Live(program: str, home: str): Station needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub layer Station.Live(program: str, home: str): Station needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Clock } {
     fn serving() -> Option<Serving> fails { vault.Problem } { serving_now(home) }
     fn join(to: Invite) -> str fails { vault.Problem } { join_vault(home, to)? }
     fn joined() -> str fails { vault.Problem } { take_vault(home)? }
@@ -154,7 +154,7 @@ priv fn serving_now(home: str) -> Option<Serving> needs { sync.Wire, std.sys.Fs 
     if parts.len() < 2 { return .None }
     let url = parts[1].split("</string>")[0].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     let now = sync.call_at<sync.Empty, sync.Status>("http://$HERE", "status", "", sync.Empty {}) catch { sync.Trouble { .. } => return .Some(Serving { url }) }
-    .Some(Serving { url, device: now.device.clone(), is_primary: now.is_primary, is_running: true })
+    .Some(Serving { url, device: now.device.clone(), is_running: true })
 }
 
 priv fn make_data_dir(home: str) needs { std.sys.Fs } fails { vault.Problem } {
@@ -177,7 +177,7 @@ priv fn join_vault(home: str, to: Invite) -> str needs { crypto.Crypto, host.Ffi
     } catch { vault.Problem { message } | sync.Trouble { message, .. } => fail vault.Problem { message }, _ => fail vault.problem("The server's database does not open") }
 }
 
-priv fn take_vault(home: str) -> str needs { crypto.Crypto, host.Ffi, sync.Wire } fails { vault.Problem } {
+priv fn take_vault(home: str) -> str needs { crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock } fails { vault.Problem } {
     provide { host.Sqlite("${data_dir(home)}/inkan.db", false), db.Log } {
         let s = vault.load()?
         if s.id.is_empty() && sync.finish_joining(mut s)?.is_none() { fail vault.problem("The server was not let in") }
@@ -222,7 +222,7 @@ priv fn wait_for_code(home: str, is_joined: bool) -> str needs { std.sys.Fs, std
         let code = ""
         for l in text.lines() { if l.trim().starts_with(mark) { code = l.trim()[mark.len()..].trim().clone() } }
         if !code.is_empty() { return code }
-        let has_vault = text.contains("This is the primary") || text.contains("This is a standby")
+        let has_vault = text.contains("This is a meeting point") || text.contains("This computer can become a meeting point")
         if has_vault && is_joined { return "" }
         if has_vault { fail vault.problem("This Mac has a vault already") }
         std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled {} => break }

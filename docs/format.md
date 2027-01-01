@@ -14,7 +14,7 @@ owner  = HKDF-SHA256(seed, info "inkan-v1 ed25519", 32) || HKDF-SHA256(seed, inf
 
 HKDF has no salt. The ML-KEM part is the FIPS 203 seed `d || z`, and the ML-DSA part is the FIPS 204 seed `ξ`.
 
-There are two kinds of key pair. A **box** pair locks things, and a **sign** pair signs them. The vault pair is a box pair and the owner pair a sign pair. Each device has one of each, from random bytes.
+There are two kinds of key pair. A **box** pair locks things, and a **sign** pair signs them. The vault pair is a box pair and the owner pair a sign pair, and both come from the recovery phrase. Each device has one of each, from random bytes. An approver has one more of each, its **own keys**, whose secrets only Touch ID or Face ID opens. No change of the phrase changes them.
 
 | | Secret | Public |
 | --- | --- | --- |
@@ -48,20 +48,24 @@ A vault is a log of items. An item is `{ "text": <JSON as a string>, "sig": <bas
 | `id` | The item's id. The first item's is the vault's id |
 | `vault` | The vault's id |
 | `by` | The device that signed it, or `owner` |
-| `epoch` | Which owner key signed it, for `owner` only |
+| `phrase`, `epoch` | For `owner` only: the item that made the phrase which counted then, and that phrase's number. Without `phrase`, the number alone says which |
+| `own` | For `owner` only: the approver whose own key signed it. Without it the phrase itself did |
 | `body` | An object with `type`, one of those below, and its fields |
 
-Items by `owner`:
+Items by `owner`. An approver signs them with its own key. The phrase signs only where there is no such key yet: the `genesis`, and the `device` item of the approver that makes or recovers the vault:
 
 | Type | Fields | |
 | --- | --- | --- |
-| `genesis` | `owner`, `box` | The first item. Holds epoch 0's public keys and is signed by that owner |
-| `epoch` | `next`, `owner`, `box`, `previous`, `approvers` | A changed phrase. Signed by the owner before it. `previous` is the old vault and owner secrets, locked to the new `box` with context `epoch\|<next>`. `approvers` lists `{ to, box }`: the new secrets, locked to the old `box` with context `renew\|<next>`, and that locked to the approver's own `box` with context `renew\|<next>\|<device>` |
+| `genesis` | `owner`, `box` | The first item. Holds the public keys of phrase 0 and is signed by it |
+| `epoch` | `next`, `owner`, `box`, `previous`, `approvers`, `kept`, `at` | A changed phrase with the number `next`. `previous` has the secrets of the phrase before it, locked to the new `box` with context `epoch\|<next>`. `approvers` lists `{ to, box }`: for `own:<device>` the new secrets as in `hold`. `kept` lists the items that the phrase before it had signed by then |
 | `device` | `device`, `name`, `kind`, `sign`, `box`, `approver` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension` |
 | `remove` | `device` | Removes a device |
-| `primary` | `term`, `device`, `url`, `standbys` | Which device is the primary. The one signed with the newest phrase counts, of those the highest `term`, and of those the highest item `id`. `standbys` lists `{ device, url }` |
+| `hold` | `device`, `name`, `lock` | The secrets of the phrase that `name` names, for the own `box` of an approver, with context `phrase\|<name>\|<device>` |
+| `merge` | `loser`, `lock`, `kept` | Of two phrases that were made apart, `loser` is the one that does not count. `lock` has its secrets for the one that counts, with context `merge\|<loser>`. `kept` is as in `epoch` |
+| `point` | `at`, `device`, `url`, `rank`, `is_on` | Makes a computer a meeting point that answers at `url`, or ends that. The latest `at` counts for each device. Devices try the lowest `rank` first |
+| `primary` | `term`, `device`, `url`, `standbys` | From before there were meeting points. Its computers are some until a `point` says otherwise |
 
-Items by a device. Any device may write `add`, and only an approver those marked ◆:
+Items by a device. Any device may write `add` and `ack`, and only an approver those marked ◆:
 
 | Type | Fields | |
 | --- | --- | --- |
@@ -70,17 +74,29 @@ Items by a device. Any device may write `add`, and only an approver those marked
 | `restore` ◆ | `entry`, `field`, `at`, `base`, `version` | Makes an older `version` of the field current again |
 | `grant` ◆ | `change`, `field`, `device`, `lock` | Lets a device read one version by itself |
 | `erase` ◆ | `entry` | Removes an entry and its history for good |
+| `own` ◆ | `at`, `sign`, `box`, `proof` | The approver's own public keys. `proof` is the signature of any of the vault's phrases over `<device>\|<sign>\|<box>` with domain `own`. Of several the latest gets secrets, and all go on signing |
+| `ack` | `phrase` | The device has the phrase that this item made |
+
+### Changing the phrase
+
+A phrase opens every value: its own, through `previous` those from before it, and through `merge` those of phrases that were made apart. So the items that change a phrase are kept for good.
+
+The phrase with the highest number counts, of those the highest `at`, and of those the highest item `id`. An approver that has the secrets of both writes the `merge`, and a `hold` for each approver that does not have the one that counts. Nobody types anything.
+
+Once a phrase was replaced, an item that it signed counts only when an `epoch` or a `merge` lists it in `kept`. So whoever finds old words cannot use them where the new ones are not known yet.
+
+Every device writes an `ack` when it has the phrase that counts. The apps show the devices whose `ack` is missing.
 
 ### Values
 
 `value` has `open`, `sealed` or both. `open` is public text. `sealed` is encrypted:
 
 ```
-{ "open": "•••• 4242", "sealed": <seal(field key, text, context)>, "locks": [{ "to": "vault:0", "box": <lock(field key, context)> }] }
+{ "open": "•••• 4242", "sealed": <seal(field key, text, context)>, "locks": [{ "to": "key:<name>", "box": <lock(field key, context)> }] }
 context = "<vault>|<item id>|<entry>|<field>"
 ```
 
-Each version of each field has its own random field key. `to` is `vault:<epoch>` or a device id. A version cannot be copied into another item, because its context holds the item's id. A restored version keeps the context of the item it came from.
+Each version of each field has its own random field key. `to` is a device id, or the name of a phrase: `key:` and the first 16 bytes of the SHA-256 of its `box`, in hex. Older values have `vault:<number>`. A version cannot be copied into another item, because its context holds the item's id. A restored version keeps the context of the item it came from.
 
 ### Fields
 
@@ -114,19 +130,23 @@ A file is `seal(file key, content, "blob")`. Its blob id is the SHA-256 of that,
 
 ## Sync
 
-One device, the primary, numbers the items. It checks every item as a device does, and also refuses items that:
+The owner chooses which computers are meeting points, up to five. Each has all of the vault and numbers the items in its own way. A device uses the first of them that it can reach, and now and then all. The meeting points sync with each other like any device does, and pass on what is not in the log: requests, answers, joins, activity and files. After the owner ends a meeting point, devices tell it once.
 
-- come from a removed device, unless an approver passes them on
-- are signed by an owner key that has been replaced
+A meeting point checks every item as a device does, and also refuses items that:
+
+- come from a removed device, unless an approver or another meeting point passes them on. What an approver signed with its own key counts from anyone
+- are signed by a phrase that was replaced, with the same exception
 - belong to an erased entry
 
-A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. Each primary's log has a random id. When it changes, the device offers all its items to the new primary and reads its log from the start. Removing a device does not invalidate its previously accepted edits: devices take them from the primary also after they know of the removal. Nobody can tell when an edit was signed, so a dishonest primary together with a removed approver could still add some. A refusal alone cannot discard those edits, even when the primary changes. A new primary that lacks one takes it from an approver. On another device it stays there alone.
+A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. What either side refuses is offered again the next time, because what it builds on may have come meanwhile. Each log has a random id. When it changes, the device offers all its items again and reads the log from the start. Removing a device does not invalidate its previously accepted edits: devices take them also after they know of the removal. Nobody can tell when an edit was signed, so a dishonest meeting point together with a removed approver could still add some. An edit of a removed device that a meeting point refuses is dropped by a device that is neither a meeting point nor an approver.
 
-The numbers only say what a device still has to get. A device adds up its log in the order in which items came and were checked, so a primary that changes the numbers changes nothing else. If the last number of the primary is below what a device knows, the device starts again from the first. A machine that becomes the primary numbers its whole log anew. A removed device stays removed, whatever comes after.
+The numbers only say what a device still has to get. A device adds up its log in the order in which items came and were checked, so a meeting point that changes the numbers changes nothing else. If the last number is below what a device knows, the device starts again from the first. A removed device stays removed, whatever comes after.
 
-An exchange has up to 500 items each way, and ends earlier at 4 MiB to the primary or 1 MiB from it, but has at least one. `more` says that others follow. A value is up to 1 MiB of text.
+An exchange has up to 500 items each way, and ends earlier at 4 MiB to the meeting point or 1 MiB from it, but has at least one. `more` says that others follow. A value is up to 1 MiB of text.
 
-The primary says its protocol number with each `nonce` and in `status`. A device with another number stops and says which side to update.
+A meeting point says its protocol number with each `nonce` and in `status`. A device with another number uses another meeting point, or stops and says which side to update.
+
+A device that was away while all meeting points it knew were removed has to join again.
 
 ## Messages
 
@@ -134,18 +154,18 @@ These are signed like items, with another domain, and are not in the log.
 
 | Domain | Fields | |
 | --- | --- | --- |
-| `session` | `device`, `nonce` | Signs in to the primary. `device` is `owner` during recovery |
+| `session` | `device`, `nonce` | Signs in to a meeting point. `device` is `owner` during recovery |
 | `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
-| `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. The primary keeps it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
+| `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. Meeting points keep it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
 | `sessions` | `device`, `vault`, `at`, `end` | Enrolled extension asks its local Mac bridge to list or end sessions |
 
-A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. The primary accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.
+A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. A meeting point accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.
 
-For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Both need a current grant from the primary. A dishonest primary could withhold revocations or replay a previously signed grant until expiry.
+For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Both need a current grant from a meeting point. A dishonest one could withhold revocations or replay a previously signed grant until expiry.
 
-An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last four there is only one. The approver does it from what the vault is then, and after that answers. Only `primary` comes after the answer, because the device that asks waits at the old one.
+An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last four there is only one. The approver does it from what the vault is then, and after that answers.
 
 | `do` | Fields | |
 | --- | --- | --- |
@@ -154,10 +174,10 @@ An `act` request, which only a `cli` may send, lists in `acts` what an approver 
 | `collect` | `collection`, `entry`, `is_in` | Puts an entry into a collection or takes it out |
 | `allow` | `device`, `entry`, `collection`, `is_allowed` | Unattended access to one entry, or to a collection when `entry` is empty |
 | `remove` | `device` | Removes a device, but never the approver's own |
-| `primary` | `device` | Makes it the primary |
-| `standby` | `device`, `is_on` | |
+| `point` | `device`, `is_on` | Makes a computer a meeting point, or ends that |
+| `first` | `device` | Has all devices try this meeting point first |
 | `extend` | `session`, `title`, `hours` | Makes a session of the same device end `hours` from now |
 
-A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
+A request link is `<meeting point>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
 
-A link to join is `<primary>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ device, name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` the vault and owner secrets, locked to the new device's `box` with context `secrets|<device>`, or empty if it cannot approve.
+A link to join is `<meeting point>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ device, name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` those of the phrase, locked to the new device's `box` with context `secrets|<device>`, or empty if it cannot approve. With them the new approver makes its own keys.

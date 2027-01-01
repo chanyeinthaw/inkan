@@ -34,7 +34,7 @@ priv fn open_here() -> Here needs { vault.Log } fails { Failure } {
     Here { s, me }
 }
 
-/// Takes what is new. Without the primary, commands work with what is here.
+/// Takes what is new. Without a connection, commands work with what is here.
 priv fn refresh(mut h: Here) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Stdio } fails { Failure } {
     let _ = sync.run(mut h.s, h.me) catch { t => {
         if !t.is_offline() { fail failure(t.message) }

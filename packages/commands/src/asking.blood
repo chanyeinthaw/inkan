@@ -55,10 +55,10 @@ priv fn saw(mut seen: Vec<sync.Seen>, r: approval.Read, how: str, session: str, 
     seen.push(sync.Seen { entry: r.entry.clone(), at: vault.now(), how: how.clone(), fields: [r.field.clone()], session: session.clone(), command: why.command.clone() })
 }
 
-/// Tells the primary what was opened, or keeps it for later when nobody is there.
+/// Tells the owner what was opened, or keeps it for later when nobody is there.
 priv fn tell_seen(mut h: Here, seen: Vec<sync.Seen>) needs { crypto.Crypto, sync.Wire, vault.Log } fails { Failure } {
     sync.note_seen(h.me, seen) catch { e => fail failure(e.message) }
-    let _ = sync.try_send_seen(mut h.s, h.me)
+    let _ = sync.try_send_seen(h.s, h.me)
 }
 
 /// Asks the owner, shows the link, and waits for the answer.
@@ -100,6 +100,6 @@ priv fn wait_answer(mut h: Here, r: approval.Request) -> approval.Answer needs {
         if found is .Some(answer) { return answer }
         let left = r.at + approval.WAIT_MS - vault.now()
         if left <= 0 { fail failure("Nobody answered in 10 minutes. Run it again to ask again") }
-        news = sync.wait_news(mut h.s, h.me, news, left.to_u64()) catch { t => if t.is_offline() { news } else { fail failure(t.message) } }
+        news = sync.wait_news(h.s, h.me, news, left.to_u64()) catch { t => if t.is_offline() { news } else { fail failure(t.message) } }
     }
 }

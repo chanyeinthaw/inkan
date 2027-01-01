@@ -9,6 +9,6 @@ priv struct Health { priv findings: Vec<health.Finding> }
 
 priv fn check_health(q: CheckHealth) -> Health needs { crypto.Crypto, vault.Log, health.Strength, std.sys.Clock } fails { vault.Problem } {
     let s = vault.load()?
-    let keys = keys_of(s, need_me()?, q.keys)?
+    let keys = keys_of(mut s, need_me()?, q.keys)?
     Health { findings: health.check(s, keys, vault.now())? }
 }

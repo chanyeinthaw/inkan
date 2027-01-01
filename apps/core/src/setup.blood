@@ -7,11 +7,13 @@ priv struct Status {
     @std.Json(omit_empty) priv device: Option<str> = .None
     @std.Json(omit_empty) priv name: Option<str> = .None
     @std.Json(omit_empty) priv url: Option<str> = .None
-    @std.Json(omit_empty) priv primary: Option<str> = .None
-    priv epoch: u64 = 0
+    /// The meeting point that this device uses now.
+    @std.Json(omit_empty) priv point: Option<str> = .None
+    /// The devices that did not get the new phrase yet.
+    priv waiting: Vec<str> = []
     /// While joining: an approver said yes, and the vault is on its way.
     priv is_let_in: bool = false
-    /// When this device had the same as the primary last, or 0.
+    /// When this device had the same as a meeting point last, or 0.
     priv synced_at: i64 = 0
 }
 
@@ -21,9 +23,12 @@ priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Troub
     let s = vault.load()?
     let .Some(d) = s.devices.get_view(me.device) else { return Status { stage: "new" } }
     let is_out = d.is_removed || vault.Log.note(REMOVED)? == .Some("1")
+    let url = sync.point_now(s)?
+    let point = ""
+    for p in s.points() { if p.url == url { point = p.device.clone() } }
     Status {
         stage: if is_out { "removed" } else { "ready" }, device: .Some(d.id.clone()), name: .Some(d.name.clone()),
-        url: .Some(s.primary.url.clone()), primary: .Some(s.primary.device.clone()), epoch: s.epoch(), synced_at: sync.synced_at()?
+        url: .Some(url.clone()), point: .Some(point), waiting: sync.behind(s), synced_at: sync.synced_at()?
     }
 }
 
@@ -44,8 +49,10 @@ priv fn start_over() needs { vault.Log } fails { vault.Problem, sync.Trouble } {
 @derive(std.Json)
 priv struct Keyed { priv keys: str }
 
-priv fn renew_keys(q: Keyed) -> Keyed needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    Keyed { keys: keys_of(vault.load()?, need_me()?, q.keys)?.to_text() }
+/// This device's own keys, for an app that kept those of a phrase, from before approvers had their own.
+priv fn renew_keys(q: Keyed) -> Keyed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let s = vault.load()?
+    Keyed { keys: s.make_own(need_me()?, vault.Keys.from_text(q.keys)?)?.to_text() }
 }
 
 @derive(std.Json)
@@ -66,37 +73,33 @@ priv fn check_phrase(q: Phrase) -> Nothing needs { crypto.Crypto } fails { vault
 @derive(std.Json)
 priv struct NewPhrase { priv phrase: str, priv keys: str }
 
-/// The change is in the vault once it is written here, so its keys are answered even when it could not be sent yet.
-priv fn change_phrase(q: NewPhrase) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn change_phrase(q: NewPhrase) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let new = vault.phrase_keys(q.phrase)?
-    let me = need_me()?
     let s = vault.load()?
-    let _ = sync.run(mut s, me)?
-    s.change_phrase(keys_of(s, me, q.keys)?, new)?
-    let _ = sync.run(mut s, me) catch { sync.Trouble { .. } => false }
-    Keyed { keys: new.to_text() }
+    let me = need_me()?
+    let own = s.make_own(me, vault.Keys.from_text(q.keys)?)?
+    sync.change_phrase(mut s, me, own, new)?
+    Keyed { keys: own.to_text() }
 }
 
 @derive(std.Json)
 priv struct Create { priv url: str, priv code: str, priv phrase: str, priv name: str, priv kind: str }
 
-priv fn create(q: Create) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn create(q: Create) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let keys = vault.phrase_keys(q.phrase)?
     let url = sync.clean_url(q.url)?
     start_over()?
-    let _ = sync.create(url, q.code, keys, q.name, q.kind)?
-    Keyed { keys: keys.to_text() }
+    Keyed { keys: sync.create(url, q.code, keys, q.name, q.kind)?.own.to_text() }
 }
 
 @derive(std.Json)
 priv struct Recover { priv url: str, priv phrase: str, priv name: str, priv kind: str }
 
-priv fn recover(q: Recover) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn recover(q: Recover) -> Keyed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let keys = vault.phrase_keys(q.phrase)?
     let url = sync.clean_url(q.url)?
     start_over()?
-    let _ = sync.recover(url, keys, q.name, q.kind)?
-    Keyed { keys: keys.to_text() }
+    Keyed { keys: sync.recover(url, keys, q.name, q.kind)?.own.to_text() }
 }
 
 @derive(std.Json)
@@ -120,7 +123,7 @@ priv struct Joined {
     @std.Json(omit_empty) priv keys: Option<str> = .None
 }
 
-priv fn poll_joining() -> Joined needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn poll_joining() -> Joined needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
     match sync.join_step(mut s)? {
         .Waiting => Joined { is_done: false },
@@ -138,7 +141,7 @@ priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log, std.sy
     let done = sync.step(mut s, me)?
     if !done.has_more {
         sync.mark_synced()?
-        let _ = sync.try_send_seen(mut s, me)
+        let _ = sync.try_send_seen(s, me)
     }
     Synced { has_changed: done.has_changed, has_more: done.has_more, progress: done.progress }
 }
@@ -146,16 +149,15 @@ priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log, std.sy
 @derive(Copy, std.Json)
 priv struct Synced { priv has_changed: bool, priv has_more: bool, priv progress: sync.Progress }
 
-/// Note of the primary's number of requests and joins that this device saw last.
+/// Note of the meeting point's number of requests and joins that this device saw last.
 priv const NEWS: str = "news"
 
-/// Waits for the primary to tell of a change, and takes nothing. For an app that syncs by another call.
+/// Waits for a meeting point to tell of a change, and takes nothing. For an app that syncs by another call.
 priv fn hear() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let at = sync.next_push()?
     let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
-    let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
+    let heard = sync.listen(s, me, seen)?
     vault.Log.set_note(NEWS, "${heard.news}")?
     if !heard.has_items { sync.mark_synced()? }
     Changed { has_changed: heard.has_items || heard.news != seen }
@@ -164,15 +166,13 @@ priv fn hear() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.C
 priv fn wait() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let at = sync.next_push()?
     let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
-    let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
+    let heard = sync.listen(s, me, seen)?
     vault.Log.set_note(NEWS, "${heard.news}")?
-    if !heard.has_items { sync.mark_synced()? }
-    if !heard.has_items { return Changed { has_changed: heard.news != seen } }
     // Another call may have changed the vault while this one waited.
     s = vault.load()?
     let has_changed = sync.run(mut s, me)?
+    sync.mark_synced()?
     Changed { has_changed: has_changed || heard.news != seen }
 }
 

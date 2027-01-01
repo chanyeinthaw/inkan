@@ -108,7 +108,7 @@ priv struct Values { priv values: Vec<vault.Plain> }
 
 priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let (s, me) = (vault.load()?, need_me()?)
-    let keys: Option<vault.Keys> = .Some(keys_of(s, me, q.keys)?)
+    let keys: Option<vault.Keys> = .Some(keys_of(mut s, me, q.keys)?)
     let values: Vec<vault.Plain> = []
     for name in q.names { values.push(vault.Plain { name: name.clone(), value: s.reveal(keys, q.id, name, q.version)? }) }
     sync.note_seen(me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: q.names.clone() }])?
@@ -134,7 +134,7 @@ priv struct SetAgents { priv id: str, priv agents: str, priv keys: str }
 priv fn set_agents(q: SetAgents) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    s.set_agents(me, keys_of(s, me, q.keys)?, q.id, q.agents)?
+    s.set_agents(me, keys_of(mut s, me, q.keys)?, q.id, q.agents)?
     Nothing {}
 }
 
@@ -217,6 +217,6 @@ priv struct SetCollection { priv name: str, priv members: Vec<str>, priv devices
 priv fn set_collection(q: SetCollection) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    s.set_collection(me, keys_of(s, me, q.keys)?, vault.Collection { name: q.name.clone(), devices: q.devices.clone() }, q.members)?
+    s.set_collection(me, keys_of(mut s, me, q.keys)?, vault.Collection { name: q.name.clone(), devices: q.devices.clone() }, q.members)?
     Nothing {}
 }

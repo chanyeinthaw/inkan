@@ -1,17 +1,16 @@
 /** The device's log and notes in IndexedDB. `core/log.blood` asks for these. */
 
-/** One signed item. `seq` is the primary's number for it, or 0. */
+/** One signed item. */
 export interface Row {
-  readonly seq: number
   readonly id: string
   readonly text: string
   readonly sig: string
 }
 
 interface Kept extends Row {
-  /** The order in which items were written. */
-  readonly place?: number
-  /** Whether a primary ever numbered it. */
+  /** The order in which items came. */
+  readonly place: number
+  /** Whether a meeting point has it. */
   readonly settled: boolean
 }
 
@@ -60,22 +59,36 @@ const find = (store: IDBObjectStore, id: string): Promise<Kept | undefined> =>
   done(store.index('id').get(id))
 
 /** In the order they came. */
-export const rows = (): Promise<ReadonlyArray<Row>> =>
+export const rows = (): Promise<ReadonlyArray<Kept>> =>
   within('log', 'readonly', store => done(store.getAll()))
 
 export const row = (id: string) => within('log', 'readonly', store => find(store, id))
 
-export const isSettled = async (id: string) =>
-  (await within('log', 'readonly', store => find(store, id)))?.settled === true
+/** The newest place, or 0. */
+export const last = () =>
+  within('log', 'readonly', async store => {
+    const newest = await done(store.openKeyCursor(null, 'prev'))
+    return typeof newest?.key === 'number' ? newest.key : 0
+  })
 
-/** Adds rows, or numbers those that are there. */
+export const unsent = async () => (await rows()).filter(kept => !kept.settled)
+
+/** Adds the rows that are not there. */
 export const put = (added: ReadonlyArray<Row>) =>
   within('log', 'readwrite', async store => {
     await Promise.all(
-      added.map(async next => {
-        const kept = await find(store, next.id)
-        const seq = next.seq || (kept?.seq ?? 0)
-        await done(store.put({ ...next, ...kept, seq, settled: seq > 0 || kept?.settled === true }))
+      added.map(async ({ id, text, sig }) => {
+        if (!(await find(store, id))) await done(store.add({ id, text, sig, settled: false }))
+      }),
+    )
+  })
+
+export const settle = (ids: ReadonlyArray<string>) =>
+  within('log', 'readwrite', async store => {
+    await Promise.all(
+      ids.map(async id => {
+        const kept = await find(store, id)
+        if (kept && !kept.settled) await done(store.put({ ...kept, settled: true }))
       }),
     )
   })
@@ -88,13 +101,6 @@ export const remove = (ids: ReadonlyArray<string>) =>
         if (place !== undefined) await done(store.delete(place))
       }),
     )
-  })
-
-/** Forgets all numbers, but not that there were some. */
-export const renumber = () =>
-  within('log', 'readwrite', async store => {
-    const all: Array<Kept> = await done(store.getAll())
-    await Promise.all(all.map(kept => done(store.put({ ...kept, seq: 0 }))))
   })
 
 export const note = async (key: string): Promise<string | undefined> => {

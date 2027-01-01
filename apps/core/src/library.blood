@@ -63,7 +63,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wi
 
 priv fn send_files() needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
-    sync.send_files(mut s, need_me()?)?
+    sync.send_files(s, need_me()?)?
 }
 
 priv const DAY_MS: i64 = 86_400_000
@@ -82,13 +82,13 @@ priv struct NewFile { priv id: str, priv path: str, priv name: str }
 @derive(std.Json)
 priv struct AddedFile { priv file: str }
 
-/// Adds a file and sends it when the primary is there. Otherwise the next sync does.
+/// Adds a file and sends it when a meeting point is there. Otherwise the next sync does.
 priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let content = std.sys.Fs.read(q.path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read ${q.name}") }
     let s = vault.load()?
     let file = sync.add_file(mut s, me, q.id, q.name, content)?
-    sync.send_files(mut s, me)?
+    sync.send_files(s, me)?
     AddedFile { file }
 }
 
@@ -102,7 +102,7 @@ priv struct OpenedFile { priv path: str }
 priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    let content = sync.read_file(mut s, me, keys_of(s, me, q.keys)?, q.id, q.file) catch {
+    let content = sync.read_file(s, me, keys_of(mut s, me, q.keys)?, q.id, q.file) catch {
         sync.Trouble { message, .. } => fail vault.Problem { message },
         vault.Problem { message } => fail vault.Problem { message },
     }
@@ -127,7 +127,7 @@ priv struct IconPath { priv path: str }
 priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    IconPath { path: sync.site_icon(mut s, me, std.path.join(q.dir, "icons"), q.host) catch { sync.Trouble { message, .. } => fail vault.Problem { message } } }
+    IconPath { path: sync.site_icon(s, me, std.path.join(q.dir, "icons"), q.host) catch { sync.Trouble { message, .. } => fail vault.Problem { message } } }
 }
 
 /// Another device chose the name, which must not lead out of the folder.

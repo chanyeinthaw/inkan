@@ -1,4 +1,5 @@
-/// Requests and their answers, through the primary. Everyone checks the signatures again, so it can only withhold.
+/// Requests and their answers, through the meeting points. Everyone checks the signatures again, so they can only
+/// withhold.
 namespace sync
 
 @derive(Copy, Eq, Show)
@@ -7,7 +8,7 @@ pub enum Outcome { Waiting, Approved, Denied, Revoked, Expired }
 /// A request as an approver sees it.
 pub struct Ticket {
     pub request: approval.Request
-    /// The primary's clock when it came, in milliseconds.
+    /// The clock of the meeting point when it came, in milliseconds.
     pub at: i64
     pub outcome: Outcome
     pub answered_at: i64 = 0
@@ -26,7 +27,7 @@ pub fn Ticket.is_active(t: Ticket, now: i64) -> bool { t.request.is_session() &&
 
 priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
     let request = approval.read_request(s, a.request)?
-    if !vault.is_time(a.at) { fail vault.problem("The primary's clock is not valid") }
+    if !vault.is_time(a.at) { fail vault.problem("The server's clock is not valid") }
     let t = Ticket { request, at: a.at, outcome: if a.at + approval.WAIT_MS < now { .Expired } else { .Waiting } }
     if a.answer is .Some(signed) {
         let answer = approval.read_answer(s, t.request.id, signed)?
@@ -53,7 +54,7 @@ priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto
 /// All requests that this device may see, the latest first. One that someone made up or that a removed device signed
 /// is left out.
 pub fn tickets(mut s: vault.State, me: vault.Me) -> Vec<Ticket> needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
-    let list = call<Empty, AskedList>(mut s, me, "requests", Empty {})?.requests
+    let list = call<Empty, AskedList>(s, me, "requests", Empty {})?.requests
     // An agent may ask for an entry that was just made elsewhere.
     let is_new = false
     for a in list { if (try vault.read<approval.Request>(a.request.text)).ok() is .Some(r) { is_new = is_new || !r.is_known(s) } }
@@ -65,21 +66,21 @@ pub fn tickets(mut s: vault.State, me: vault.Me) -> Vec<Ticket> needs { crypto.C
 
 /// Sends a request, and answers the link for the owner.
 pub fn send_request(mut s: vault.State, me: vault.Me, p: approval.Pending) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let _ = call<Carried, Empty>(mut s, me, "ask", Carried { signed: p.signed.clone() })?
+    deliver(mut s, me, "ask", p.signed)?
     let mark = approval.link_mark(p.signed) catch { e => fail trouble(e) }
-    "${s.primary.url}/r/${p.request.id}#$mark"
+    "${point_now(s)?}/r/${p.request.id}#$mark"
 }
 
 /// The answer to a request, once there is one.
 pub fn answer_to(mut s: vault.State, me: vault.Me, request: str) -> Option<approval.Answer> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let a = call<Id, Asked>(mut s, me, "request", Id { id: request.clone() })?
+    let a = call<Id, Asked>(s, me, "request", Id { id: request.clone() })?
     let .Some(signed) = a.answer else { return .None }
     .Some(approval.read_answer(s, request, signed) catch { e => fail trouble(e) })
 }
 
 /// Sessions use the latest signed answer on every read, never a device-wide cache.
 pub fn session(mut s: vault.State, me: vault.Me, id: str) -> (Ticket, approval.Answer) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
-    let a = call<Id, Asked>(mut s, me, "request", Id { id: id.clone() })?
+    let a = call<Id, Asked>(s, me, "request", Id { id: id.clone() })?
     let t = read_ticket(s, a, vault.now()) catch { e => fail trouble(e) }
     if t.request.id != id || !t.request.is_session() || !t.is_active(vault.now()) { fail Trouble { message: "Session ended or expired" } }
     let .Some(signed) = a.answer else { fail Trouble { message: "Session has no approval" } }
@@ -93,12 +94,12 @@ pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: Ticke
     r.reads = reads.clone()
     let hours = if extend > 0 { extend } else { t.hours }
     let signed = approval.grant(mut s, me, keys, r, hours, t.answered_at, if extend > 0 { 0 } else { t.until() }) catch { e => fail trouble(e) }
-    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+    deliver(mut s, me, "answer", signed)?
 }
 
 /// One request, by its id.
 pub fn ticket(mut s: vault.State, me: vault.Me, id: str) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
-    let a = call<Id, Asked>(mut s, me, "request", Id { id: id.clone() })?
+    let a = call<Id, Asked>(s, me, "request", Id { id: id.clone() })?
     try {
         if !vault.read<approval.Request>(a.request.text)?.is_known(s) { let _ = run(mut s, me) catch { t => fail vault.problem(t.message) } }
         let t = read_ticket(s, a, vault.now())?
@@ -110,7 +111,7 @@ pub fn ticket(mut s: vault.State, me: vault.Me, id: str) -> Ticket needs { crypt
 /// The request behind a link that someone scanned or pasted.
 pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     if link.kind != "r" { fail Trouble { message: "This link does not ask for approval" } }
-    let a = call<Id, Asked>(mut s, me, "request", Id { id: link.id.clone() })?
+    let a = call<Id, Asked>(s, me, "request", Id { id: link.id.clone() })?
     try {
         if !vault.read<approval.Request>(a.request.text)?.is_known(s) { let _ = run(mut s, me) catch { t => fail vault.problem(t.message) } }
         if approval.link_mark(a.request)? != link.mark { fail vault.problem("This link is for another request") }
@@ -118,7 +119,7 @@ pub fn open_request(mut s: vault.State, me: vault.Me, link: Link) -> Ticket need
     } catch { e => fail trouble(e) }
 }
 
-/// Approves a request. What it writes reaches the primary before the answer does.
+/// Approves a request. What it writes reaches the meeting point before the answer does.
 pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, hours: u64) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     let _ = run(mut s, me)?
     if r.want == "expand" {
@@ -126,23 +127,22 @@ pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: ap
         if t.request.device != r.device || t.request.box != r.box || t.request.command != r.command { fail Trouble { message: "This is another session" } }
         edit_session(mut s, me, keys, t, approval.joined_reads([x.clone() for x in t.request.reads if s.version(x.entry, x.field, x.change).is_some()], r.reads), 0)?
     }
-    // The device that asks looks for its answer where it asked, so a new primary comes after it.
-    let is_moving = r.acts.any({ a => a is .Primary { .. } })
-    if !is_moving { for a in r.acts { act(mut s, me, keys, r, a)? } }
+    // What is done can end the one meeting point that has the request.
+    let about: Option<vault.Signed> = .None
+    if !r.acts.is_empty() { about = .Some(call<Id, Asked>(s, me, "request", Id { id: r.id.clone() })?.request) }
+    for a in r.acts { act(mut s, me, keys, r, a)? }
     let signed = approval.approve(mut s, me, keys, r, hours) catch { e => fail trouble(e) }
-    if !r.writes.is_empty() || !r.acts.is_empty() { let _ = run(mut s, me)? }
-    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
-    if is_moving { for a in r.acts { act(mut s, me, keys, r, a)? } }
+    deliver(mut s, me, "answer", signed, about)?
 }
 
 /// Does what a request asks for.
 priv fn act(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, a: approval.Act) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     match a {
-        .Primary { device } => promote(mut s, me, keys, device, address_of(mut s, me, device)?)?,
-        .Standby { device, is_on } => {
-            let url = if is_on { address_of(mut s, me, device)? } else { "" }
-            s.set_standby(keys, device, url) catch { e => fail trouble(e) }
+        .Point { device, is_on } => {
+            let url = if is_on { address_of(s, me, device)? } else { "" }
+            s.set_point(keys, device, url) catch { e => fail trouble(e) }
         },
+        .First { device } => s.put_first(keys, device) catch { e => fail trouble(e) },
         .Extend { session: id, title, hours } => {
             let (t, _) = session(mut s, me, id)?
             if t.request.command != title || t.request.device != r.device { fail Trouble { message: "This is another session" } }
@@ -153,21 +153,20 @@ priv fn act(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Requ
 }
 
 /// Where a machine says that its server answers.
-priv fn address_of(mut s: vault.State, me: vault.Me, device: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    for b in s.primary.standbys { if b.device == device { return b.url.clone() } }
-    for x in servers(mut s, me)? { if x.device == device { return x.url.clone() } }
+priv fn address_of(s: vault.State, me: vault.Me, device: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    for x in servers(s, me)? { if x.device == device { return x.url.clone() } }
     fail Trouble { message: "This device runs no server that others can reach" }
 }
 
 pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
     let signed = approval.deny(me, r) catch { e => fail trouble(e) }
-    let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+    deliver(mut s, me, "answer", signed)?
 }
 
 /// Ends a session.
 pub fn revoke_request(mut s: vault.State, me: vault.Me, request: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let signed = approval.revoke(me, request) catch { e => fail trouble(e) }
-    let _ = call<Carried, Empty>(mut s, me, "revoke", Carried { signed })?
+    deliver(mut s, me, "revoke", signed)?
 }
 
 /// A new value as the owner reads it: a file by its name, and not its key.

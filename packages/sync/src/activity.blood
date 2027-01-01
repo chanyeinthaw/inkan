@@ -1,4 +1,4 @@
-/// Which device opened what and when. Each signs its own, and the primary keeps them for the owner. They tell, and
+/// Which device opened what and when. Each signs its own, and a meeting point keeps them for the owner. They tell, and
 /// never allow anything: a device that someone took over can keep quiet.
 namespace sync
 
@@ -30,7 +30,7 @@ priv fn waiting() -> Queue needs { vault.Log } fails { vault.Problem } {
     if text.is_empty() { Queue {} } else { vault.read<Queue>(text)? }
 }
 
-/// Notes what this device opened. The next sync sends it, because reading also works without the primary.
+/// Notes what this device opened. The next sync sends it, because reading also works without a connection.
 pub fn note_seen(me: vault.Me, seen: Vec<Seen>) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let q = waiting()?
     let secret = vault.unbase64(me.sign)?
@@ -40,12 +40,12 @@ pub fn note_seen(me: vault.Me, seen: Vec<Seen>) needs { crypto.Crypto, vault.Log
 }
 
 /// Sends what `note_seen` kept. Answers false when it has to wait for the next time.
-pub fn try_send_seen(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } { (try send_seen(mut s, me)).is_ok() }
+pub fn try_send_seen(s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } { (try send_seen(s, me)).is_ok() }
 
-pub fn send_seen(mut s: vault.State, me: vault.Me) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+pub fn send_seen(s: vault.State, me: vault.Me) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let q = waiting() catch { e => fail trouble(e) }
     if q.items.is_empty() { return }
-    let _ = call<Proof, Empty>(mut s, me, "seen", Proof { items: q.items.clone() })?
+    let _ = call<Several, Empty>(s, me, "seen", Several { items: q.items.clone() })?
     // Another program of this device may have added to it.
     let now = waiting() catch { e => fail trouble(e) }
     now.items.retain { x => !q.items.any({ y => y.sig == x.sig }) }
@@ -56,7 +56,7 @@ pub fn send_seen(mut s: vault.State, me: vault.Me) needs { crypto.Crypto, vault.
 @derive(std.Json)
 pub struct Lookup { pub entry: str = "", pub before: i64 = 0 }
 
-/// One that the primary keeps, with who signed it.
+/// One that a meeting point keeps, with who signed it.
 @derive(std.Json)
 pub struct Kept { pub device: str, pub signed: vault.Signed }
 
@@ -66,8 +66,8 @@ pub struct KeptList { pub items: Vec<Kept>, pub more: bool }
 pub struct Activity { pub device: str, pub seen: Seen }
 
 /// The latest first, and whether there is more. An approver learns of all devices, and another one of itself.
-pub fn activity(mut s: vault.State, me: vault.Me, q: Lookup) -> (Vec<Activity>, bool) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let found = call<Lookup, KeptList>(mut s, me, "activity", q)?
+pub fn activity(s: vault.State, me: vault.Me, q: Lookup) -> (Vec<Activity>, bool) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let found = call<Lookup, KeptList>(s, me, "activity", q)?
     let out: Vec<Activity> = []
     for k in found.items {
         let seen = seen_by(s, k.device, k.signed) catch { vault.Problem { .. } => continue }
@@ -85,31 +85,36 @@ priv fn seen_by(s: vault.State, device: str, signed: vault.Signed) -> Seen needs
     x
 }
 
-// ---- The primary ----
+// ---- The server ----
 
-priv fn keep_seen(mut h: Host, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
+/// One for each opening of an entry by a device in the same while, and each session.
+priv fn seen_id(device: str, x: Seen, at: i64) -> str { "${x.entry}/$device/${x.how}/${x.session}/${at / TOGETHER_MS}" }
+
+priv fn keep_seen(s: vault.State, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
     let now = vault.now()
     Desk.remove_before("seen", now - SEEN_MS)?
     for signed in items {
-        let x = seen_by(h.state, device, signed) catch { vault.Problem { .. } => continue }
+        let x = seen_by(s, device, signed) catch { vault.Problem { .. } => continue }
         // A clock that is ahead does not keep it on top.
         let at = std.num.min(x.at, now)
-        Desk.put("seen", "${x.entry}/$device/${x.how}/${at / TOGETHER_MS}", at, std.json.encode(Kept { device: device.clone(), signed: signed.clone() }))?
-        if !x.session.is_empty() { use_session(mut h, device, x, signed)? }
+        Desk.put("seen", seen_id(device, x, at), at, std.json.encode(Kept { device: device.clone(), signed: signed.clone() }))?
     }
     std.json.encode(Empty {})
 }
 
-/// Shows in the session when each of its entries was used last.
-priv fn use_session(mut h: Host, device: str, x: Seen, signed: vault.Signed) needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
-    let .Some(text) = Desk.get("request", x.session)? else { return }
-    let a = vault.read<Asked>(text)?
-    let t = read_ticket(h.state, a, vault.now())?
-    if t.request.device != device || !t.request.is_session() || !t.request.reads.any({ r => r.entry == x.entry }) { return }
-    a.usage.retain { old => match try vault.read<Seen>(old.text) { .Ok(y) => y.entry != x.entry, .Err(_) => false } }
-    a.usage.push(signed.clone())
-    // No news: every read of a session would make all apps fetch the requests.
-    Desk.put("request", x.session, a.at, std.json.encode(a))?
+/// A request with when each entry of a session was used last.
+priv fn with_usage(move a: Asked) -> Asked needs { Desk } fails { vault.Problem } {
+    let r = vault.read<approval.Request>(a.request.text)?
+    let out = a
+    out.usage = []
+    if !r.is_session() { return out }
+    let reads = match out.answer { .Some(signed) => vault.read<approval.Answer>(signed.text)?.scope.clone(), .None => [] }
+    let entries: Set<str> = Set.new()
+    for x in reads {
+        if !entries.insert(x.entry.clone()) { continue }
+        for text in Desk.some("seen", "${x.entry}/${r.device}/session/${r.id}/", std.i64.MAX, 1)? { out.usage.push(vault.read<Kept>(text)?.signed.clone()) }
+    }
+    out
 }
 
 priv fn activity_for(h: Host, device: str, q: Lookup) -> KeptList needs { Desk } fails { vault.Problem } {

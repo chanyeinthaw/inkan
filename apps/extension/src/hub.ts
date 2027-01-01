@@ -405,7 +405,7 @@ export const makeHub = Effect.gen(function* () {
       return
     }
     if (answer.state === 'approved' && changes?.request === asking.request) {
-      // It shows at once. The written change comes with the next sync, which the primary tells of.
+      // It shows at once. The written change comes with the next sync, which the meeting point tells of.
       const { entry: id, fields } = changes
       const all = [...entries, ...trashed].map(entry =>
         entry.id === id ? withOpen(entry, fields) : entry,
@@ -440,7 +440,7 @@ export const makeHub = Effect.gen(function* () {
     session.asking?.state === 'waiting' ? poll(session.asking).pipe(Effect.ignore) : Effect.void,
   )
 
-  /** Hears from the primary when something changed or a request was answered. Ends when it cannot be reached. */
+  /** Hears from a meeting point when something changed or a request was answered. Ends when it cannot be reached. */
   const listening = Effect.gen(function* () {
     while (status.stage === 'ready') {
       if (!(yield* core.hear)) continue

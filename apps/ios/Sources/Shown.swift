@@ -45,9 +45,5 @@ struct Shown {
         devices.removeAll { $0.id == id || $0.id == twin }
     }
 
-    mutating func promote(_ id: String, url: String) {
-        for at in devices.indices {
-            if devices[at].id == id { (devices[at].isPrimary, devices[at].url) = (true, url) } else if devices[at].isPrimary { (devices[at].isPrimary, devices[at].url) = (false, nil) }
-        }
-    }
+    mutating func putFirst(_ id: String) { for at in devices.indices { devices[at].isFirst = devices[at].id == id } }
 }

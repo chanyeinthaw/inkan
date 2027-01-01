@@ -12,14 +12,25 @@ pub struct Device {
     pub is_removed: bool = false
     /// Whether it may approve, or might before it was removed.
     priv was_approver: bool
+    /// The item that added it.
+    priv item: str
 }
 
-/// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one, and
-/// `approvers` this one's secrets for each device that could approve then.
-pub struct Owner { pub item: str, pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "", pub approvers: Vec<Lock> = [] }
+/// The public keys that an approver made for itself, and the item that said them.
+pub struct Own { priv item: str, pub at: i64, pub sign: Vec<u8>, pub box: Vec<u8> }
 
-/// `item` is the one that says so, signed in `epoch`.
-pub struct Primary { pub item: str = "", pub epoch: u64 = 0, pub term: u64 = 0, pub device: str = "", pub url: str = "", pub standbys: Vec<Standby> = [] }
+/// One phrase's public keys. `previous` holds the secrets of its `parent`, the phrase before it, locked to this one, and
+/// `approvers` this one's secrets for approvers without own keys. `number` counts from the vault's first phrase.
+pub struct Owner { pub item: str, pub sign: Vec<u8>, pub box: Vec<u8>, pub previous: str = "", pub approvers: Vec<Lock> = [], priv number: u64 = 0, priv parent: str = "", priv at: i64 = 0, priv kept: Option<Vec<str>> = .None }
+
+/// What a `Merge` said, and the phrase `by` that signed it.
+priv struct Merged { priv loser: str, priv by: str, priv lock: str, priv kept: Vec<str> }
+
+/// A computer that devices sync and ask through. All use the one with the lowest `rank` that they can reach.
+pub struct Point { pub device: str, pub url: str, pub rank: i64, priv is_on: bool = true, priv item: str = "", priv epoch: u64 = 0, priv at: i64 = 0 }
+
+/// What the newest `Primary` item says.
+priv struct Primary { priv item: str = "", priv epoch: u64 = 0, priv term: u64 = 0, priv points: Vec<Point> = [] }
 
 pub struct Version {
     pub id: str
@@ -42,18 +53,29 @@ pub struct State {
     pub id: str = ""
     pub owners: Vec<Owner> = []
     pub devices: std.OrderedMap<str, Device>
-    pub primary: Primary
+    priv primary: Primary
+    /// What was said last of each computer, by its device.
+    priv places: Map<str, Point>
+    /// What phrases signed but other phrases, each with the one that signed it.
+    priv owned: Vec<(str, str)> = []
+    priv merged: Vec<Merged> = []
     pub entries: std.OrderedMap<str, Entry>
     /// Field keys for one device, by `<item>|<field>|<device>`.
     pub grants: Map<str, str>
     pub erased: Set<str>
     priv removed: Set<str>
+    /// The own keys of approvers by device, the newest first.
+    priv own: Map<str, Vec<Own>>
+    /// The secrets of phrases locked to approvers, by `<lock name>|<device>`.
+    priv held: Map<str, str>
+    /// Which devices have which phrase, by `<phrase>|<device>`.
+    priv acks: Set<str>
     /// Ids of all items that were applied.
     pub known: Set<str>
 }
 
 pub fn State.new() -> State {
-    State { devices: std.OrderedMap.new(), primary: Primary {}, entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), removed: Set.new(), known: Set.new() }
+    State { devices: std.OrderedMap.new(), primary: Primary {}, places: Map.new(), entries: std.OrderedMap.new(), grants: Map.new(), erased: Set.new(), removed: Set.new(), own: Map.new(), held: Map.new(), acks: Set.new(), known: Set.new() }
 }
 
 /// Why an item is not taken. The one who sent it does not try again.
@@ -77,7 +99,7 @@ pub fn is_open_field(field: str) -> bool {
 }
 
 /// Reads an item from elsewhere and checks that its author wrote it and may do so. It is not applied yet.
-/// `is_vouched` says that the primary or an approver passes it on, which lets in what a removed device or a phrase
+/// `is_vouched` says that a meeting point or an approver passes it on, which lets in what a removed device or a phrase
 /// that was replaced signed before.
 pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { crypto.Crypto } fails { Refusal } {
     let item = read<Item>(signed.text) catch { _ => fail Refusal.Damaged }
@@ -88,9 +110,17 @@ pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { c
         return item
     }
     if s.id.is_empty() || item.vault != s.id { fail Refusal.OtherVault }
-    if item.by == OWNER {
-        if item.epoch >= s.owners.len() || (item.epoch != s.epoch() && !is_vouched) { fail Refusal.Replaced }
-        check_signature(s.owners[item.epoch].sign, signed)?
+    if item.by == OWNER && !item.own.is_empty() {
+        let .Some(author) = s.devices.get_view(item.own) else { fail Refusal.UnknownAuthor }
+        // It took Touch ID or Face ID, so it counts from whoever passes it on, also after the device was removed.
+        if !author.was_approver { fail Refusal.NotAllowed }
+        s.check_own(item.own, signed)?
+    } else if item.by == OWNER {
+        let .Some(signer) = s.signer(item) else { fail Refusal.Replaced }
+        if signer != s.epoch() && !is_vouched { fail Refusal.Replaced }
+        // Who has an old phrase could use it where the new one is not known yet.
+        if !is_phrase(item) && s.is_ended(s.owners[signer].item, item.id) { fail Refusal.Replaced }
+        check_signature(s.owners[signer].sign, signed)?
     } else {
         let .Some(author) = s.devices.get_view(item.by) else { fail Refusal.UnknownAuthor }
         if author.is_removed && !is_vouched { fail Refusal.Removed }
@@ -105,16 +135,73 @@ priv fn check_signature(public: [u8], signed: Signed) needs { crypto.Crypto } fa
     crypto.Crypto.verify(public, "item", signed.text, sig) catch { _ => fail Refusal.BadSignature }
 }
 
+/// An approver that lost its own keys made new ones, and what it signed before still counts.
+priv fn State.check_own(s: State, device: str, signed: Signed) needs { crypto.Crypto } fails { Refusal } {
+    for o in s.own.get_cloned(device) ?? [] { if (try check_signature(o.sign, signed)).is_ok() { return } }
+    fail Refusal.BadSignature
+}
+
+/// What a phrase signs of an approver's own keys.
+priv fn proof_text(device: str, sign: str, box: str) -> str { "$device|$sign|$box" }
+
+/// What changes which of the items count that a phrase signed.
+priv fn is_phrase(item: Item) -> bool { item.body is .Genesis { .. } || item.body is .Epoch { .. } || item.body is .Merge { .. } }
+
+/// Where the phrase that signed an item is in `owners`.
+priv fn State.signer(s: State, item: Item) -> Option<u64> {
+    for i in 0..s.owners.len() {
+        if if item.phrase.is_empty() { s.owners[i].number == item.epoch } else { s.owners[i].item == item.phrase } { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a phrase was replaced, and none of those that did so knew the item `id` that it signed.
+pub fn State.is_ended(s: State, phrase: str, id: str) -> bool {
+    let has_ended = false
+    for o in s.owners {
+        if o.parent != phrase { continue }
+        let .Some(kept) = o.kept.clone() else { return false }
+        if kept.contains(id) { return false }
+        has_ended = true
+    }
+    for m in s.merged {
+        if m.loser != phrase { continue }
+        if m.kept.contains(id) { return false }
+        has_ended = true
+    }
+    has_ended
+}
+
 /// What each author may write. This also keeps out what `apply` could not use.
-priv fn check_rules(s: State, item: Item, is_vouched: bool) fails { Refusal } {
+priv fn check_rules(s: State, item: Item, is_vouched: bool) needs { crypto.Crypto } fails { Refusal } {
     let is_owner = item.by == OWNER
     // What a removed device wrote before reaches some devices only after they know of the removal.
     let is_approver = !is_owner && (s.devices.get_view(item.by) is .Some(d) && (d.is_approver || (is_vouched && d.was_approver)))
     match item.body {
         .Genesis { .. } => fail Refusal.OtherVault,
-        .Epoch { next, .. } => if !is_owner || next != s.owners.len() { fail Refusal.NotAllowed },
+        .Epoch { next, at, .. } => {
+            let .Some(signer) = s.signer(item) else { fail Refusal.NotAllowed }
+            if !is_owner || s.owners[signer].number + 1 != next || !is_time(at) { fail Refusal.NotAllowed }
+            // Before approvers had own keys a phrase signed the next one. Now somebody with an old one could do that.
+            if item.own.is_empty() && !s.own.is_empty() { fail Refusal.NotAllowed }
+        },
+        .Merge { loser, .. } => if item.own.is_empty() || !s.owners.any({ o => o.item == loser }) { fail Refusal.NotAllowed },
+        .Point { at, rank, .. } => {
+            if !is_owner { fail Refusal.NotAllowed }
+            if !is_time(at) || rank > MOST_RANK || rank < 0 - MOST_RANK { fail Refusal.Damaged }
+        },
         .Device { device, .. } => if !is_owner || !is_id(device) { fail Refusal.NotAllowed },
         .Remove { .. } | .Primary { .. } => if !is_owner { fail Refusal.NotAllowed },
+        // Its device signed it, and a phrase too: neither who has a device's files nor who has an old phrase can make one.
+        .Own { at, sign, box, proof } => {
+            if !is_approver || !is_time(at) { fail Refusal.NotAllowed }
+            let sig = unbase64(proof) catch { _ => fail Refusal.Damaged }
+            let is_proven = false
+            for o in s.owners { if (try crypto.Crypto.verify(o.sign, "own", proof_text(item.by, sign, box), sig)).is_ok() { is_proven = true } }
+            if !is_proven { fail Refusal.BadSignature }
+        },
+        .Ack { phrase } => if is_owner || s.place_of(phrase).is_none() { fail Refusal.NotAllowed },
+        .Hold { .. } => if item.own.is_empty() { fail Refusal.NotAllowed },
         // The one thing that agents may write by themselves. What decides how agents read it is not theirs to say.
         .Add { at, fields } => {
             if !is_time(at) { fail Refusal.Damaged }
@@ -142,6 +229,8 @@ priv fn check_rules(s: State, item: Item, is_vouched: bool) fails { Refusal } {
     }
 }
 
+priv const MOST_RANK: i64 = 1_000_000
+
 /// Up to the year 5138, so that one can always be added to it.
 pub fn is_time(at: i64) -> bool { at >= 0 && at < 100_000_000_000_000 }
 
@@ -150,25 +239,45 @@ priv fn Value.is_whole(v: Value, field: str) -> bool { !field.is_empty() && (v.o
 /// Adds an item that was checked when it was stored.
 pub fn State.apply(mut s: State, item: Item) {
     if !s.known.insert(item.id.clone()) { return }
+    // For one that an approver signed with its own key, the phrase that counted for it.
+    let signer = if item.by == OWNER && s.signer(item) is .Some(i) { s.owners[i].item.clone() } else { "" }
+    if item.by == OWNER && item.own.is_empty() && !is_phrase(item) { s.owned.push((item.id.clone(), signer.clone())) }
     match item.body {
         .Genesis { owner, box } => {
             s.id = item.id.clone()
             s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [] })
         },
-        .Epoch { owner, box, previous, approvers, .. } =>
-            s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
+        .Epoch { next, owner, box, previous, approvers, kept, at, .. } =>
+            s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone(), number: next, parent: signer, at, kept: kept.clone() }),
+        .Merge { loser, lock, kept } => s.merged.push(Merged { loser: loser.clone(), by: signer, lock: lock.clone(), kept: kept.clone() }),
         .Device { device, name, kind, sign, box, approver } => {
+            // When two approvers let it in at once, the same one counts everywhere.
+            if s.devices.get_view(device) is .Some(d) && d.item < item.id { return }
             s.devices.insert(device.clone(), Device {
-                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver && !s.removed.contains(device), is_removed: s.removed.contains(device), was_approver: approver
+                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver && !s.removed.contains(device), is_removed: s.removed.contains(device), was_approver: approver, item: item.id.clone()
             })
         },
-        // For good: a primary that passes the device on again after this does not bring it back.
+        // For good: a meeting point that passes the device on again after this does not bring it back.
         .Remove { device } => {
             let _ = s.removed.insert(device.clone())
             if s.devices.get_cloned(device) is .Some(known) { s.devices.insert(device.clone(), Device { is_removed: true, is_approver: false, ..known }) }
         },
-        .Primary { term, device, url, standbys } => if is_newer(item.epoch, term, item.id, s.primary) {
-            s.primary = Primary { item: item.id.clone(), epoch: item.epoch, term, device: device.clone(), url: url.clone(), standbys: standbys.clone() }
+        .Own { at, sign, box, .. } => {
+            let all = s.own.get_cloned(item.by) ?? []
+            all.push(Own { item: item.id.clone(), at, sign: unbase64(sign) ?? [], box: unbase64(box) ?? [] })
+            all.sort_by { a, b => if is_newer((0, a.at.to_u64(), a.item.clone()), (0, b.at.to_u64(), b.item.clone())) { .Less } else { .Greater } }
+            s.own.insert(item.by.clone(), all)
+        },
+        .Ack { phrase } => { let _ = s.acks.insert("$phrase|${item.by}") },
+        .Hold { device, name, lock } => s.held.insert("$name|$device", lock.clone()),
+        .Point { at, device, url, rank, is_on } => {
+            let is_old = s.places.get_cloned(device) is .Some(p) && !is_newer((item.epoch, at.to_u64(), item.id.clone()), (p.epoch, p.at.to_u64(), p.item.clone()))
+            if !is_old { s.places.insert(device.clone(), Point { device: device.clone(), url: url.clone(), rank, is_on, item: item.id.clone(), epoch: item.epoch, at }) }
+        },
+        .Primary { term, device, url, standbys } => if is_newer((item.epoch, term, item.id.clone()), (s.primary.epoch, s.primary.term, s.primary.item.clone())) {
+            let points: Vec<Point> = [Point { device: device.clone(), url: url.clone(), rank: 0 }]
+            for b in standbys { points.push(Point { device: b.device.clone(), url: b.url.clone(), rank: points.len().to_i64() }) }
+            s.primary = Primary { item: item.id.clone(), epoch: item.epoch, term, points }
         },
         .Add { at, fields } => for f in fields {
             s.add_version(item.id, f.field, Version { id: item.id.clone(), by: item.by.clone(), at, base: [], value: f.value.clone(), origin: item.id.clone() })
@@ -198,11 +307,41 @@ priv fn State.add_version(mut s: State, entry: str, field: str, move version: Ve
     s.entries.insert(entry.clone(), e)
 }
 
-/// Whether an item about the primary counts more than what is known: a newer phrase first, then a higher term. The id
-/// decides between two that the owner made on devices that did not know of each other.
-pub fn is_newer(epoch: u64, term: u64, id: str, than: Primary) -> bool {
-    if epoch != than.epoch { return epoch > than.epoch }
-    if term != than.term { term > than.term } else { id > than.item }
+/// Whether the first of two items counts more, by epoch, then time, then id: a newer phrase first. The id decides
+/// between two that the owner made on devices that did not know of each other.
+priv fn is_newer(a: (u64, u64, str), b: (u64, u64, str)) -> bool {
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { a.1 > b.1 } else { a.2 > b.2 }
+}
+
+/// The computers that devices sync and ask through, in the order in which they are tried. When all were ended, by devices
+/// that did not know of each other, the one that was ended last stays.
+pub fn State.points(s: State) -> Vec<Point> {
+    let out = [p.clone() for p in s.primary.points if !s.places.contains(p.device)]
+    for d in s.devices.keys() { if s.places.get_cloned(d) is .Some(p) { out.push(p) } }
+    out.retain { p => s.devices.get_view(p.device) is .Some(d) && !d.is_removed }
+    if !out.any({ p => p.is_on }) {
+        out.sort_by { a, b => if is_newer((a.epoch, a.at.to_u64(), a.item.clone()), (b.epoch, b.at.to_u64(), b.item.clone())) { .Less } else { .Greater } }
+        return out.slice(0, std.num.min(out.len(), 1))
+    }
+    out.retain { p => p.is_on }
+    out.sort_by { a, b => if a.rank != b.rank { a.rank.cmp(b.rank) } else { a.device.cmp(b.device) } }
+    out
+}
+
+/// Where the computers answered that are in the vault and are no meeting points anymore.
+pub fn State.former_points(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in s.devices.values() {
+        if d.is_removed || s.point(d.id).is_some() { continue }
+        if s.places.get_view(d.id) is .Some(p) { out.push(p.url.clone()) }
+    }
+    out
+}
+
+pub fn State.point(s: State, device: str) -> Option<Point> {
+    for p in s.points() { if p.device == device { return .Some(p.clone()) } }
+    .None
 }
 
 /// The order of versions, which every device works out alike.
@@ -261,8 +400,15 @@ pub fn State.twin(s: State, device: str) -> Option<str> {
     found
 }
 
-/// The epoch of the phrase that counts now.
-pub fn State.epoch(s: State) -> u64 { s.owners.len() - 1 }
+/// Where the phrase that counts now is in `owners`: the newest. Of two that were made apart, all devices take the later.
+pub fn State.epoch(s: State) -> u64 {
+    let best: u64 = 0
+    for i in 1..s.owners.len() {
+        let (a, b) = (s.owners[i].clone(), s.owners[best].clone())
+        if is_newer((a.number, a.at.to_u64(), a.item), (b.number, b.at.to_u64(), b.item)) { best = i }
+    }
+    best
+}
 
 /// Devices that an entry's `agents` lets read it by themselves.
 pub fn unattended(agents: str) -> Vec<str> {
@@ -271,6 +417,14 @@ pub fn unattended(agents: str) -> Vec<str> {
     [d.clone() for d in devices if is_id(d)]
 }
 
+
+/// The devices that did not say yet that they have the phrase that counts.
+pub fn State.behind(s: State) -> Vec<str> {
+    if s.owners.is_empty() { return [] }
+    let o = s.owners[s.epoch()].clone()
+    if o.number == 0 { return [] }
+    [d.id.clone() for d in s.devices.values() if !d.is_removed && !s.acks.contains("${o.item}|${d.id}")]
+}
 
 @derive(std.Json)
 pub struct Collection { pub name: str, pub devices: Vec<str> = [] }

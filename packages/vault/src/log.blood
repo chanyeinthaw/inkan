@@ -1,27 +1,24 @@
 /// Where a device keeps its copy of the log.
 namespace vault
 
-/// `seq` is the primary's number for it, or 0 until the primary has it.
-pub struct Row { pub seq: u64, pub id: str, pub signed: Signed }
+/// `place` counts up in the order in which items came to this device. It is 0 for one that is not stored yet.
+pub struct Row { pub place: u64, pub id: str, pub signed: Signed }
 
 pub service Log {
-    /// In the order they came to this device, each after what it builds on. The primary's numbers do not change that, so it
-    /// cannot change what the log adds up to.
+    /// In the order they came to this device, each after what it builds on.
     fn rows() -> Vec<Row> fails { Problem }
     fn get(id: str) -> Option<Signed> fails { Problem }
-    /// The number of an item, or none when it is not there or has none.
-    fn number(id: str) -> Option<u64> fails { Problem }
-    /// Up to `limit` of those numbered above `seq`, in order.
-    fn after(seq: u64, limit: u64) -> Vec<Row> fails { Problem }
-    /// Up to `limit` of those without a number, in the order they were written.
+    /// Up to `limit` of those after `place`, in order.
+    fn after(place: u64, limit: u64) -> Vec<Row> fails { Problem }
+    /// The place of the newest item, or 0.
+    fn last() -> u64 fails { Problem }
+    /// Up to `limit` of those that only this device has.
     fn unsent(limit: u64) -> Vec<Row> fails { Problem }
-    /// Adds rows, or numbers those that are there, all or none.
+    /// Adds the rows that are not there yet, all or none.
     fn put(rows: Vec<Row>) fails { Problem }
+    /// Remembers that a meeting point has these items.
+    fn settle(ids: Vec<str>) fails { Problem }
     fn remove(ids: Vec<str>) fails { Problem }
-    /// Forgets all numbers, because another primary counts anew.
-    fn renumber() fails { Problem }
-    /// Whether a primary ever took this item.
-    fn is_settled(id: str) -> bool fails { Problem }
     /// Small things to remember beside the log.
     fn note(key: str) -> Option<str> fails { Problem }
     fn set_note(key: str, value: str) fails { Problem }
@@ -44,4 +41,96 @@ pub fn items_of(entry: str) -> Vec<str> needs { Log } fails { Problem } {
     let ids: Vec<str> = []
     for row in Log.rows()? { if entry_of(read<Item>(row.signed.text)?) == entry { ids.push(row.id.clone()) } }
     ids
+}
+
+/// Note of this log's id. Another device counts in this log's places, and starts over when the id changes.
+priv const LOG_ID: str = "log id"
+
+pub fn log_id() -> str needs { crypto.Crypto, Log } fails { Problem } {
+    let known = Log.note(LOG_ID)? ?? ""
+    if !known.is_empty() { return known }
+    let made = new_id()?
+    Log.set_note(LOG_ID, made)?
+    made
+}
+
+/// What `State.take` did: whether the vault changed, and the ids of the items that it does not take.
+pub struct Taken { pub has_changed: bool, pub refused: Vec<str> }
+
+/// Checks items from elsewhere, and stores and applies those that fit. `is_vouched` is as for `State.check`.
+pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken needs { crypto.Crypto, Log } fails { Problem } {
+    let out = Taken { has_changed: false, refused: [] }
+    let rows: Vec<Row> = []
+    let erased: Vec<str> = []
+    for signed in items {
+        // One that cannot be read has no id to name it by.
+        let id = (read<Item>(signed.text) catch { Problem { .. } => {
+            out.refused.push("")
+            continue
+        } }).id
+        if s.known.contains(id) { continue }
+        let .Ok(item) = (try s.check(signed, is_vouched)) else {
+            out.refused.push(id)
+            continue
+        }
+        out.has_changed = true
+        if is_phrase(item) && !(item.body is .Genesis { .. }) {
+            Log.put(rows)?
+            rows = []
+            s.renew_log(signed, item)?
+            continue
+        }
+        if item.body is .Erase { entry } { erased.push(entry.clone()) }
+        s.apply(item)
+        rows.push(Row { place: 0, id, signed: signed.clone() })
+    }
+    // Of an erased entry nothing is kept.
+    let kept: Vec<Row> = []
+    for row in rows { if !s.erased.contains(entry_of(read<Item>(row.signed.text)?)) { kept.push(row.clone()) } }
+    Log.put(kept)?
+    for entry in erased { Log.remove(items_of(entry)?)? }
+    out
+}
+
+/// Forgets what a meeting point refused because its author was removed before it came there. Only an approver or another
+/// meeting point could still pass it on. What a hacked server refused without need comes back, since all others count
+/// anew in a log with another id. Answers whether there was any.
+pub fn State.drop_strays(mut s: State, me: Me, refused: Vec<str>) -> bool needs { Log } fails { Problem } {
+    if s.point(me.device).is_some() || (s.devices.get_view(me.device) is .Some(d) && d.is_approver) { return false }
+    let gone: Vec<str> = []
+    for id in refused {
+        if !s.known.contains(id) { continue }
+        let .Some(signed) = Log.get(id)? else { continue }
+        if s.devices.get_view(read<Item>(signed.text)?.by) is .Some(author) && author.is_removed { gone.push(id.clone()) }
+    }
+    if gone.is_empty() { return false }
+    Log.remove(gone)?
+    Log.set_note(LOG_ID, "")?
+    s = load()?
+    true
+}
+
+/// Takes what changes the phrase. What an older phrase signed without this one knowing is out, so the log is checked
+/// again.
+priv fn State.renew_log(mut s: State, signed: Signed, change: Item) needs { crypto.Crypto, Log } fails { Problem } {
+    s.apply(change)
+    let gone: Vec<str> = []
+    for x in s.owned { if s.is_ended(x.1, x.0) { gone.push(x.0.clone()) } }
+    Log.put([Row { place: 0, id: change.id.clone(), signed: signed.clone() }])?
+    if gone.is_empty() { return }
+    Log.remove(gone)?
+    // What was by a device that is out now goes too.
+    let fresh = State.new()
+    let strays: Vec<str> = []
+    for row in Log.rows()? {
+        let .Ok(item) = (try fresh.check(row.signed, true)) else {
+            strays.push(row.id.clone())
+            continue
+        }
+        fresh.apply(item)
+    }
+    Log.remove(strays)?
+    // What others counted in this log does not hold anymore.
+    Log.set_note(LOG_ID, "")?
+    s = fresh
 }

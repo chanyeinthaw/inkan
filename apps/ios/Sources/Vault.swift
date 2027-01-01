@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 final class Vault {
     /// What a scanned or opened link asks for.
     enum Asked: Identifiable {
-        case request(Request), join(link: String, Newcomer)
+        case request(Request), join(link: String, Newcomer), setUp(url: String, code: String)
 
         var id: String {
             switch self {
             case .request(let request): request.id
             case .join(let link, _): link
+            case .setUp(let url, _): url
             }
         }
     }
@@ -112,7 +113,7 @@ final class Vault {
         await refreshRequests()
     }
 
-    /// Waits for the primary to tell of a change. A wait goes on while the app is away, so there is only ever one.
+    /// Waits for a meeting point to tell of a change. A wait goes on while the app is away, so there is only ever one.
     private func hear() async throws {
         let wait = waiting ?? Task { [core] in _ = try await core.wait() }
         waiting = wait
@@ -120,7 +121,7 @@ final class Vault {
         try await wait.value
     }
 
-    /// Sends and takes what there is, and learns whether the primary is there.
+    /// Sends and takes what there is, and learns whether a meeting point is there.
     func send(_ report: @MainActor (Progress?) -> Void = { _ in }) async {
         do {
             try await core.sync(report)
@@ -128,7 +129,7 @@ final class Vault {
         } catch { isOffline = true }
     }
 
-    /// Keeps up with the primary until the task ends.
+    /// Keeps up with the meeting points until the task ends.
     func follow() async {
         defer { progress = nil }
         var hasCaughtUp = false
@@ -180,10 +181,15 @@ final class Vault {
 
     func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
 
-    /// Opens a link to a request or to join, `https` as the server makes them or `inkan` for this app.
+    /// Opens a link to a request or to join, `https` as the server makes them or `inkan` for this app, or a new computer's
+    /// setup code, which is an address with the code behind it.
     func open(link: String) async throws {
         guard status?.stage == .ready else { return }
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/^inkan:/, with: "https:")
+        if let parts = URLComponents(string: link), let host = parts.host, let code = parts.fragment, ["", "/"].contains(parts.path) {
+            asked = .setUp(url: address(host + (parts.port.map { ":\($0)" } ?? "")), code: code)
+            return
+        }
         switch URL(string: link)?.pathComponents.dropLast().last {
         case "r": asked = .request(try await core.openRequest(link))
         case "j": asked = .join(link: link, try await core.openJoin(link))

@@ -111,7 +111,7 @@ priv fn side_item(s: App, mut v: ui.View<Msg>, page: Page, code: u32, name: str,
     }
 }
 
-/// Whether the primary has what this Mac has, with the number of entries that it does not have yet. Pressed, it tries.
+/// Whether a meeting point has what this Mac has, with the number of entries that it does not have yet. Pressed, it tries.
 priv fn sync_item(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     let n = s.unsent.len()

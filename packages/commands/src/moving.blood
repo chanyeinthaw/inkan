@@ -31,7 +31,7 @@ priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi
     }
     if is_terminal { show_bar("")? }
     let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
-    note("Imported $total entries, tagged ${found.app}${if is_sent { "" } else { ". They are sent when the primary can be reached" }}")
+    note("Imported $total entries, tagged ${found.app}${if is_sent { "" } else { ". They are sent when a meeting point can be reached" }}")
     if std.sys.Stdio.is_tty(0) && ask_yes("$file has every password in plain text. Delete it?")? { std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => fail failure("Cannot delete $file") } } else { note("$file has every password in plain text. Delete it when you are done") }
 }
 

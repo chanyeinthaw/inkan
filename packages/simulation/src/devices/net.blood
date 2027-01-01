@@ -14,7 +14,7 @@ pub shareable service Net {
     /// The fault happens to call number `at` from now, starting at 1.
     fn plan(fault: Fault, at: u64)
     fn next_fault() -> Fault
-    /// Once after a `Refuse`: the primary now refuses everything that it is offered.
+    /// Once after a `Refuse`: the server now refuses everything that it is offered.
     fn take_refusal() -> bool
 }
 
@@ -48,7 +48,7 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
         if Net.is_off(url) { fail gone }
         let fault = Net.next_fault()
         if fault == .LostRequest { fail gone }
-        // A hacked primary says that its log is another one, so that it is offered everything, and refuses all of it.
+        // A hacked server says that its log is another one, so that it is offered everything, and refuses all of it.
         if name == "sync" && fault == .Refuse { return refuse("evil", [], 0) }
         if name == "sync" && Net.take_refusal() {
             let push = std.json.decode<sync.Push>(body) catch { std.json.Bad { .. } => fail gone }
@@ -71,21 +71,24 @@ pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, st
     }
 }
 
-/// A hacked primary changes what a login is for, or puts one text in another's place.
+/// A hacked server changes what a login is for, or puts one text in another's place.
 priv fn lie(a: sync.Answer) -> sync.Answer {
     sync.Answer { status: a.status, body: std.bytes.of_str(std.text.from_utf8_lossy(a.body).replace("\\\"title\\\"", "\\\"urls\\\"").replace("title-", "evil-")) }
 }
 
-/// A hacked primary turns the order around, or gives the last item the highest number there is.
+/// A hacked server turns the order around, or says that there is nothing more for a long time.
 priv fn number(a: sync.Answer, fault: Fault) -> sync.Answer {
     let pull = std.json.decode_bytes<sync.Pull>(a.body) catch { std.json.Bad { .. } => return a.clone() }
     let n = pull.items.len()
     if n == 0 { return a.clone() }
-    let numbers = [i.seq for i in pull.items]
-    if fault == .Number { pull.items[n - 1].seq = std.u32.MAX.to_u64() } else { for i in 0..n { pull.items[i].seq = numbers[n - 1 - i] } }
+    let numbers = [i.place for i in pull.items]
+    if fault == .Number { pull.after = 90_000_000_000_000 } else {
+        let turned = pull.items.clone()
+        for i in 0..n { pull.items[i] = sync.Placed { place: numbers[i], signed: turned[n - 1 - i].signed.clone() } }
+    }
     sync.Answer { status: a.status, body: std.bytes.of_str(std.json.encode(pull)) }
 }
 
 priv fn refuse(log: str, ids: Vec<str>, last: u64) -> sync.Answer {
-    sync.Answer { status: 200, body: std.bytes.of_str(std.json.encode(sync.Pull { log: log.clone(), items: [], taken: [], refused: ids.clone(), more: true, last })) }
+    sync.Answer { status: 200, body: std.bytes.of_str(std.json.encode(sync.Pull { log: log.clone(), items: [], after: last, refused: ids.clone(), more: true, last })) }
 }

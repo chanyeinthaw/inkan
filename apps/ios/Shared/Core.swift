@@ -71,7 +71,7 @@ nonisolated struct Core: Sendable {
             await report(step.progress)
         }
     }
-    /// Returns after a change on the primary, or after 10 minutes.
+    /// Returns after a change at a meeting point, or after 10 minutes.
     func wait() async throws -> Bool { try await (call("wait") as Changed).hasChanged }
     func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
 
@@ -216,9 +216,14 @@ nonisolated struct Core: Sendable {
     }
 
     func removeDevice(_ id: String, keys: String) async throws { try await run("device.remove", ["id": id, "keys": keys]) }
-    func promote(_ id: String, url: String, keys: String) async throws { try await run("primary.promote", ["id": id, "url": url, "keys": keys]) }
     /// An empty address ends it.
-    func setStandby(_ id: String, url: String, keys: String) async throws { try await run("standby.set", ["id": id, "url": url, "keys": keys]) }
+    func setPoint(_ id: String, url: String, keys: String) async throws { try await run("point.set", ["id": id, "url": url, "keys": keys]) }
+    func putFirst(_ id: String, keys: String) async throws { try await run("point.first", ["id": id, "keys": keys]) }
+    /// Puts the vault on a new computer, which shows `code`.
+    func setUp(url: String, code: String, keys: String) async throws { try await run("vault.set_up", ["url": url, "code": code, "keys": keys]) }
+
+    /// The computers that are meeting points and do not answer now.
+    func away() async throws -> [String] { try await (call("points.away") as Away).devices }
 
     func changePhrase(_ phrase: String, keys: String) async throws -> String {
         try await (call("phrase.change", ["phrase": phrase, "keys": keys]) as Keyed).keys
@@ -243,6 +248,7 @@ nonisolated struct Core: Sendable {
     private struct Synced: Decodable { let hasMore: Bool, progress: Progress }
     private struct LastBackup: Decodable { let at: Date }
     private struct Words: Decodable { let words: [String] }
+    private struct Away: Decodable { let devices: [String] }
     private struct Keyed: Decodable { let keys: String }
     private struct Changed: Decodable { let hasChanged: Bool }
     private struct Entries<Item: Decodable & Sendable>: Decodable { let entries: [Item] }

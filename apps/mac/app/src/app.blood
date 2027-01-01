@@ -22,7 +22,7 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
+pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, StillYours { id: str }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -59,7 +59,7 @@ pub struct App {
     pub me: str = ""
     pub items: Vec<Item> = []
     pub is_online: bool = true
-    /// What only this Mac has, and when it had the same as the primary last.
+    /// What only this Mac has, and when it had the same as a meeting point last.
     pub unsent: Set<str> = []
     pub synced_at: i64 = 0
 
@@ -75,7 +75,7 @@ pub struct App {
     pub caret: Caret = Caret {}
 
     pub asks: Vec<Ask> = []
-    /// Answers that show before the primary has them.
+    /// Answers that show before a meeting point has them.
     pub settling: Vec<Settling> = []
     /// Whether the requests were read once. Those from before raise no alert.
     pub has_asks: bool = false
@@ -137,7 +137,7 @@ pub struct App {
     pub findings: Option<Vec<health.Finding>> = .None
     /// The request that the extension on this Mac made last.
     pub bridged: str = ""
-    /// The machines that run a server beside the primary.
+    /// The machines that run a server, and where.
     pub servers: Vec<sync.Server> = []
 }
 
@@ -195,8 +195,8 @@ pub enum Msg {
     Phrase { m: PhraseMsg }
     Join { m: JoinerMsg }
     Address { text: str }
-    Promote
-    Standby { is_on: bool }
+    Point { is_on: bool }
+    PutFirst
     Maker { m: MakerMsg }
     MoreActivity
     CheckHealth
@@ -266,6 +266,10 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.items = items_of(s.state)
             s.unsent = unsent.clone()
             s.synced_at = synced_at
+            if s.state.devices.get_view(s.settings.leaving) is .Some(gone) && gone.is_removed {
+                s.settings.leaving = ""
+                next_phrase(mut s)
+            }
             let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
             s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
             if s.standing == .Joining && is_let_in {
@@ -362,6 +366,10 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
         .Admitted => {
             s.joiner = Joiner {}
         },
+        .Away { devices } => {
+            s.settings.away = devices.clone()
+            next_phrase(mut s)
+        },
         .PhraseChanged => {
             s.phrase = Phrase {}
             notify(mut s, "Phrase changed")
@@ -383,7 +391,10 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
 
 priv fn failed(mut s: App, place: Place, message: str) {
     match place {
-        .Notice => notify(mut s, message),
+        .Notice => {
+            s.settings.leaving = ""
+            notify(mut s, message)
+        },
         .Setup => s.setup.error = message.clone(),
         .Edit => if s.form is .Some(_) { form_failed(mut s, message) } else { notify(mut s, message) },
         .Link => s.link_error = message.clone(),
@@ -550,8 +561,8 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Phrase { m } => phrase_update(mut s, m),
         .Join { m } => joiner_update(mut s, m),
         .Address { text } => s.address = text.clone(),
-        .Promote => if !is_busy(s) { ask_for(mut s, .Promote { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: server_url(s, serving_part(s, s.selected)) }) },
-        .Standby { is_on } => if !is_busy(s) { ask_for(mut s, .Standby { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: if is_on { server_url(s, serving_part(s, s.selected)) } else { "" } }) },
+        .Point { is_on } => if !is_busy(s) { ask_for(mut s, .Point { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: if is_on { server_url(s, serving_part(s, s.selected)) } else { "" } }) },
+        .PutFirst => if !is_busy(s) { ask_for(mut s, .PutFirst { id: serving_part(s, s.selected), name: device_name(s, s.selected) }) },
         .Maker { m } => maker_update(mut s, m),
         .MoreActivity => if !s.readings.items.is_empty() { ask_for(mut s, .Activity { before: s.readings.items[s.readings.items.len() - 1].seen.at }) },
         .CheckHealth => if !is_busy(s) { ask_for(mut s, .Health) },
@@ -576,6 +587,10 @@ priv fn confirmed(mut s: App) {
         .Some(.RemovePasskey { id, field }) => ask_for(mut s, .RemoveField { id: id.clone(), field: field.clone() }),
         .Some(.ClearMade) => ask_for(mut s, .ClearMade),
         .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
+        .Some(.StillYours { id }) => {
+            s.settings.leaving = id.clone()
+            ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) })
+        },
         .Some(.Forget) => ask_for(mut s, .Forget),
         .None => {},
     }
@@ -668,6 +683,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
+        .StillYours { id } => ("Cannot reach ${device_name(s, id)}. Is it still yours?", "Remove"),
         .Forget => ("Forget this vault on this Mac?", "Forget"),
     }
     let shade = v.style(ui.Style { bg: .Some(k.veil), overlay: true })
@@ -680,7 +696,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
                 v.on_click(.Ignore)
                 paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
                 v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                    button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)
+                    if what is .StillYours { .. } { button(k, mut v, "no", "Yes", 0, .No, .Fill, true, .Settings { m: .Mine }) } else { button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask) }
                     button(k, mut v, "yes", yes, 0, .Danger, .Fill, true, .Confirmed)
                 }
             }

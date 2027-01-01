@@ -6,47 +6,121 @@ pub fn State.context(s: State, entry: str, field: str, v: Version) -> Vec<u8> {
     std.bytes.of_str("${s.id}|${v.origin}|$entry|$field")
 }
 
-/// The secrets of the phrase that counted in `epoch`, from those that count now.
-pub fn State.keys_of(s: State, keys: Keys, epoch: u64) -> Keys needs { crypto.Crypto } fails { Problem } {
-    if epoch > s.epoch() { fail problem("The data is damaged") }
-    let out = Keys { vault: keys.vault.clone(), owner: keys.owner.clone() }
-    let at = s.epoch()
-    while at > epoch {
-        let lock = unbase64(s.owners[at].previous)?
-        let both = crypto.Crypto.unlock(out.vault, lock, std.bytes.of_str("epoch|$at")) catch { _ => fail problem("These keys do not open the vault") }
-        out = Keys { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
-        at -= 1
-    }
+/// The secrets of all phrases that one leads to: those before it, and those that were merged into it.
+pub fn State.all_keys(s: State, keys: Keys) -> Map<u64, Keys> needs { crypto.Crypto } fails { Problem } {
+    let out: Map<u64, Keys> = Map.new()
+    let public = crypto.Crypto.box_public(keys.vault) catch { e => fail broken(e) }
+    for i in 0..s.owners.len() { if s.owners[i].box == public { out.insert(i, keys.clone()) } }
+    s.follow(mut out)?
     out
 }
 
-/// The secrets that count now, for an approver whose `keys` are from an older phrase. The same if they still count.
-pub fn State.renew(s: State, me: Me, keys: Keys) -> Keys needs { crypto.Crypto } fails { Problem } {
-    let public = crypto.Crypto.box_public(keys.vault) catch { e => fail broken(e) }
-    let out = Keys { vault: keys.vault.clone(), owner: keys.owner.clone() }
-    let at: u64 = 0
-    while at < s.owners.len() && s.owners[at].box != public { at += 1 }
-    if at == s.owners.len() { fail problem("These keys are from another vault") }
-    let mine = unbase64(me.box)?
-    while at < s.epoch() {
-        at += 1
-        let found: Option<str> = .None
-        for lock in s.owners[at].approvers { if lock.to == me.device { found = .Some(lock.box.clone()) } }
-        let .Some(box) = found else { fail problem("The recovery phrase was changed without this device. Join the vault again") }
-        let outer = unbase64(box)?
-        try {
-            let inner = crypto.Crypto.unlock(mine, outer, std.bytes.of_str("renew|$at|${me.device}"))?
-            out = Keys.from_text(base64(crypto.Crypto.unlock(out.vault, inner, std.bytes.of_str("renew|$at"))?))?
-        } catch { crypto.Failure { message } => fail Problem { message }, _ => ? }
+priv fn State.follow(s: State, mut out: Map<u64, Keys>) needs { crypto.Crypto } fails { Problem } {
+    let count: u64 = 0
+    while count != out.len() {
+        count = out.len()
+        for i in 0..s.owners.len() {
+            let .Some(mine) = out.get_cloned(i) else { continue }
+            let o = s.owners[i].clone()
+            if s.place_of(o.parent) is .Some(at) && !out.contains(at) { out.insert(at, unlock_keys(mine, o.previous, "epoch|${o.number}")?) }
+            for m in s.merged {
+                if m.by == o.item && s.place_of(m.loser) is .Some(at) && !out.contains(at) { out.insert(at, unlock_keys(mine, m.lock, "merge|${m.loser}")?) }
+            }
+        }
     }
+}
+
+pub fn State.place_of(s: State, phrase: str) -> Option<u64> {
+    for i in 0..s.owners.len() { if s.owners[i].item == phrase { return .Some(i) } }
+    .None
+}
+
+priv fn unlock_keys(keys: Keys, lock: str, context: str) -> Keys needs { crypto.Crypto } fails { Problem } {
+    let box = unbase64(lock)?
+    let both = crypto.Crypto.unlock(keys.vault, box, std.bytes.of_str(context)) catch { _ => fail problem("These keys do not open the vault") }
+    Keys.from_text(base64(both))?
+}
+
+/// The secrets of the phrase at `at`, from those that count now.
+priv fn State.keys_of(s: State, keys: Keys, at: u64) -> Keys needs { crypto.Crypto } fails { Problem } {
+    if at >= s.owners.len() { fail problem("The data is damaged") }
+    if s.all_keys(keys)?.get_cloned(at) is .Some(found) { return found }
+    fail problem("These keys do not open the vault")
+}
+
+/// Whether `keys` are this approver's own, which no phrase changes, and not those of a phrase.
+pub fn State.is_own(s: State, me: Me, keys: Keys) -> bool needs { crypto.Crypto } fails { Problem } {
+    let public = crypto.Crypto.box_public(keys.vault) catch { e => fail broken(e) }
+    s.own_of(me.device) is .Some(o) && o.box == public
+}
+
+/// The keys that an approver made for itself, as they are now.
+pub fn State.own_of(s: State, device: str) -> Option<Own> {
+    for o in s.own.get_cloned(device) ?? [] { return .Some(o.clone()) }
+    .None
+}
+
+/// The secrets of the phrase at `at` for an approver's own keys, as the change of phrase or another approver gave them.
+pub fn State.hold_of(s: State, at: u64, name: str, device: str) -> Option<str> {
+    for lock in s.owners[at].approvers { if lock.to == "own:$device" { return .Some(lock.box.clone()) } }
+    s.held.get_cloned("$name|$device")
+}
+
+/// The secrets of each phrase that an approver has, from its own keys or from those of a phrase.
+pub fn State.held_by(s: State, me: Me, keys: Keys) -> Map<u64, Keys> needs { crypto.Crypto } fails { Problem } {
+    let out = s.all_keys(keys)?
+    if out.is_empty() {
+        for i in 0..s.owners.len() {
+            let name = lock_name(s.owners[i].box)?
+            if s.hold_of(i, name, me.device) is .Some(lock) { out.insert(i, unlock_keys(keys, lock, "phrase|$name|${me.device}")?) }
+        }
+        if out.is_empty() { fail problem("These keys are from another vault") }
+    }
+    s.follow(mut out)?
+    // From before approvers had own keys: the new secrets are locked to the device, and in that to the phrase before.
+    let mine = unbase64(me.box)?
+    for i in 0..s.owners.len() {
+        let o = s.owners[i].clone()
+        if out.contains(i) { continue }
+        let .Some(at) = s.place_of(o.parent) else { continue }
+        let .Some(before) = out.get_cloned(at) else { continue }
+        for lock in o.approvers {
+            if lock.to != me.device || lock.box.is_empty() { continue }
+            let outer = unbase64(lock.box)?
+            let inner = crypto.Crypto.unlock(mine, outer, std.bytes.of_str("renew|${o.number}|${me.device}")) catch { e => fail broken(e) }
+            out.insert(i, unlock_keys(before, base64(inner), "renew|${o.number}")?)
+        }
+    }
+    s.follow(mut out)?
     out
+}
+
+/// The secrets of the phrase that counts now, for an approver.
+pub fn State.renew(s: State, me: Me, keys: Keys) -> Keys needs { crypto.Crypto } fails { Problem } {
+    if s.held_by(me, keys)?.get_cloned(s.epoch()) is .Some(now) { return now }
+    fail problem("The recovery phrase was changed without this device. Open Inkan on another one that approves")
+}
+
+/// What a lock for a phrase is called.
+priv fn lock_name(box: [u8]) -> str needs { crypto.Crypto } fails { Problem } {
+    "key:${std.enc.hex_str(crypto.Crypto.sha256(box) catch { e => fail broken(e) })[0..32]}"
+}
+
+priv fn State.epoch_of(s: State, name: str) -> u64 needs { crypto.Crypto } fails { Problem } {
+    for at in 0..s.owners.len() { if lock_name(s.owners[at].box)? == name { return at } }
+    fail problem("The device that changed the recovery phrase has to connect first")
+}
+
+/// Before phrases had names, a lock said the number of its phrase.
+priv fn State.numbered(s: State, text: str) -> u64 fails { Problem } {
+    for i in 0..s.owners.len() { if "${s.owners[i].number}" == text { return i } }
+    fail problem("The data is damaged")
 }
 
 /// The key of one version, for those who hold the phrase's secrets.
 pub fn State.field_key(s: State, keys: Keys, entry: str, field: str, v: Version) -> Vec<u8> needs { crypto.Crypto } fails { Problem } {
     for lock in v.value.locks {
-        if !lock.to.starts_with("vault:") { continue }
-        let epoch = std.text.parse_u64(lock.to["vault:".len()..]) catch { _ => fail problem("The data is damaged") }
+        let epoch = if lock.to.starts_with("vault:") { s.numbered(lock.to["vault:".len()..])? } else if lock.to.starts_with("key:") { s.epoch_of(lock.to)? } else { continue }
         let secret = s.keys_of(keys, epoch)?.vault
         return crypto.Crypto.unlock(secret, unbase64(lock.box)?, s.context(entry, field, v)) catch { _ => fail problem("These keys do not open it") }
     }
