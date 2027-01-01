@@ -19,11 +19,14 @@ On every other computer, run `inkan join https://vault.example.com` and approve 
 
 ```sh
 inkan find cloudflare                                # look, without approval
-inkan env cloudflare/api-token -- wrangler deploy    # asks you, then runs with API_TOKEN set
+inkan env cloudflare/api-token -- wrangler deploy    # asks you, then runs with CLOUDFLARE_API_TOKEN set
 inkan env aws/prod -- terraform apply                # a pair sets both its variables
+inkan env --collection Deploy STRIPE_SECRET=stripe/key -- ./deploy.sh    # all of a collection, with one renamed
 inkan insert stripe/key --format "sk_live_ and 24 letters" < key
 inkan help
 ```
+
+However many secrets a command names, you approve them once. For suggestions with Tab, add `source <(inkan completion bash)` to `~/.bashrc`, or `source <(inkan completion zsh)` to `~/.zshrc` after `compinit`.
 
 ## Agent access
 

@@ -84,21 +84,48 @@ priv fn Info.has(i: Info, text: str) -> bool {
     std.text.ascii_lower_str(all).contains(std.text.ascii_lower_str(text))
 }
 
-priv fn Info.to_line(i: Info) -> str {
+/// An entry's name, as it is or as the end of a branch, and what else helps to choose it.
+priv fn Info.to_line(i: Info, name: str) -> str {
     let more = [t.clone() for t in [i.kind.clone(), i.username.clone(), i.hint.clone(), std.text.join([f.format.clone() for f in i.fields if !f.format.is_empty()], ", ")] if !t.is_empty()]
-    "${i.name}  ${std.text.join(more, "  ")}\n"
+    "$name  ${std.text.join(more, "  ")}\n"
 }
 
-/// What `inkan ls` and `inkan find` print.
-priv fn list(h: Here, prefix: str, search: str, is_json: bool) needs { std.sys.Stdio } fails { Failure } {
+/// One entry in the tree: the parts of its key that are left, and who it is.
+priv struct Leaf { priv path: Vec<str>, priv info: Info }
+
+/// Entries as a tree of the parts of their keys. A key can be an entry and a folder, which are two lines.
+priv fn draw_tree(leaves: Vec<Leaf>, indent: str) -> str {
+    let rows: Vec<(str, Vec<Leaf>)> = []
+    for l in leaves {
+        if l.path.len() == 1 { rows.push((l.info.to_line(l.path[0]), [])); continue }
+        let folder = "${l.path[0]}/\n"
+        if rows.any({ r => r.0 == folder }) { continue }
+        rows.push((folder, [Leaf { path: x.path.slice(1, x.path.len()), info: x.info.clone() } for x in leaves if x.path.len() > 1 && x.path[0] == l.path[0]]))
+    }
+    let out = ""
+    for i in 0..rows.len() {
+        let is_last = i + 1 == rows.len()
+        out.push("$indent${if is_last { "└── " } else { "├── " }}${rows[i].0}")
+        out.push(draw_tree(rows[i].1, "$indent${if is_last { "    " } else { "│   " }}"))
+    }
+    out
+}
+
+/// What `inkan ls` and `inkan find` print. A tree is for people: programs and agents get a whole name on each line.
+priv fn list(h: Here, prefix: str, search: str, is_json: bool, is_tree: bool) needs { std.sys.Stdio } fails { Failure } {
     let found: Vec<Info> = []
+    let leaves: Vec<Leaf> = []
     for e in listed(h.s) {
         let i = info_of(e)
-        if (prefix.is_empty() || i.name == prefix || i.name.starts_with("${prefix}/")) && (search.is_empty() || i.has(search)) { found.push(i) }
+        if (prefix.is_empty() || i.name == prefix || i.name.starts_with("${prefix}/")) && (search.is_empty() || i.has(search)) {
+            let parts = [p.clone() for p in e.open("key").split("/") if !p.is_empty()]
+            leaves.push(Leaf { path: if parts.is_empty() { [i.name.clone()] } else { parts }, info: i.clone() })
+            found.push(i)
+        }
     }
     if is_json { return print("${std.json.encode(found)}\n")? }
     if found.is_empty() { note("Nothing found") }
-    print(std.text.join([i.to_line() for i in found], ""))?
+    print(if is_tree { draw_tree(leaves, "") } else { std.text.join([i.to_line(i.name) for i in found], "") })?
 }
 
 /// What `inkan info` prints.
@@ -133,14 +160,13 @@ priv fn fields_of(e: vault.Entry, field: str) -> Vec<str> fails { Failure } {
     fail failure("${name_of(e)} has no $field. It has: ${std.text.join([short_name(f) for f in all], ", ")}")
 }
 
-/// `cloudflare/api-token` as an environment variable: `API_TOKEN`.
+/// `cloudflare/api-token` as an environment variable: `CLOUDFLARE_API_TOKEN`.
 priv fn variable_of(name: str) -> str {
-    let parts = name.split("/")
-    let last = std.text.ascii_upper_str(parts[parts.len() - 1])
+    let upper = std.text.ascii_upper_str(name)
     let out = ""
-    for i in 0..last.len() {
-        let c = last.byte(i)
-        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(last[i..i + 1]) } else { out.push("_") }
+    for i in 0..upper.len() {
+        let c = upper.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(upper[i..i + 1]) } else { out.push("_") }
     }
     if out.is_empty() || std.text.is_ascii_digit(out.byte(0)) { "_$out" } else { out }
 }

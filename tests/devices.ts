@@ -380,6 +380,21 @@ try {
     const { id } = await entryOf(phone, 'demo/laptop')
     await set([id], ['laptop'])
     assert.equal((await inkan('laptop', ['show', 'demo/laptop'])).out, 'from-laptop\n')
+    const names = async (...more: ReadonlyArray<string>) => {
+      const line = [
+        'env',
+        '--collection',
+        'Deploy',
+        ...more,
+        '--',
+        'sh',
+        '-c',
+        'env | grep from-laptop',
+      ]
+      return (await inkan('laptop', line)).out
+    }
+    assert.equal(await names(), 'DEMO_LAPTOP=<hidden by inkan>\n')
+    assert.equal(await names('MINE=demo/laptop'), 'MINE=<hidden by inkan>\n')
     await set([], [])
     const show = inkan('laptop', ['show', 'demo/laptop'])
     await phone.call('request.answer', { id: (await waiting()).id, is_approved: false, hours: 0 })

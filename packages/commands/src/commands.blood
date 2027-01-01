@@ -5,7 +5,7 @@ priv const USAGE: str = """
 Usage: inkan COMMAND
 
 Find
-  ls [PREFIX] [--json]              List entries
+  ls [PREFIX] [--json|--flat]       List entries, as a tree in a terminal and by whole names elsewhere
   find TEXT [--json]                Search names, websites, tags and hints
   info NAME [--json]                What is public of an entry, such as its format
 
@@ -18,10 +18,12 @@ Sessions
   session status|end
 
 Read, which asks the owner unless a session or unattended grant allows it
-  env REF... [--file|--stdin] [--terminal] -- COMMAND
+  env REF... [--collection NAME] [--file|--stdin] [--terminal] -- COMMAND
                                     Run a command with secrets in its environment, and hide them in what
                                     it writes. --terminal does not hide them, for programs like psql.
-                                    REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD
+                                    REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD. Without VARIABLE,
+                                    stripe/key is STRIPE_KEY and a pair's values have their own names.
+                                    With --collection, a REF also renames what is in it
   show NAME[:FIELD]                 Print a secret
   otp NAME                          Print a one-time code
   activity [NAME] [--json]          What this computer opened
@@ -60,6 +62,7 @@ Moving
   backup FILE                       Save all in one encrypted file, which the recovery phrase opens
   restore FILE                      Fill a new server from a backup. In a vault, use the Mac or iPhone app
 
+  completion bash|zsh               Print a script for suggestions with Tab. See its first line
   update [VERSION] [--channel stable|latest]
   --version
 """
@@ -70,8 +73,8 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--terminal" | "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
-        "--collection" | "--for" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
+        "--terminal" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--collection" | "--for" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
     }
@@ -129,6 +132,7 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                 "update" => updates.update(version, rest)?,
                 "launcher" => updates.launcher(version, rest)?,
                 "service" => updates.manage(rest)?,
+                "completion" => completion(rest.get_cloned(0) ?? "")?,
                 "keeper" => keep(data_dir()?)?,
                 _ => {
                     let dir = data_dir()?
@@ -140,6 +144,13 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                             provide { host.Sqlite("$dir/inkan.db", false) } { db.prepare()? }
                             let listen = w.one("--listen")
                             serve(Setting { dir: dir.clone(), version: version.clone(), listen: if listen.is_empty() { ADDRESS } else { listen }, url: w.one("--url") })?
+                            return 0
+                        }
+                        if command == "complete" {
+                            provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+                                db.prepare()?
+                                print(std.text.join(["$s\n" for s in suggest(rest)], ""))?
+                            }
                             return 0
                         }
                         if command == "logs" { return print_logs(read_words(rest)?, dir)? }
@@ -199,8 +210,8 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
     match command {
         "session" => session_command(mut h, w, dir)?,
         "activity" => activity(mut h, w.plain.get_cloned(0) ?? "", w.has("--json"))?,
-        "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"))?,
-        "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"))?,
+        "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"), std.sys.Stdio.is_tty(1) && !w.has("--flat"))?,
+        "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"), false)?,
         "info" => describe(h, w.need(0, "a name")?, w.has("--json"))?,
         "env" => return run_with(mut h, w, dir)?,
         "show" => show(mut h, w, args, dir)?,
@@ -303,7 +314,9 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
         let r = read_ref(refs[i])
         let e = need_entry(h.s, r.name)?
         for read in approval.reads_of(h.s, e.id, fields_of(e, r.field)?)? {
-            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else if i < w.plain.len() { variable_of(r.name) } else { variable_of(name_of(e)) })
+            // What is named by itself has its own variable, also when it is in the collection.
+            if i >= w.plain.len() && reads.contains(read) { continue }
+            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else { variable_of(name_of(e)) })
             reads.push(read.clone())
         }
     }
