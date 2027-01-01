@@ -33,7 +33,7 @@ Write
                                     A new entry needs no approval, a change does
   generate NAME [LENGTH] [--no-symbols] [--no-numbers]
                                     Save a new password without showing it
-  rm NAME                           Ask to put an entry in the trash
+  rm NAME...                        Ask to put entries in the trash
 
 This computer
   join URL [--name NAME]            Ask to join a vault
@@ -217,9 +217,17 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             save(mut h, w, args, dir, [("", made)])?
         },
         "rm" => {
-            let e = need_entry(h.s, w.need(0, "a name")?)?
-            change(mut h, e, [vault.Text { field: "trashed", text: "1" }], args, dir)?
-            note("${name_of(e)} is in the trash")
+            let _ = w.need(0, "a name")?
+            let names: Vec<str> = []
+            let writes: Vec<approval.Write> = []
+            for name in w.plain {
+                let e = need_entry(h.s, name)?
+                names.push(name_of(e))
+                for x in approval.writes_of(h.s, e.id, [vault.Text { field: "trashed", text: "1" }])? { writes.push(x.clone()) }
+            }
+            let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
+            let _ = sync.run(mut h.s, h.me)?
+            for name in names { note("$name is in the trash") }
         },
         "sync" => note("Up to date with ${h.s.primary.url}"),
         "devices" => for d in h.s.devices.values() {

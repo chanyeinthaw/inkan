@@ -482,6 +482,18 @@ try {
     assert.deepEqual(await kinds('Example'), [])
   })
 
+  await step('one approval puts several entries in the trash', async () => {
+    for (const key of ['demo/old', 'demo/older']) {
+      assert.equal((await inkan('laptop', ['insert', key], { input: 'x' })).code, 0)
+    }
+    const removing = inkan('laptop', ['rm', 'demo/old', 'demo/older'])
+    await approve((await waiting()).id)
+    assert.equal((await removing).code, 0)
+    const left = (await inkan('laptop', ['ls'])).out
+    assert.doesNotMatch(left, /demo\/old/)
+    assert.match(left, /demo\/server/)
+  })
+
   await step('a removed laptop learns nothing new', async () => {
     await phone.call('device.remove', { id: await deviceId('laptop'), keys })
     await phone.sync()
