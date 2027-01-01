@@ -102,7 +102,7 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     s = vault.load()?
     let _ = entry(mut s, me, "note", "Router", [("note", "Admin page: 192.168.1.1\nThe password is under the box.")])?
     let postgres = entry(mut s, me, "secret", "Postgres", [("key", "services/postgres"), ("value", "x")])?
-    let aws = entry(mut s, me, "pair", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
+    let aws = entry(mut s, me, "secret", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
     let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?
     s.set_trashed(me, old, true)?
     let note = logins.PasskeyNote { rp: "github.com", user: "mika" }

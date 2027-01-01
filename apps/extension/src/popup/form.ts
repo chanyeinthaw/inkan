@@ -47,8 +47,7 @@ const FORMS: Readonly<Record<string, ReadonlyArray<Field>>> = {
     note,
     tags,
   ],
-  secret: [title, key, sealed('value', 'Value'), hint, tags],
-  pair: [title, key, hint, tags],
+  secret: [title, key, hint, tags],
   note: [title, note, tags],
 }
 
@@ -58,7 +57,6 @@ export const KINDS = [
   ['login', 'Login'],
   ['card', 'Card'],
   ['secret', 'Secret'],
-  ['pair', 'Secret Pair'],
   ['note', 'Note'],
 ] as const
 export const kindName = (kind: string) => KINDS.find(([name]) => name === kind)?.[1] ?? 'Entry'

@@ -322,7 +322,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         add(.login, ["title": "Figma", "username": "mika", "urls": "figma.com", "password": "fake-Figma-83!"])
         add(.card, ["title": "Visa", "holder": "Mika Example", "number": "4242424242424242", "expiry": "04/29", "cvv": "123"])
         add(.secret, ["title": "Cloudflare API token", "key": "cloudflare/api-token", "value": "made-up-token-5f2c9b", "format:value": "made-up-token-…"])
-        add(.pair, ["title": "AWS", "key": "aws/deploy", "part:AWS_ACCESS_KEY_ID": "AKIAMADEUPEXAMPLE", "format:part:AWS_ACCESS_KEY_ID": "AKIA…", "part:AWS_SECRET_ACCESS_KEY": "made-up/secret+key/example"])
+        add(.secret, ["title": "AWS", "key": "aws/deploy", "part:AWS_ACCESS_KEY_ID": "AKIAMADEUPEXAMPLE", "format:part:AWS_ACCESS_KEY_ID": "AKIA…", "part:AWS_SECRET_ACCESS_KEY": "made-up/secret+key/example"])
         add(.login, ["title": "Cloudflare", "username": "mika@example.com", "urls": "cloudflare.com", "password": "fake-Cloud-19?"])
         set(Value(name: "password", value: "fake-Cloud-20?"), in: 0, device: "oxygen", at: .now.addingTimeInterval(-7200))
         stored[0].versions[0].isConflict = true

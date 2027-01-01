@@ -4,7 +4,7 @@ import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
 import { passkeyNote, siteOf, type View } from '../wire.ts'
 import { formOf, kindName, KINDS as NEW } from './form.ts'
-import { type Extra, Message, type Model, type Page } from './model.ts'
+import { type Extra, Message, type Model, type Page, type Part } from './model.ts'
 
 type H = Html.H<Message>
 type Name =
@@ -315,8 +315,7 @@ const KINDS = [
   ['note', 'Notes'],
 ] as const
 
-const isKind = (entry: Entry, kind: string) =>
-  kind === '' || entry.kind === kind || (kind === 'secret' && entry.kind === 'pair')
+const isKind = (entry: Entry, kind: string) => kind === '' || entry.kind === kind
 
 const kinds = (h: H, model: Model) =>
   h.div.class('kinds').children(
@@ -662,6 +661,35 @@ const extraCard = (h: H, extra: Extra, at: number) => {
     )
 }
 
+/** The variable that commands make of a secret's key. */
+const variableOf = (key: string) =>
+  key === '' ? 'API_TOKEN' : key.toUpperCase().replaceAll(/[^A-Z0-9]/g, '_')
+
+/** A value of a secret. The name of one that is there already cannot change here, because its value is not known. */
+const partCard = (h: H, part: Part, at: number, model: Model) => {
+  const change = (next: Partial<Part>) => Message.Valued({ at, part: { ...part, ...next } })
+  const isOne = model.parts.length === 1
+  const label = part.old ? part.old : 'Value'
+  const value = input(h, label, 'text', part.value, typed => change({ value: typed }), {
+    hint: part.old === null ? '' : 'Unchanged',
+  })
+  return h.div
+    .key(`part-${at}`)
+    .class('card')
+    .children(
+      isOne
+        ? value
+        : h.div
+            .class('with')
+            .children(value, iconButton(h, 'x', 'Remove', Message.Valued({ at, part: null }))),
+      part.old === null
+        ? input(h, 'Variable', 'text', part.name, name => change({ name }), {
+            hint: isOne ? variableOf(model.draft['key'] ?? '') : 'AWS_ACCESS_KEY_ID',
+          })
+        : null,
+    )
+}
+
 const formView = (h: H, model: Model, view: View) => {
   const entry = view.entries.find(({ id }) => id === model.id)
   const kind = entry?.kind ?? model.kindOfNew
@@ -695,33 +723,18 @@ const formView = (h: H, model: Model, view: View) => {
               : line
           }),
         ),
-        ...(kind === 'pair'
-          ? ['1', '2'].map(at =>
-              h.div
-                .key(`part-${at}`)
-                .class('card')
-                .children(
-                  isNew
-                    ? input(
-                        h,
-                        'Name',
-                        'text',
-                        model.draft[`part-name-${at}`] ?? '',
-                        drafted(`part-name-${at}`),
-                        { hint: at === '1' ? 'AWS_ACCESS_KEY_ID' : 'AWS_SECRET_ACCESS_KEY' },
-                      )
-                    : null,
-                  input(
-                    h,
-                    isNew ? 'Value' : (model.draft[`part-name-${at}`] ?? 'Value'),
-                    'text',
-                    model.draft[`part-${at}`] ?? '',
-                    drafted(`part-${at}`),
-                    { hint: isNew ? '' : 'Unchanged' },
-                  ),
-                ),
+        ...model.parts.map((part, at) => partCard(h, part, at, model)),
+        kind === 'secret'
+          ? button(
+              h,
+              'Add Value',
+              'no',
+              Message.Valued({
+                at: model.parts.length,
+                part: { name: '', value: '', old: null },
+              }),
             )
-          : []),
+          : null,
         ...model.extras.map((extra, at) => extraCard(h, extra, at)),
         button(
           h,

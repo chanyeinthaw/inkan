@@ -278,11 +278,11 @@ struct EntryTile: View {
             case .login: Text(entry.title.prefix(1).uppercased()).font(.system(size: side * 0.44, weight: .semibold)).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
             case .card: Icon(name: "card", side: side * 0.58).foregroundStyle(Color.link)
             case .note: Icon(name: "note", side: side * 0.58).foregroundStyle(.green)
-            case .secret, .pair: Icon(name: "secrets", style: .color, side: side * 0.6)
+            case .secret: Icon(name: "secrets", style: .color, side: side * 0.6)
             }
         }
         .frame(width: side, height: side)
-        .background(entry.kind == .secret || entry.kind == .pair ? Color.orange.opacity(0.12) : Color.fill.opacity(0.55), in: .rect(cornerRadius: side * 0.3))
+        .background(entry.kind == .secret ? Color.orange.opacity(0.12) : Color.fill.opacity(0.55), in: .rect(cornerRadius: side * 0.3))
         .accessibilityHidden(true)
         .task(id: entry.siteHost) {
             guard let host = entry.siteHost, let siteIcon, let file = await siteIcon(host) else { return picture = nil }
@@ -327,7 +327,6 @@ extension EntryKind {
         case .card: "Card"
         case .note: "Note"
         case .secret: "Secret"
-        case .pair: "Secret Pair"
         }
     }
 
@@ -336,7 +335,7 @@ extension EntryKind {
         case .login: "globe"
         case .card: "card"
         case .note: "note"
-        case .secret, .pair: "secrets"
+        case .secret: "secrets"
         }
     }
 }

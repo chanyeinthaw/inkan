@@ -33,7 +33,6 @@ pub fn fields_of(kind: str) -> Vec<str> {
         "login" => ["username", "password", "otp", "urls"],
         "card" => ["holder", "brand", "number", "expiry", "cvv"],
         "secret" => ["key", "value", "hint"],
-        "pair" => ["key"],
         _ => [],
     }
 }

@@ -86,7 +86,7 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 
 | Field | Value | |
 | --- | --- | --- |
-| `kind` | open | `login`, `secret` (one `value`), `pair` (two `part:<name>`), `card` or `note` |
+| `kind` | open | `login`, `secret`, `card` or `note`. A `secret` has a `value`, or any number of `part:<name>` |
 | `title`, `key`, `username`, `hint` | open | `key` is the path that commands use, such as `cloudflare/api-token` |
 | `urls`, `tags` | open | One per line. A line of `urls` may start with `host:`, `exact:` or `never:`: how to match it. The default is the host and its subdomains |
 | `brand` | open | A card's brand, such as `Visa` |
@@ -95,7 +95,7 @@ Each version of each field has its own random field key. `to` is `vault:<epoch>`
 | `collections` | open | JSON array of `{ name, devices }`. Each listed device has live unattended access in addition to those in `agents` |
 | `trashed` | open | `1` or empty |
 | `format:<field>` | open | What an encrypted field looks like, for agents, such as `sk_live_ and 24 letters` |
-| `part:<name>` | sealed | One value of a pair. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID` |
+| `part:<name>` | sealed | One value of a secret. `name` is also its environment variable, such as `AWS_ACCESS_KEY_ID`. A `value` has no name of its own and takes the secret's `key`: `stripe/key` is `STRIPE_KEY` |
 | `passkey:<id>` | both | `id` is the credential's id in base64url. `open` is `{ "rp", "user" }`, and `sealed` is `{ "key", "handle" }` in base64: the secret of a P-256 key, and what the website calls the user. No command gets it, and a collection does not give it |
 | `file:<id>` | both | `open` is `{ "name", "size", "blob" }`, and `sealed` is the file's 32-byte key in base64 |
 | `password`, `otp`, `note`, `value`, `number`, `expiry`, `cvv`, `holder`, and any other | sealed | `otp` is an `otpauth://` address |

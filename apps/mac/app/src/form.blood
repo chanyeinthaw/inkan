@@ -8,8 +8,9 @@ pub struct Form {
     /// What the form holds, and what it held when it opened.
     pub fields: Vec<Change>
     pub before: Vec<Change> = []
-    /// The two values of a pair.
+    /// The values of a secret, and those that were removed.
     pub parts: Vec<Part> = []
+    pub lost: Vec<Part> = []
     /// A login's websites, and any fields of its own.
     pub urls: Vec<str> = []
     pub before_urls: Vec<str> = []
@@ -17,12 +18,15 @@ pub struct Form {
     /// Names of custom fields that were removed.
     pub gone: Vec<str> = []
     pub is_generating: bool = false
+    /// Which of a secret's values the generator fills.
+    pub making: u64 = 0
     pub options: logins.Options = logins.Options {}
     pub is_sliding: bool = false
     pub error: str = ""
 }
 
-/// One value of a pair. `old` is how it was, and has no name when it is new.
+/// One value of a secret. `name` is its environment variable, which a single value can leave to the secret's key.
+/// `old` is how it was, and none when it is new.
 pub struct Part { pub name: str = "", pub value: str = "", pub format: str = "", pub old: Option<(str, str, str)> = .None }
 
 /// A field of the owner's own. `old` is how it was, and none when it is new.
@@ -33,6 +37,8 @@ pub enum PartField { Name, Value, Format }
 
 pub enum FormMsg {
     Part { at: u64, field: PartField, text: str }
+    AddPart
+    DropPart { at: u64 }
     Url { at: u64, text: str }
     AddUrl
     DropUrl { at: u64 }
@@ -44,7 +50,7 @@ pub enum FormMsg {
     New { kind: str }
     Edit
     Type { name: str, text: str }
-    Generator
+    Generator { at: u64 }
     Again
     Length { length: u64, is_sliding: bool }
     Slid
@@ -59,18 +65,17 @@ priv fn form_fields(kind: str) -> Vec<str> {
     match kind {
         "card" => ["title", "holder", "brand", "number", "expiry", "cvv", "note", "tags"],
         "note" => ["title", "note", "tags"],
-        "secret" => ["title", "key", "value", "format:value", "note", "tags"],
-        "pair" => ["title", "key", "note", "tags"],
+        "secret" => ["title", "key", "note", "tags"],
         _ => ["title", "username", "password", "otp", "note", "tags"],
     }
 }
 
-/// The field that the generator fills.
-priv fn made_field(kind: str) -> str { match kind { "login" => "password", "secret" => "value", _ => "" } }
+/// What the generator made, or what was typed in its place.
+priv fn made(f: Form) -> str { if f.kind == "secret" { f.parts[f.making].value.clone() } else { value_of(f.fields, "password") ?? "" } }
 
 priv fn new_form(kind: str) -> Form {
     let fields = [Change { name: n.clone(), value: "" } for n in form_fields(kind)]
-    Form { kind: kind.clone(), fields, parts: if kind == "pair" { [Part {}, Part {}] } else { [] }, urls: if kind == "login" { [""] } else { [] } }
+    Form { kind: kind.clone(), fields, parts: if kind == "secret" { [Part {}] } else { [] }, urls: if kind == "login" { [""] } else { [] } }
 }
 
 /// Opens the form with what the entry holds. `values` are its encrypted fields.
@@ -82,11 +87,12 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     let extras: Vec<Extra> = []
     for c in values {
         if c.name.starts_with("x:") { continue }
-        if kind == "pair" && c.name.starts_with(vault.PART) {
-            let (name, format) = (c.name[vault.PART.len()..].clone(), e.open("${vault.FORMAT}${c.name}"))
+        if kind == "secret" && (c.name == "value" || c.name.starts_with(vault.PART)) {
+            let (name, format) = (if c.name == "value" { "" } else { c.name[vault.PART.len()..].clone() }, e.open("${vault.FORMAT}${c.name}"))
             parts.push(Part { name: name.clone(), value: c.value.clone(), format: format.clone(), old: .Some((name, c.value.clone(), format)) })
         } else if !names.contains(c.name) { names.push(c.name.clone()) }
     }
+    if kind == "secret" && parts.is_empty() { parts.push(Part {}) }
     if !e.open("hint").is_empty() { names.push("hint") }
     for n in e.fields.keys() {
         if !n.starts_with("x:") || e.open(n).is_empty() { continue }
@@ -114,7 +120,7 @@ priv fn set(mut f: Form, name: str, text: str) { for i in 0..f.fields.len() { if
 
 priv fn make_again(mut f: Form) needs { std.sys.Random } {
     let made = logins.generate(f.options) catch { std.os.Errno { .. } => return f.error = "Cannot make a password" }
-    set(mut f, made_field(f.kind), made)
+    if f.kind == "secret" { f.parts[f.making].value = made } else { set(mut f, "password", made) }
 }
 
 pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Random } {
@@ -150,9 +156,17 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             }
             f.error = ""
         },
-        .Generator => {
-            f.is_generating = !f.is_generating
-            if f.is_generating && (value_of(f.fields, made_field(f.kind)) ?? "").is_empty() { make_again(mut f) }
+        .AddPart => f.parts.push(Part {}),
+        .DropPart { at } => {
+            f.lost.push(f.parts[at].clone())
+            let _ = f.parts.try_remove(at)
+            f.is_generating = false
+            f.making = 0
+        },
+        .Generator { at } => {
+            f.is_generating = !f.is_generating || f.making != at
+            f.making = at
+            if f.is_generating && made(f).is_empty() { make_again(mut f) }
         },
         .Again => make_again(mut f),
         .Length { length, is_sliding } => {
@@ -204,7 +218,7 @@ priv fn form_save(mut s: App) {
     for c in f.fields {
         if c.value == (value_of(f.before, c.name) ?? "") { continue }
         let value = c.value.clone()
-        if c.name != "note" && c.name != "password" && c.name != "value" { value = value.trim().clone() }
+        if c.name != "note" && c.name != "password" { value = value.trim().clone() }
         if c.name == "tags" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
         if c.name == "otp" && !value.is_empty() {
             value = try { logins.address(logins.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
@@ -247,36 +261,68 @@ priv fn part_changes(mut f: Form, mut changes: Vec<Change>) {
     let names: Vec<str> = []
     for p in f.parts {
         let name = p.name.trim().clone()
-        if name.is_empty() || p.value.is_empty() || names.contains(name) { return f.error = "Give each value a name of its own" }
+        if p.value.is_empty() { return f.error = "Give it a value" }
+        if (name.is_empty() && f.parts.len() > 1) || names.contains(name) { return f.error = "Give each value a variable of its own" }
+        if name.contains("=") || name.contains(" ") { return f.error = "A variable has letters, numbers and _" }
         names.push(name)
     }
+    for p in f.lost { if p.old is .Some(o) && !names.contains(o.0) { clear_part(mut changes, o) } }
     for p in f.parts {
-        let field = "${vault.PART}${p.name.trim()}"
+        let field = part_field(p.name.trim())
         let format = p.format.trim().clone()
         let is_same = p.old is .Some(o) && o.0 == p.name.trim()
-        if p.old is .Some(o) && !is_same && !names.contains(o.0) {
-            changes.push(Change { name: "${vault.PART}${o.0}", value: "" })
-            if !o.2.is_empty() { changes.push(Change { name: "${vault.FORMAT}${vault.PART}${o.0}", value: "" }) }
-        }
+        if p.old is .Some(o) && !is_same && !names.contains(o.0) { clear_part(mut changes, o) }
         if !(is_same && p.old is .Some(o) && o.1 == p.value) { changes.push(Change { name: field.clone(), value: p.value.clone() }) }
         if !(is_same && p.old is .Some(o) && o.2 == format) && !(p.old.is_none() && format.is_empty()) { changes.push(Change { name: "${vault.FORMAT}$field", value: format }) }
     }
 }
 
-priv fn part_draw(k: Look, mut v: ui.View<Msg>, i: u64, p: Part) {
-    card(k, mut v, "part$i") { mut v =>
-        part_row(k, mut v, i, .Name, "Name", if i == 0 { "ACCESS_KEY_ID" } else { "SECRET_ACCESS_KEY" }, p.name)
-        part_row(k, mut v, i, .Value, "Value", "", p.value)
-        part_row(k, mut v, i, .Format, "Format", FORMAT_HINT, p.format)
+priv fn part_field(name: str) -> str { if name.is_empty() { "value" } else { "${vault.PART}$name" } }
+
+priv fn clear_part(mut changes: Vec<Change>, old: (str, str, str)) {
+    changes.push(Change { name: part_field(old.0), value: "" })
+    if !old.2.is_empty() { changes.push(Change { name: "${vault.FORMAT}${part_field(old.0)}", value: "" }) }
+}
+
+/// A secret's values, with room for more.
+priv fn parts_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
+    let is_one = f.parts.len() == 1
+    for i in 0..f.parts.len() {
+        card(k, mut v, "part$i") { mut v =>
+            part_row(k, mut v, i, .Value, "Value", "", f.parts[i].value, !is_one)
+            part_row(k, mut v, i, .Name, "Variable", if is_one { variable_hint(value_of(f.fields, "key") ?? "") } else { "AWS_ACCESS_KEY_ID" }, f.parts[i].name, false)
+            part_row(k, mut v, i, .Format, "Format", FORMAT_HINT, f.parts[i].format, false)
+        }
+        if f.is_generating && f.making == i { generator_draw(k, mut v, f) }
     }
+    card(k, mut v, "add-part") { mut v =>
+        row_button(k, mut v, "add", true, .Form { m: .AddPart }) { mut v =>
+            icon(mut v, "i", I_PLUS, 14.0, k.blue)
+            line(mut v, "t", "Add value", 13.0, MEDIUM, k.blue)
+        }
+    }
+}
+
+/// The variable that commands make of a secret's key.
+priv fn variable_hint(key: str) -> str {
+    if key.is_empty() { return "API_TOKEN" }
+    let upper = std.text.ascii_upper_str(key)
+    let out = ""
+    for i in 0..upper.len() {
+        let c = upper.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(upper[i..i + 1]) } else { out.push("_") }
+    }
+    out
 }
 
 priv const FORMAT_HINT: str = "sk_live_ and 24 letters"
 
-priv fn part_row(k: Look, mut v: ui.View<Msg>, i: u64, which: PartField, name: str, hint: str, value: str) {
-    row(k, mut v, name, which is .Name) { mut v =>
+priv fn part_row(k: Look, mut v: ui.View<Msg>, i: u64, which: PartField, name: str, hint: str, value: str, can_drop: bool) {
+    row(k, mut v, name, which is .Value) { mut v =>
         v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", name, 13.0, SANS, k.ink) }
         field(k, mut v, "in", hint, value, if which is .Format { SANS } else { MONO }, false, |move t| .Form { m: .Part { at: i, field: which, text: t } })
+        if which is .Value { icon_button(k, mut v, "make", I_REFRESH, 15.0, .Form { m: .Generator { at: i } }) }
+        if can_drop { icon_button(k, mut v, "drop", I_X, 13.0, .Form { m: .DropPart { at: i } }) }
     }
 }
 
@@ -299,14 +345,13 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
                 row(k, mut v, c.name, n == 0) { mut v =>
                     v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", field_label(c.name), 13.0, SANS, k.ink) }
                     let name = c.name.clone()
-                    field(k, mut v, "in", hint_of(name), c.value, if name == "password" || name == "value" { MONO } else { SANS }, false, |move t| .Form { m: .Type { name: name.clone(), text: t } })
-                    if name == made_field(f.kind) { icon_button(k, mut v, "make", I_REFRESH, 15.0, .Form { m: .Generator }) }
+                    field(k, mut v, "in", hint_of(name), c.value, if name == "password" { MONO } else { SANS }, false, |move t| .Form { m: .Type { name: name.clone(), text: t } })
+                    if name == "password" { icon_button(k, mut v, "make", I_REFRESH, 15.0, .Form { m: .Generator { at: 0 } }) }
                 }
                 n += 1
             }
         }
-        for i in 0..f.parts.len() { part_draw(k, mut v, i, f.parts[i]) }
-        if f.is_generating { generator_draw(k, mut v, f) }
+        if f.kind == "secret" { parts_draw(k, mut v, f) } else if f.is_generating { generator_draw(k, mut v, f) }
         if f.kind == "login" { urls_draw(k, mut v, f) }
         if value_of(f.fields, "note") is .Some(note) {
             card(k, mut v, "note") { mut v =>
@@ -400,7 +445,6 @@ priv fn hint_of(name: str) -> str {
         "urls" => "example.com",
         "key" => "service/name",
         "expiry" => "MM/YY",
-        "format:value" => FORMAT_HINT,
         "otp" => "otpauth:// or key",
         _ => "",
     }
@@ -412,7 +456,7 @@ priv const LONGEST: u64 = 64
 priv fn generator_draw(k: Look, mut v: ui.View<Msg>, f: Form) {
     let o = f.options
     card(k, mut v, "generator") { mut v =>
-        v.row("made", ui.Box { w: .Fill, min_h: 58.0, align: .Center, justify: .Center, pad: pad_xy(13.0, 14.0) }) { mut v => colored(k, mut v, value_of(f.fields, made_field(f.kind)) ?? "") }
+        v.row("made", ui.Box { w: .Fill, min_h: 58.0, align: .Center, justify: .Center, pad: pad_xy(13.0, 14.0) }) { mut v => colored(k, mut v, made(f)) }
         row(k, mut v, "length", false) { mut v =>
             line(mut v, "n", "Length", 13.0, SANS, k.ink)
             slider(k, mut v, o.length, f.is_sliding, false)

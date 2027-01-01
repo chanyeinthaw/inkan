@@ -4,7 +4,7 @@ import Foundation
 
 nonisolated enum Stage: String, Codable { case new, joining, ready, removed }
 nonisolated enum DeviceKind: String, Codable { case mac, iphone, cli, `extension` }
-nonisolated enum EntryKind: String, Codable, CaseIterable { case login, secret, pair, card, note }
+nonisolated enum EntryKind: String, Codable, CaseIterable { case login, secret, card, note }
 
 nonisolated struct Status: Codable, Equatable {
     var stage: Stage

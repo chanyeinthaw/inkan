@@ -40,6 +40,14 @@ const Extra = Schema.Struct({
 })
 export type Extra = typeof Extra.Type
 
+/** A value of a secret in the form. `old` is its name in the entry, and null for a new one. One without a name goes by the key. */
+const Part = Schema.Struct({
+  name: Schema.String,
+  value: Schema.String,
+  old: Schema.NullOr(Schema.String),
+})
+export type Part = typeof Part.Type
+
 export const Model = Schema.Struct({
   view: Schema.NullOr(View),
   page: Page,
@@ -52,6 +60,7 @@ export const Model = Schema.Struct({
   pin: Schema.String,
   draft: Draft,
   extras: Schema.Array(Extra),
+  parts: Schema.Array(Part),
   /** The kind of a new entry, and whether the choice of one is open. */
   kindOfNew: Schema.String,
   isChoosing: Schema.Boolean,
@@ -98,6 +107,7 @@ export const Message = UiSchema.TaggedEnum({
   Drafted: { name: Schema.String, value: Schema.String },
   /** Changes the field of one's own at `at`. */
   Extended: { at: Schema.Finite, extra: Schema.NullOr(Extra) },
+  Valued: { at: Schema.Finite, part: Schema.NullOr(Part) },
   Choosing: { is: Schema.Boolean },
   ChoseKind: { kind: Schema.String },
   /** The view from before, which shows until the background answers. */

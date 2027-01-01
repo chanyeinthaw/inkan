@@ -48,11 +48,14 @@ priv fn sealed_fields(e: vault.Entry) -> Vec<str> {
     out
 }
 
-/// What people call a field: a pair's values go by their own names.
+/// What people call a field: a secret's values go by their own names.
 priv fn short_name(field: str) -> str { if field.starts_with(vault.PART) { field[vault.PART.len()..].clone() } else { field.clone() } }
 
 @derive(std.Json)
 priv struct FieldInfo { priv name: str, @std.Json(omit_empty) priv format: str }
+
+/// The values of a secret: the one that goes by the secret's name, and those with names of their own.
+priv fn values_of(e: vault.Entry) -> Vec<str> { [f.clone() for f in sealed_fields(e) if f == "value" || f.starts_with(vault.PART)] }
 
 /// What anyone with the vault can see of an entry, for agents that look for one.
 @derive(std.Json)
@@ -84,28 +87,46 @@ priv fn Info.has(i: Info, text: str) -> bool {
     std.text.ascii_lower_str(all).contains(std.text.ascii_lower_str(text))
 }
 
-/// An entry's name, as it is or as the end of a branch, and what else helps to choose it.
-priv fn Info.to_line(i: Info, name: str) -> str {
-    let more = [t.clone() for t in [i.kind.clone(), i.username.clone(), i.hint.clone(), std.text.join([f.format.clone() for f in i.fields if !f.format.is_empty()], ", ")] if !t.is_empty()]
-    "$name  ${std.text.join(more, "  ")}\n"
+/// What helps to choose an entry, without its name.
+priv fn Info.about(i: Info) -> str { std.text.join([t.clone() for t in [i.kind.clone(), i.username.clone(), i.hint.clone()] if !t.is_empty()], "  ") }
+
+/// The values with names of their own, and how each looks.
+priv fn Info.values(i: Info) -> Vec<FieldInfo> { if i.kind == "secret" { [f.clone() for f in i.fields if f.name != "value" && f.name != "note"] } else { [] } }
+
+/// How the other values look.
+priv fn Info.formats(i: Info) -> str {
+    let named = i.values()
+    std.text.join([f.format.clone() for f in i.fields if !f.format.is_empty() && !named.any({ v => v.name == f.name })], ", ")
 }
 
-/// One entry in the tree: the parts of its key that are left, and who it is.
-priv struct Leaf { priv path: Vec<str>, priv info: Info }
+priv fn spaced(parts: Vec<str>) -> str { std.text.join([p.clone() for p in parts if !p.is_empty()], "  ") }
 
-/// Entries as a tree of the parts of their keys. A key can be an entry and a folder, which are two lines.
+/// One entry on one line, with the names of its values.
+priv fn Info.to_line(i: Info) -> str {
+    let values = [if f.format.is_empty() { ":${f.name}" } else { ":${f.name} (${f.format})" } for f in i.values()]
+    "${spaced([i.name.clone(), i.about(), i.formats(), std.text.join(values, " ")])}\n"
+}
+
+/// A line of the tree and what is under it. `path` is the parts of a key that are left.
+priv struct Leaf { priv path: Vec<str>, priv about: str = "", priv values: Vec<FieldInfo> = [] }
+
+/// Entries as a tree of the parts of their keys, with the values of a secret under it. A key can be an entry and a
+/// folder, which are two lines.
 priv fn draw_tree(leaves: Vec<Leaf>, indent: str) -> str {
     let rows: Vec<(str, Vec<Leaf>)> = []
     for l in leaves {
-        if l.path.len() == 1 { rows.push((l.info.to_line(l.path[0]), [])); continue }
-        let folder = "${l.path[0]}/\n"
+        if l.path.len() == 1 {
+            rows.push((spaced([l.path[0].clone(), l.about.clone()]), [Leaf { path: [":${f.name}"], about: f.format.clone() } for f in l.values]))
+            continue
+        }
+        let folder = "${l.path[0]}/"
         if rows.any({ r => r.0 == folder }) { continue }
-        rows.push((folder, [Leaf { path: x.path.slice(1, x.path.len()), info: x.info.clone() } for x in leaves if x.path.len() > 1 && x.path[0] == l.path[0]]))
+        rows.push((folder, [Leaf { path: x.path.slice(1, x.path.len()), about: x.about.clone(), values: x.values.clone() } for x in leaves if x.path.len() > 1 && x.path[0] == l.path[0]]))
     }
     let out = ""
     for i in 0..rows.len() {
         let is_last = i + 1 == rows.len()
-        out.push("$indent${if is_last { "└── " } else { "├── " }}${rows[i].0}")
+        out.push("$indent${if is_last { "└── " } else { "├── " }}${rows[i].0}\n")
         out.push(draw_tree(rows[i].1, "$indent${if is_last { "    " } else { "│   " }}"))
     }
     out
@@ -119,13 +140,13 @@ priv fn list(h: Here, prefix: str, search: str, is_json: bool, is_tree: bool) ne
         let i = info_of(e)
         if (prefix.is_empty() || i.name == prefix || i.name.starts_with("${prefix}/")) && (search.is_empty() || i.has(search)) {
             let parts = [p.clone() for p in e.open("key").split("/") if !p.is_empty()]
-            leaves.push(Leaf { path: if parts.is_empty() { [i.name.clone()] } else { parts }, info: i.clone() })
+            leaves.push(Leaf { path: if parts.is_empty() { [i.name.clone()] } else { parts }, about: spaced([i.about(), i.formats()]), values: i.values() })
             found.push(i)
         }
     }
     if is_json { return print("${std.json.encode(found)}\n")? }
     if found.is_empty() { note("Nothing found") }
-    print(if is_tree { draw_tree(leaves, "") } else { std.text.join([i.to_line(i.name) for i in found], "") })?
+    print(if is_tree { draw_tree(leaves, "") } else { std.text.join([i.to_line() for i in found], "") })?
 }
 
 /// What `inkan info` prints.
@@ -147,11 +168,12 @@ priv fn read_ref(text: str) -> Ref {
     Ref { variable, name: parts[0].clone(), field: std.text.join(parts.slice(1, parts.len()), ":") }
 }
 
-/// The fields that a reference means. A pair without a field is both its values.
+/// The fields that a reference means. A secret without a field is all its values.
 priv fn fields_of(e: vault.Entry, field: str) -> Vec<str> fails { Failure } {
     let all = sealed_fields(e)
     if field.is_empty() {
-        if e.open("kind") == "pair" { return [f.clone() for f in all if f.starts_with(vault.PART)] }
+        let values = values_of(e)
+        if e.open("kind") == "secret" && !values.is_empty() { return values }
         let main = main_field(e.open("kind"))
         if all.contains(main) { return [main] }
         fail failure("${name_of(e)} has no $main. It has: ${std.text.join([short_name(f) for f in all], ", ")}")
@@ -160,13 +182,15 @@ priv fn fields_of(e: vault.Entry, field: str) -> Vec<str> fails { Failure } {
     fail failure("${name_of(e)} has no $field. It has: ${std.text.join([short_name(f) for f in all], ", ")}")
 }
 
-/// `cloudflare/api-token` as an environment variable: `CLOUDFLARE_API_TOKEN`.
-priv fn variable_of(name: str) -> str {
-    let upper = std.text.ascii_upper_str(name)
+/// The environment variable of a field: a value's own name, or else the entry's, so that `cloudflare/api-token` is
+/// `CLOUDFLARE_API_TOKEN`.
+priv fn variable_of(e: vault.Entry, field: str) -> str {
+    if field.starts_with(vault.PART) { return short_name(field) }
+    let name = std.text.ascii_upper_str(name_of(e))
     let out = ""
-    for i in 0..upper.len() {
-        let c = upper.byte(i)
-        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(upper[i..i + 1]) } else { out.push("_") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push(name[i..i + 1]) } else { out.push("_") }
     }
     if out.is_empty() || std.text.is_ascii_digit(out.byte(0)) { "_$out" } else { out }
 }

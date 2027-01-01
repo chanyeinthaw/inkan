@@ -78,7 +78,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 Entry = {
   id, kind, title, key, username, hint, urls: [str], tags: [str], agents, collections: [{ name, devices: [str] }], is_trashed, changed_at,
   fields: [{ name, open?, is_sealed }],      a sealed field may have open text too, such as a card's last digits
-  format of a field is in the open field `format:<name>`, and the two values of a pair are the fields `part:<name>`
+  format of a field is in the open field `format:<name>`, and the values of a secret with names of their own are the fields `part:<name>`
   files: [{ id, name, size }], conflicts: [field], versions,
   added_by?  the device that added it, until one that may approve changes it: it may imitate another entry
 }

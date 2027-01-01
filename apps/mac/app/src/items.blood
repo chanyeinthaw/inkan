@@ -13,7 +13,7 @@ pub fn face_of(kind: str, title: str) -> Face {
     match kind {
         "card" => Face { icon: I_CARD, color: .Some(rgb(0x2f7cf6)) },
         "note" => Face { icon: I_NOTE, color: .Some(rgb(0x26a544)) },
-        "secret" | "pair" => Face { icon: I_SECRETS, color: .Some(rgb(0xc58a1a)) },
+        "secret" => Face { icon: I_SECRETS, color: .Some(rgb(0xc58a1a)) },
         _ => {
             let sum: u64 = 0
             for b in std.bytes.of_str(title) { sum += b.to_u64() }
@@ -37,7 +37,7 @@ pub fn items_of(state: vault.State) -> Vec<Item> {
         let note = match kind {
             "login" => e.open("username"),
             "card" => e.open("number"),
-            "secret" | "pair" => e.open("key"),
+            "secret" => e.open("key"),
             _ => "Note",
         }
         let words = std.text.ascii_lower_str("$title\n$note\n${e.open("urls")}\n${e.open("tags")}\n${e.open("hint")}")
@@ -76,14 +76,14 @@ pub fn title_now(s: App) -> str { entry_title(s.state, s.selected) }
 /// What the `+` makes on a page.
 pub fn kind_of_page(page: Page) -> str { match page { .Cards => "card", .Notes => "note", .Secrets => "secret", _ => "login" } }
 
-pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", "pair" => "Secret Pair", _ => "Login" } }
+pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", _ => "Login" } }
 
 /// What the `+` offers where there is a choice.
-priv fn new_kinds(page: Page) -> Vec<str> { if page == .Secrets { ["secret", "pair"] } else { ["login", "secret", "pair", "card", "note"] } }
+priv fn new_kinds(page: Page) -> Vec<str> { if page == .Secrets { ["secret"] } else { ["login", "secret", "card", "note"] } }
 
 priv fn is_on(page: Page, i: Item) -> bool {
     if page == .Trash { return i.is_trashed }
-    !i.is_trashed && (page == .All || i.kind == kind_of_page(page) || (page == .Secrets && i.kind == "pair"))
+    !i.is_trashed && (page == .All || i.kind == kind_of_page(page))
 }
 
 priv fn count(s: App, page: Page) -> u64 {

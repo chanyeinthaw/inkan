@@ -45,11 +45,11 @@ struct NothingFound: View {
 }
 
 extension EntryKind {
-    /// What the vault calls all of them. A pair is among the secrets.
+    /// What the vault calls all of them.
     var plural: String {
         switch self {
         case .login: "Logins"
-        case .secret, .pair: "Secrets"
+        case .secret: "Secrets"
         case .card: "Cards"
         case .note: "Notes"
         }

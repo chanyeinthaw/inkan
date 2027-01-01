@@ -1,0 +1,81 @@
+/// The lines of a `.env` file, which a secret with several values is read from and written as.
+namespace commands
+
+/// Whether it can name an environment variable.
+priv fn is_variable(name: str) -> bool {
+    if name.is_empty() || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+/// The names and values. What is wrong is told by line number alone, because a line may hold a secret.
+priv fn read_env(text: str) -> Vec<(str, str)> fails { Failure } {
+    let lines = [l.clone() for l in text.lines()]
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim().clone()
+        i += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("export ") { line = line["export ".len()..].trim().clone() }
+        let at = line.find("=") catch { _ => fail failure("Line $i is not NAME=value") }
+        let name = line[0..at].trim().clone()
+        if !is_variable(name) { fail failure("Line $i does not start with the name of a variable") }
+        if out.any({ v => v.0 == name }) { fail failure("$name is there twice") }
+        let value = line[at + 1..].trim().clone()
+        if value.starts_with("\"") || value.starts_with("'") {
+            let (quote, start) = (value.byte(0), i)
+            let body = value[1..].clone()
+            // It goes on over more lines until the quote ends.
+            let end = end_of(body, quote)
+            while end.is_none() {
+                if i >= lines.len() { fail failure("The quote on line $start does not end") }
+                body.push("\n${lines[i]}")
+                i += 1
+                end = end_of(body, quote)
+            }
+            value = body[0..end ?? 0].clone()
+            if quote == '"' { value = unescape(value) }
+        } else if (try value.find(" #")).ok() is .Some(comment) { value = value[0..comment].trim().clone() }
+        out.push((name, value))
+    }
+    out
+}
+
+/// Where the quote ends. Only double quotes have escapes.
+priv fn end_of(body: str, quote: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) == quote { return .Some(i) }
+        i += if quote == '"' && body.byte(i) == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn unescape(text: str) -> str {
+    let out = ""
+    let (from, i): (u64, u64) = (0, 0)
+    while i + 1 < text.len() {
+        if text.byte(i) != '\\' { i += 1; continue }
+        out.push(text[from..i])
+        // The character itself is copied with what follows.
+        from = i + 1
+        let made = match text.byte(i + 1) { 'n' => "\n", 'r' => "\r", 't' => "\t", _ => "" }
+        if !made.is_empty() { out.push(made); from = i + 2 }
+        i += 2
+    }
+    out.push(text[from..])
+    out
+}
+
+/// One line that `read_env` and shells read back. Only a value with a line break or a single quote needs escapes.
+priv fn env_line(name: str, value: str) -> str {
+    if is_plain(value) && !value.is_empty() { return "$name=$value\n" }
+    if !value.contains("'") && !value.contains("\n") && !value.contains("\r") { return "$name='$value'\n" }
+    let out = value.clone()
+    for pair in [("\\", "\\\\"), ("\"", "\\\""), ("$$", "\\$$"), ("`", "\\`"), ("\n", "\\n"), ("\r", "\\r")] { out = out.replace(pair.0, pair.1) }
+    "$name=\"$out\"\n"
+}

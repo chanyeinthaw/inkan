@@ -4,7 +4,7 @@ import { BrowserHost, Html } from 'effect/ui/html'
 import type { Entry, Value } from '../core/core.ts'
 import { Ask, Close, Copy, Fill, Icons, OpenTab, Recall, Remember, Save } from './commands.ts'
 import { formOf } from './form.ts'
-import { type Extra, Message, Model, type Pending } from './model.ts'
+import { type Extra, Message, Model, type Part, type Pending } from './model.ts'
 import { popupView } from './views.ts'
 
 const START: Model = {
@@ -17,6 +17,7 @@ const START: Model = {
   pin: '',
   draft: {},
   extras: [],
+  parts: [],
   kindOfNew: 'login',
   isChoosing: false,
   values: {},
@@ -154,18 +155,40 @@ function draftOf(model: Model): ReadonlyArray<Value> {
       extra =>
         `x:${extra.old}` === one.name && extra.kind === 'boolean' && extra.value === one.value,
     )
-  // A pair has two values with names of their own.
-  const parts = ['1', '2'].flatMap(at => {
-    const [name, value] = [draft[`part-name-${at}`]?.trim() ?? '', draft[`part-${at}`] ?? '']
-    return name === '' || value === '' ? [] : [{ name: `part:${name}`, value }]
-  })
-  return [...changed, ...parts, ...own.filter(one => !same(one)), ...gone]
+  const parts = model.parts.flatMap(({ name, value }) =>
+    value === '' ? [] : [{ name: partField(name.trim()), value }],
+  )
+  const lost = partsOf(entry)
+    .filter(({ old }) => !model.parts.some(part => part.old === old))
+    .map(({ name }) => ({ name: partField(name), value: '' }))
+  return [...changed, ...lost, ...parts, ...own.filter(one => !same(one)), ...gone]
 }
 
-const partsOf = (entry: Entry | undefined) =>
-  (entry?.fields ?? [])
-    .filter(({ name }) => name.startsWith('part:'))
-    .map(({ name }) => name.slice(5))
+const PART = 'part:'
+const partField = (name: string) => (name === '' ? 'value' : `${PART}${name}`)
+
+/** The values that a secret has, of which only the names are known here. */
+const partsOf = (entry: Entry | undefined): ReadonlyArray<Part> =>
+  (entry?.kind === 'secret' ? entry.fields : [])
+    .filter(({ name, is_sealed }) => is_sealed && (name === 'value' || name.startsWith(PART)))
+    .map(({ name }) => (name === 'value' ? '' : name.slice(PART.length)))
+    .map(name => ({ name, value: '', old: name }))
+
+const NEW_PART: Part = { name: '', value: '', old: null }
+
+/** What is wrong with the values of a secret, before it is saved. */
+function partProblem(parts: ReadonlyArray<Part>): string | null {
+  const names = parts.map(({ name }) => name.trim())
+  if (parts.some(({ value, old }) => value === '' && old === null)) return 'Give it a value'
+  if (names.some(name => name !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))
+    return 'A variable has letters, numbers and _'
+  // One that is there already without a name keeps going by the key.
+  const isUnnamed =
+    parts.length > 1 && parts.some(({ name, old }) => name.trim() === '' && old !== '')
+  return new Set(names).size === names.length && !isUnnamed
+    ? null
+    : 'Give each value a variable of its own'
+}
 
 const wait = { values: {}, seconds: 0, code: '' } as const
 
@@ -223,7 +246,9 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
         )
       }
       if (ask === 'add' && view.error === null)
-        return $.set({ ...next, page: 'list', draft: {}, extras: [] }).run(Remember.make({ view }))
+        return $.set({ ...next, page: 'list', draft: {}, extras: [], parts: [] }).run(
+          Remember.make({ view }),
+        )
       if (ask === 'pin')
         return $.set({ ...next, pin: '', page: view.error === null ? 'settings' : 'pin' })
       // Entered the PIN, or the approval came: what was wanted before goes on.
@@ -245,19 +270,19 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
     },
     Opened: ($, { page, id }) => {
       const entry = entryOf($.model, id)
-      const names = partsOf(entry)
       const draft: Record<string, string> =
         entry === undefined
           ? $.model.kindOfNew === 'login'
             ? { title: $.model.view?.host ?? '', urls: originOf($.model) }
             : {}
-          : { ...openOf(entry), 'part-name-1': names[0] ?? '', 'part-name-2': names[1] ?? '' }
+          : openOf(entry)
       const next = {
         ...$.model,
         page,
         id,
         draft,
         extras: page === 'form' ? extrasOf(entry) : [],
+        parts: page === 'form' ? partsOf(entry) : [],
         isChoosing: false,
         ...wait,
         pin: '',
@@ -287,6 +312,12 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       else extras[at] = extra
       return $.evolve({ extras })
     },
+    Valued: ($, { at, part }) => {
+      const parts = [...$.model.parts]
+      if (part === null) parts.splice(at, 1)
+      else parts[at] = part
+      return $.evolve({ parts, error: null })
+    },
     Choosing: ($, { is }) => $.evolve({ isChoosing: is }),
     ChoseKind: ($, { kind }) => {
       const draft: Record<string, string> =
@@ -298,6 +329,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
         id: '',
         draft,
         extras: [],
+        parts: kind === 'secret' ? [NEW_PART] : [],
         error: null,
       })
     },
@@ -346,6 +378,8 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       if (model.view?.stage !== 'ready') {
         return $.run(Ask.make({ what: { ask: 'join', page: '', url: model.address } }))
       }
+      const error = partProblem(model.parts)
+      if (error !== null) return $.evolve({ error })
       const fields = draftOf(model)
       return model.id === ''
         ? $.run(

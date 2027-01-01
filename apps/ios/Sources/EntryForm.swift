@@ -1,10 +1,14 @@
 import SwiftUI
 
-/// One of the two values of a secret pair, whose name is part of its field.
-private struct Part {
+/// One value of a secret. Its name is its environment variable, which a single value can leave to the secret's key.
+private struct Part: Identifiable {
+    let id = UUID()
     var name = ""
     var value = ""
     var format = ""
+    var isGenerating = false
+
+    var field: String { name.isEmpty ? "value" : "part:\(name)" }
 }
 
 /// A field of the owner's own, `x:<name>`.
@@ -47,7 +51,7 @@ struct EntryForm: View {
         before = [:]
         fields = title.isEmpty ? [:] : ["title": title]
         websites = [""]
-        parts = [Part(), Part()]
+        parts = [Part()]
         extras = []
         wasExtras = []
         isGenerating = kind == .login
@@ -64,8 +68,8 @@ struct EntryForm: View {
         before = was
         fields = was.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
         websites = entry.urls + [""]
-        let found = values.keys.filter { $0.hasPrefix("part:") }.sorted().map { Part(name: String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
-        parts = Array((found + [Part(), Part()]).prefix(max(2, found.count)))
+        let found = values.keys.filter { $0 == "value" || $0.hasPrefix("part:") }.sorted().map { Part(name: $0 == "value" ? "" : String($0.dropFirst(5)), value: values[$0] ?? "", format: entry.format($0)) }
+        parts = found.isEmpty ? [Part()] : found
         // One that was removed is still there, but empty.
         let own = entry.fields.filter { $0.name.hasPrefix("x:") && ($0.isSealed || $0.open?.isEmpty == false) }.map { field -> Extra in
             let open = field.open ?? ""
@@ -91,7 +95,7 @@ struct EntryForm: View {
                             FieldLine(label: "Website", text: website(at), keyboard: .URL)
                         }
                         text("Username", "username", keyboard: .emailAddress)
-                    case .secret, .pair: text("Key", "key", prompt: "cloudflare/api-token")
+                    case .secret: text("Key", "key", prompt: "cloudflare/api-token")
                     case .card:
                         text("Holder", "holder", caps: .words)
                         text("Brand", "brand", prompt: "Visa", caps: .words)
@@ -101,19 +105,21 @@ struct EntryForm: View {
                     case .note: EmptyView()
                     }
                 }
-                if kind == .login { secret("Password", "password") }
+                if kind == .login { secret("Password", field("password"), isGenerating: $isGenerating) }
                 if kind == .secret {
-                    secret("Value", "value")
-                    Card { text("Format", "format:value", prompt: "sk_live_…") }
-                }
-                if kind == .pair {
-                    ForEach(parts.indices, id: \.self) { at in
+                    ForEach($parts) { $part in
+                        if part.isGenerating { GeneratorCard(password: $part.value) { Button("Type It") { part.isGenerating = false } } }
                         Card {
-                            FieldLine(label: "Name", text: $parts[at].name, prompt: at == 0 ? "ACCESS_KEY_ID" : "SECRET_ACCESS_KEY", keyboard: .asciiCapable, isMono: true)
-                            FieldLine(label: "Value", text: $parts[at].value, isMono: true)
-                            FieldLine(label: "Format", text: $parts[at].format, prompt: "AKIA…")
+                            if !part.isGenerating {
+                                typed("Value", $part.value, isGenerating: $part.isGenerating) {
+                                    if parts.count > 1 { RowButton("Remove Value", "x") { parts.removeAll { $0.id == part.id } } }
+                                }
+                            }
+                            FieldLine(label: "Variable", text: $part.name, prompt: parts.count == 1 ? variable : "AWS_ACCESS_KEY_ID", keyboard: .asciiCapable, isMono: true)
+                            FieldLine(label: "Format", text: $part.format, prompt: "sk_live_…")
                         }
                     }
+                    Card { Button { parts.append(Part()) } label: { Line("Add Value", icon: "plus") }.buttonStyle(.plain) }
                 }
                 Card { TextField("Note", text: field("note"), axis: .vertical).lineLimit((kind == .note ? 8 : 1)...20).padding(16) }
                 Card {
@@ -147,7 +153,6 @@ struct EntryForm: View {
         .interactiveDismissDisabled(!self["title"].isEmpty)
     }
 
-    /// Whether both values of a pair are there, each with a name of its own.
     /// A field of one's own: its name and kind, then a value that fits the kind.
     private func extraRow(_ extra: Binding<Extra>) -> some View {
         VStack(spacing: 0) {
@@ -185,7 +190,13 @@ struct EntryForm: View {
     /// Whether every field of one's own has a name that no other has, and a value.
     private var hasExtras: Bool { !extras.contains { $0.name.isEmpty != $0.value.isEmpty } && Set(extras.filter { !$0.name.isEmpty }.map(\.name)).count == extras.filter { !$0.name.isEmpty }.count }
 
-    private var hasParts: Bool { kind != .pair || !parts.contains { $0.name.isEmpty || $0.value.isEmpty } && Set(parts.map(\.name)).count == parts.count }
+    /// Whether every value is there, and has a name of its own if there are several.
+    private var hasParts: Bool {
+        kind != .secret || !parts.contains { $0.value.isEmpty || parts.count > 1 && $0.name.isEmpty || $0.name.wholeMatch(of: /([A-Za-z_][A-Za-z0-9_]*)?/) == nil } && Set(parts.map(\.name)).count == parts.count
+    }
+
+    /// The variable that commands make of the secret's key.
+    private var variable: String { self["key"].isEmpty ? "API_TOKEN" : self["key"].uppercased().replacing(/[^A-Z0-9]/, with: "_") }
 
     private subscript(_ name: String) -> String { fields[name] ?? "" }
     private func field(_ name: String) -> Binding<String> { .init { fields[name] ?? "" } set: { fields[name] = $0 } }
@@ -202,18 +213,22 @@ struct EntryForm: View {
         FieldLine(label: label, text: field(name), prompt: prompt, keyboard: keyboard, caps: caps)
     }
 
-    @ViewBuilder private func secret(_ label: String, _ name: String) -> some View {
-        if isGenerating {
-            GeneratorCard(password: field(name)) { Button("Type It") { isGenerating = false } }
+    @ViewBuilder private func secret(_ label: String, _ value: Binding<String>, isGenerating: Binding<Bool>) -> some View {
+        if isGenerating.wrappedValue {
+            GeneratorCard(password: value) { Button("Type It") { isGenerating.wrappedValue = false } }
         } else {
-            Card {
-                HStack {
-                    TextField(label, text: field(name), axis: .vertical).font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    RowButton("Generate", "refresh") { isGenerating = true }
-                }
-                .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
-            }
+            Card { typed(label, value, isGenerating: isGenerating) {} }
         }
+    }
+
+    /// A secret to type, or to have made. `other` stands at its end.
+    private func typed(_ label: String, _ value: Binding<String>, isGenerating: Binding<Bool>, @ViewBuilder other: () -> some View) -> some View {
+        HStack {
+            TextField(label, text: value, axis: .vertical).font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+            RowButton("Generate", "refresh") { isGenerating.wrappedValue = true }
+            other()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
     }
 
     @ViewBuilder private var codeRow: some View {
@@ -228,12 +243,12 @@ struct EntryForm: View {
         var after = fields
         after["urls"] = websites.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
         after["tags"] = self["tags"].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
-        if kind == .pair {
+        if kind == .secret {
             // A renamed value is a new field, and its old one is emptied.
-            for name in before.keys where name.hasPrefix("part:") || name.hasPrefix("format:") { after[name] = "" }
+            for name in before.keys where name == "value" || name.hasPrefix("part:") || name.hasPrefix("format:") { after[name] = "" }
             for part in parts {
-                after["part:\(part.name)"] = part.value
-                after["format:part:\(part.name)"] = part.format
+                after[part.field] = part.value
+                after["format:\(part.field)"] = part.format
             }
         }
         var changed = after.filter { $0.value != before[$0.key] ?? "" }.map { Value(name: $0.key, value: $0.value) }

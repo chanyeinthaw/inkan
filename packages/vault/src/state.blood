@@ -59,7 +59,7 @@ pub enum Refusal { Damaged, OtherVault, UnknownAuthor, BadSignature, NotAllowed,
 
 /// Before the name of an encrypted field: what its value looks like, so that agents know without reading it.
 pub const FORMAT: str = "format:"
-/// Before the name of one value of a pair, which is also its environment variable.
+/// Before the name of one value of a secret, which is also its environment variable.
 pub const PART: str = "part:"
 
 /// A passkey, with its id after this. Its open text says what it is for.

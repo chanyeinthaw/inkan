@@ -20,9 +20,11 @@ On every other computer, run `inkan join https://vault.example.com` and approve 
 ```sh
 inkan find cloudflare                                # look, without approval
 inkan env cloudflare/api-token -- wrangler deploy    # asks you, then runs with CLOUDFLARE_API_TOKEN set
-inkan env aws/prod -- terraform apply                # a pair sets both its variables
+inkan env aws/prod -- terraform apply                # a secret with several values sets all its variables
 inkan env --collection Deploy STRIPE_SECRET=stripe/key -- ./deploy.sh    # all of a collection, with one renamed
 inkan insert stripe/key --format "sk_live_ and 24 letters" < key
+inkan insert atlas/postgres --env < .env             # each line is a value of one secret
+inkan show atlas/postgres:PGUSER                     # one of its values
 inkan help
 ```
 

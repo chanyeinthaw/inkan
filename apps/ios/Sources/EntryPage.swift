@@ -165,7 +165,7 @@ struct EntryPage: View {
                 QuickButton(label: "Username", icon: "copy") { copyText(entry.username); return true }
             }
             if let page = entry.page { QuickButton(label: "Open", icon: "globe") { openURL(page); return false } }
-            if entry.kind == .secret || entry.kind == .pair, vault.keys.isHere, !entry.isTrashed { QuickButton(label: "Session", icon: "stamp") { sheet = .session; return false } }
+            if entry.kind == .secret, vault.keys.isHere, !entry.isTrashed { QuickButton(label: "Session", icon: "stamp") { sheet = .session; return false } }
         }
     }
 

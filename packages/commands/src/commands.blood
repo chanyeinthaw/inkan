@@ -22,18 +22,20 @@ Read, which asks the owner unless a session or unattended grant allows it
                                     Run a command with secrets in its environment, and hide them in what
                                     it writes. --terminal does not hide them, for programs like psql.
                                     REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD. Without VARIABLE,
-                                    stripe/key is STRIPE_KEY and a pair's values have their own names.
+                                    stripe/key is STRIPE_KEY, and values with names of their own keep them.
                                     With --collection, a REF also renames what is in it
-  show NAME[:FIELD]                 Print a secret
+  show NAME[:FIELD] [--env]         Print a secret. One with several values needs a FIELD or --env in a pipe:
+                                    --env prints them as the lines of a .env file
   otp NAME                          Print a one-time code
   activity [NAME] [--json]          What this computer opened
 
 Write
-  insert NAME [--kind KIND] [--field FIELD] [--format TEXT] [--title TEXT]
+  insert NAME[:FIELD] [--env] [--kind KIND] [--format TEXT] [--title TEXT]
          [--username TEXT] [--url URL] [--hint TEXT] [--tag TEXT]
-         [--pair NAME NAME]         Save a secret from standard input. A pair takes two lines.
-                                    A new entry needs no approval, a change does
-  generate NAME [LENGTH] [--no-symbols] [--no-numbers]
+                                    Save a secret from standard input. A new entry needs no approval, a change
+                                    does. A secret can have several values, each with the name of its variable:
+                                    FIELD names one, and --env takes the lines of a .env file
+  generate NAME[:FIELD] [LENGTH] [--no-symbols] [--no-numbers]
                                     Save a new password without showing it
   rm NAME...                        Ask to put entries in the trash
 
@@ -73,9 +75,8 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--terminal" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
-        "--collection" | "--for" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" => .Some(1),
-        "--pair" => .Some(2),
+        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--collection" | "--for" | "--kind" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" => .Some(1),
         _ => .None,
     }
 }
@@ -92,7 +93,7 @@ priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
         }
         if !word.starts_with("--") { w.plain.push(word); continue }
         let .Some(size) = option_size(word) else { fail failure("Unknown option $word. Run: inkan help") }
-        if i + size > args.len() { fail failure("$word needs ${if size == 1 { "a value" } else { "two values" }}") }
+        if i + size > args.len() { fail failure("$word needs a value") }
         let values = w.options.get_cloned(word) ?? []
         for _ in 0..size { values.push(args[i].clone()); i += 1 }
         w.options.insert(word, values)
@@ -289,14 +290,20 @@ priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vau
     if !info.unsent.is_empty() { print("To send: ${std.text.join(info.unsent, ", ")}\n")? }
 }
 
-/// `inkan show NAME[:FIELD]`
+/// `inkan show NAME[:FIELD]`. What follows a pipe wants one value, and would take the first line of several for it.
 priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let r = read_ref(w.need(0, "a name")?)
     let e = need_entry(h.s, r.name)?
     let fields = fields_of(e, r.field)?
+    if fields.len() > 1 && !w.has("--env") && !std.sys.Stdio.is_tty(1) {
+        fail failure("${name_of(e)} has ${fields.len()} values: ${std.text.join([short_name(f) for f in fields], ", ")}. Pick one, such as ${name_of(e)}:${short_name(fields[0])}, or use --env for all")
+    }
     let reads = approval.reads_of(h.s, e.id, fields)?
     let texts = read_fields(mut h, dir, reads, purpose(inkan_line(args)))?
-    for i in 0..texts.len() { print(if texts.len() == 1 { "${texts[i]}\n" } else { "${short_name(reads[i].field)}=${texts[i]}\n" })? }
+    for i in 0..texts.len() {
+        let name = variable_of(e, reads[i].field)
+        print(if w.has("--env") { env_line(name, texts[i]) } else if texts.len() == 1 { "${texts[i]}\n" } else { "$name=${texts[i]}\n" })?
+    }
 }
 
 /// `inkan env REF... -- COMMAND`: the values do not show in the list of processes, and are hidden in what it writes.
@@ -316,7 +323,7 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
         for read in approval.reads_of(h.s, e.id, fields_of(e, r.field)?)? {
             // What is named by itself has its own variable, also when it is in the collection.
             if i >= w.plain.len() && reads.contains(read) { continue }
-            names.push(if !r.variable.is_empty() { r.variable.clone() } else if read.field.starts_with(vault.PART) { short_name(read.field) } else { variable_of(name_of(e)) })
+            names.push(if r.variable.is_empty() { variable_of(e, read.field) } else { r.variable.clone() })
             reads.push(read.clone())
         }
     }
@@ -352,29 +359,33 @@ priv fn write_private(file: str, text: str) needs { std.sys.Fs } fails { Failure
     if done.is_err() { fail bad }
 }
 
-/// `inkan insert NAME`
+/// `inkan insert NAME[:FIELD]`
 priv fn insert(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
-    let pair = w.all("--pair")
-    if pair.is_empty() { return save(mut h, w, args, dir, [("", read_secret("Value")?)])? }
-    let values: Vec<str> = if std.sys.Stdio.is_tty(0) { [read_secret(pair[0])?, read_secret(pair[1])?] } else { [l.clone() for l in read_secret("")?.lines()] }
-    if values.len() != 2 { fail failure("A pair needs two lines") }
-    save(mut h, w, args, dir, [("${vault.PART}${pair[0]}", values[0].clone()), ("${vault.PART}${pair[1]}", values[1].clone())])?
+    if !w.has("--env") { return save(mut h, w, args, dir, [("", read_secret("Value")?)])? }
+    let values: Vec<(str, str)> = []
+    for v in read_env(read_secret("NAME=value")?)? { if v.1.is_empty() { note("Left out ${v.0}, which is empty") } else { values.push(v.clone()) } }
+    if values.is_empty() { fail failure("There is no NAME=value") }
+    save(mut h, w, args, dir, values)?
 }
 
-/// Makes the entry, or asks to change it. A value without a field goes into the one that the entry is about.
+/// Makes the entry, or asks to change it. A value without a name goes into the field that the command names, or else
+/// into the one that the entry is about.
 priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, str)>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
-    let name = w.need(0, "a name")?
+    let r = read_ref(w.need(0, "a name")?)
+    let name = r.name.clone()
+    if !r.variable.is_empty() { fail failure("A name has no =") }
+    if w.has("--env") && !r.field.is_empty() { fail failure("--env names the values itself") }
     let found = find_entry(h.s, name)?
     let is_login = w.has("--username") || w.has("--url")
-    let kind = match found { .Some(e) => e.open("kind"), .None => if w.has("--kind") { w.one("--kind") } else if w.has("--pair") { "pair" } else if is_login { "login" } else { "secret" } }
-    match kind { "login" | "secret" | "pair" | "card" | "note" => {}, _ => fail failure("The kind is login, secret, pair, card or note") }
-    if kind == "pair" && !w.has("--pair") && !w.has("--field") { fail failure("Name both values: --pair NAME NAME") }
+    let kind = match found { .Some(e) => e.open("kind"), .None => if w.has("--kind") { w.one("--kind") } else if is_login { "login" } else { "secret" } }
+    match kind { "login" | "secret" | "card" | "note" => {}, _ => fail failure("The kind is login, secret, card or note") }
+    if w.has("--env") && kind != "secret" { fail failure("Only a secret has several values") }
     let texts: Vec<vault.Text> = []
     let formats = w.all("--format")
     for i in 0..values.len() {
         let v = values[i].clone()
         if v.1.is_empty() { fail failure("The value is empty") }
-        let field = if !v.0.is_empty() { v.0.clone() } else if w.has("--field") { field_named(found, w.one("--field")) } else { main_field(kind) }
+        let field = field_to_write(found, kind, if v.0.is_empty() { r.field } else { v.0 })?
         if vault.is_open_field(field) || vault.is_apart(field) { fail failure("$field is not a secret field") }
         if i < formats.len() { texts.push(vault.Text { field: "${vault.FORMAT}$field", text: formats[i].clone() }) }
         let open: Option<str> = if kind == "card" && field == "number" && v.1.len() > 4 { .Some("•••• ${v.1[v.1.floor_char_boundary(v.1.len() - 4)..]}") } else { .None }
@@ -395,11 +406,20 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     note("Saved $name${if is_sent { "" } else { ". It is sent when the primary can be reached" }}")
 }
 
-/// A field as people name it: a value of a pair goes by its own name.
-priv fn field_named(found: Option<vault.Entry>, name: str) -> str {
-    let .Some(e) = found else { return name.clone() }
-    for f in sealed_fields(e) { if short_name(f) == name { return f.clone() } }
-    name.clone()
+/// The field for a name that people use, or for none. What a secret does not have yet becomes another of its values.
+priv fn field_to_write(found: Option<vault.Entry>, kind: str, name: str) -> str fails { Failure } {
+    if found is .Some(e) {
+        for f in sealed_fields(e) { if short_name(f) == name { return f.clone() } }
+        let values = values_of(e)
+        if name.is_empty() && kind == "secret" && !values.is_empty() {
+            if values.len() > 1 { fail failure("${name_of(e)} has ${values.len()} values. Name one: ${name_of(e)}:${short_name(values[0])}") }
+            return values[0].clone()
+        }
+    }
+    if name.is_empty() { return main_field(kind) }
+    if kind != "secret" || name == "value" || name == "note" { return name.clone() }
+    if !is_variable(name) { fail failure("$name cannot be the name of a variable") }
+    "${vault.PART}$name"
 }
 
 /// Asks the owner to change an entry, and waits until it is changed.

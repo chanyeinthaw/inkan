@@ -95,7 +95,7 @@ struct VaultPlace: View {
 
     private func fits(_ entry: Entry) -> Bool {
         guard case .kind(let kind) = filter else { return true }
-        return entry.kind == kind || kind == .secret && entry.kind == .pair
+        return entry.kind == kind
     }
 }
 

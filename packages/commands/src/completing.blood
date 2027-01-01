@@ -5,17 +5,24 @@ namespace commands
 priv const BASH: str = """
 # Add to ~/.bashrc: source <(inkan completion bash)
 _inkan() {
-  local cur=$${COMP_WORDS[COMP_CWORD]} i
+  # The words of the line itself, because Bash takes VARIABLE=NAME:FIELD for five.
+  local line=$${COMP_LINE:0:COMP_POINT} cur i
+  local -a words
+  read -ra words <<<"$$line"
+  if [[ $$line == *[[:space:]] ]]; then words+=(""); fi
   COMPREPLY=()
-  for ((i = 1; i < COMP_CWORD; i++)); do
-    if [[ $${COMP_WORDS[i]} == -- ]]; then
-      if ((i + 1 == COMP_CWORD)); then mapfile -t COMPREPLY < <(compgen -c -- "$$cur"); fi
+  cur=$${words[-1]}
+  for ((i = 1; i < $${#words[@]} - 1; i++)); do
+    if [[ $${words[i]} == -- ]]; then
+      if ((i + 2 == $${#words[@]})); then mapfile -t COMPREPLY < <(compgen -c -- "$$cur"); fi
       return
     fi
   done
-  # Bash takes VARIABLE=NAME for three words.
-  if [[ $$cur == = ]]; then cur=; fi
-  mapfile -t COMPREPLY < <(inkan complete "$${COMP_WORDS[@]:1:COMP_CWORD-1}" "$$cur" 2>/dev/null)
+  cur=$${cur#*=}
+  words[-1]=$$cur
+  mapfile -t COMPREPLY < <(inkan complete "$${words[@]:1}" 2>/dev/null)
+  # Bash replaces only what follows the last colon.
+  if [[ $$cur == *:* && $$COMP_WORDBREAKS == *:* ]]; then COMPREPLY=("$${COMPREPLY[@]#"$${cur%:*}:"}"); fi
 }
 complete -o default -F _inkan inkan
 """
@@ -53,8 +60,8 @@ priv fn known_commands() -> Vec<(str, Vec<str>)> {
     [
         ("ls", ["--json", "--flat"]), ("find", ["--json"]), ("info", ["--json"]),
         ("session", ["--collection", "--for"]),
-        ("env", ["--collection", "--file", "--stdin", "--terminal"]), ("show", []), ("otp", []), ("activity", ["--json"]),
-        ("insert", ["--kind", "--field", "--format", "--title", "--username", "--url", "--hint", "--tag", "--pair"]),
+        ("env", ["--collection", "--file", "--stdin", "--terminal"]), ("show", ["--env"]), ("otp", []), ("activity", ["--json"]),
+        ("insert", ["--env", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
         ("generate", ["--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("rm", []),
         ("join", ["--name"]), ("sync", []), ("status", ["--json"]), ("devices", []), ("logs", ["--lines"]), ("leave", []),
         ("serve", ["--listen", "--url"]), ("tunnel", ["--port", "--domains", "--remove"]), ("service", []),
@@ -79,7 +86,7 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
         for e in entries_here() { for c in e.collections() { if !names.contains(c.name) { names.push(c.name.clone()) } } }
         return names
     }
-    if before == "--kind" { return ["login", "secret", "pair", "card", "note"] }
+    if before == "--kind" { return ["login", "secret", "card", "note"] }
     if before == "--channel" { return ["stable", "latest"] }
     if (option_size(before) ?? 0) > 0 { return [] }
     if typed.starts_with("-") {
@@ -88,12 +95,14 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
     }
     let is_first = words.len() == 2
     match command {
-        "session" => if is_first { ["start", "add", "list", "claim", "status", "end"] } else if words[1] == "add" || (words[1] == "start" && words.len() > 3) { names_here() } else { [] },
+        "session" => if is_first { ["start", "add", "list", "claim", "status", "end"] } else if words[1] == "add" || (words[1] == "start" && words.len() > 3) { refs_here(typed) } else { [] },
         "service" => if is_first { ["install", "status", "restart", "uninstall"] } else { [] },
         "logs" => if is_first { ["server", "cli", "keeper"] } else { [] },
         "completion" => if is_first { ["bash", "zsh"] } else { [] },
-        "env" | "rm" => names_here(),
-        "ls" | "info" | "show" | "otp" | "activity" | "insert" | "generate" => if is_first { names_here() } else { [] },
+        "env" => refs_here(typed),
+        "rm" => names_here(),
+        "show" | "insert" | "generate" => if is_first { refs_here(typed) } else { [] },
+        "ls" | "info" | "otp" | "activity" => if is_first { names_here() } else { [] },
         _ => [],
     }
 }
@@ -104,12 +113,24 @@ priv fn entries_here() -> Vec<vault.Entry> needs { vault.Log } {
 
 priv fn names_here() -> Vec<str> needs { vault.Log } { [name_of(e) for e in entries_here()] }
 
+/// Names, and `NAME:FIELD` once only one entry with several fields can be meant.
+priv fn refs_here(typed: str) -> Vec<str> needs { vault.Log } {
+    let all = entries_here()
+    let names = [name_of(e) for e in all]
+    let name = typed.split(":")[0].clone()
+    let near = [e.clone() for e in all if if typed.contains(":") { name_of(e) == name } else { name_of(e).starts_with(name) }]
+    if near.len() != 1 { return names }
+    let fields = sealed_fields(near[0])
+    if fields.len() > 1 { for f in fields { names.push("${name_of(near[0])}:${short_name(f)}") } }
+    names
+}
+
 /// Whether a shell takes the word as it is. Any agent can name an entry, and the shell would run what is in `$(…)`.
 priv fn is_plain(text: str) -> bool {
     for i in 0..text.len() {
         let c = text.byte(i)
         let is_word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-        if !is_word && !"-_./@+".contains(text[i..i + 1]) { return false }
+        if !is_word && !"-_./@+:".contains(text[i..i + 1]) { return false }
     }
     true
 }

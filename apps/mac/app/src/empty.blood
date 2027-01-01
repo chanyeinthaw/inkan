@@ -39,12 +39,7 @@ pub fn bare_draw(s: App, mut v: ui.View<Msg>) {
         .Logins => empty_draw(s, mut v, "", I_GLOBE, k.ink, "No Logins", .Fill) { mut v => add_button(k, mut v, "login") },
         .Cards => empty_draw(s, mut v, "", I_CARD, k.ink, "No Cards", .Fill) { mut v => add_button(k, mut v, "card") },
         .Notes => empty_draw(s, mut v, "", I_NOTE, k.ink, "No Notes", .Fill) { mut v => add_button(k, mut v, "note") },
-        .Secrets => empty_draw(s, mut v, "secrets", 0, k.ink, "No Secrets", .Fill) { mut v =>
-            v.row("acts", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
-                button(k, mut v, "pair", "New Pair", 0, .No, .Hug, true, .Form { m: .New { kind: "pair" } })
-                add_button(k, mut v, "secret")
-            }
-        },
+        .Secrets => empty_draw(s, mut v, "secrets", 0, k.ink, "No Secrets", .Fill) { mut v => add_button(k, mut v, "secret") },
         .Trash => empty_draw(s, mut v, "trash", 0, k.ink, "Trash Is Empty", .Fill) { mut _v => },
         .Collections => empty_draw(s, mut v, "files", 0, k.ink, "No Collections", .Fill) { mut v => button(k, mut v, "new", "New Collection", I_PLUS, .Go, .Hug, true, .Access { edit: .Group { name: "" } }) },
         _ => empty_draw(s, mut v, "secrets", 0, k.ink, "Empty Vault", .Fill) { mut v =>

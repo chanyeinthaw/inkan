@@ -401,6 +401,53 @@ try {
     assert.equal((await show).code, 1)
   })
 
+  await step('a secret has several values, and a pipe takes one of them', async () => {
+    const input = [
+      '# A comment',
+      'export PGUSER=mika',
+      `PGPASSWORD='it has "quotes" and $HOME'`,
+      'KEY="two',
+      'lines\\t$"',
+      'EMPTY=',
+    ].join('\n')
+    const added = await inkan('laptop', ['insert', 'demo/postgres', '--env'], { input })
+    assert.equal(added.code, 0, added.err)
+    await all()
+    const { id } = await entryOf(phone, 'demo/postgres')
+    const names = ['part:PGUSER', 'part:PGPASSWORD', 'part:KEY']
+    const { values } = await phone.call('entry.read', { id, names, keys })
+    assert.deepEqual(
+      values.map(({ value }) => value),
+      ['mika', 'it has "quotes" and $HOME', 'two\nlines\t$'],
+    )
+
+    assert.match(
+      (await inkan('laptop', ['show', 'demo/postgres'])).err,
+      /has 3 values: PGUSER, PGPASSWORD, KEY\./,
+    )
+    const one = inkan('laptop', ['show', 'demo/postgres:PGUSER'])
+    await approve((await waiting()).id)
+    assert.equal((await one).out, 'mika\n')
+    const file = inkan('laptop', ['show', 'demo/postgres', '--env'])
+    await approve((await waiting()).id)
+    const again = await inkan('laptop', ['insert', 'demo/copy', '--env'], {
+      input: (await file).out,
+    })
+    assert.equal(again.code, 0, again.err)
+    await all()
+    const copy = await entryOf(phone, 'demo/copy')
+    const read = await phone.call('entry.read', { id: copy.id, names, keys })
+    assert.deepEqual(read.values, values)
+
+    const more = inkan('laptop', ['insert', 'demo/postgres:PGHOST'], { input: 'db' })
+    await approve((await waiting()).id)
+    assert.equal((await more).code, 0)
+    const line = ['env', 'demo/postgres', '--', 'sh', '-c', 'echo "$PGUSER@$PGHOST" | wc -c']
+    const ran = inkan('laptop', line)
+    await approve((await waiting()).id)
+    assert.equal((await ran).out.trim(), '8')
+  })
+
   await step('a passkey made in the browser signs in from the phone', async () => {
     const may = async (rp: string, origin: string) =>
       (await chrome.call('passkey.allowed', { rp, origin })).is_allowed
