@@ -5,7 +5,7 @@ namespace app
 pub struct Face { pub letter: str = "", pub icon: u32 = 0, pub color: Option<ui.Color> = .None, pub picture: ui.ImageId = ui.ImageId.none() }
 
 /// An entry in the list.
-pub struct Item { pub id: str, pub kind: str, pub title: str, pub note: str, pub face: Face, pub is_trashed: bool, pub site: str, pub is_favourite: bool, priv words: str }
+pub struct Item { pub id: str, pub kind: str, pub title: str, pub note: str, pub face: Face, pub is_trashed: bool, pub site: str, pub is_favourite: bool, pub words: str }
 
 priv const LETTERS: [u32; 5] = [0xe8792b, 0x8b5cf6, 0x2f7cf6, 0x26a544, 0xd5402b]
 
@@ -53,12 +53,17 @@ priv fn site_now(e: vault.Entry) -> str {
     if lines.is_empty() { "" } else { sync.site_of(lines[0].trim()) }
 }
 
-/// What stands for an entry, with the icon of its website once that is there.
-pub fn face_in(s: App, id: str) -> Face {
+/// The field that people copy most, or empty for entries that have more than one or only text.
+pub fn main_field(kind: str) -> str { match kind { "login" => "password", "card" => "number", "secret" => "value", _ => "" } }
+
+/// What stands for an entry, with the icon of its website once that is there. Each window has pictures of its own.
+pub fn face_in(s: App, id: str) -> Face { face_with(s, id, s.pictures) }
+
+pub fn face_with(s: App, id: str, pictures: Map<str, ui.ImageId>) -> Face {
     for i in s.items {
         if i.id != id { continue }
         let face = i.face.clone()
-        face.picture = s.pictures.get(i.site) ?? ui.ImageId.none()
+        face.picture = pictures.get(i.site) ?? ui.ImageId.none()
         return face
     }
     Face {}

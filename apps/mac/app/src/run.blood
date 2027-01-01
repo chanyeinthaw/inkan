@@ -176,6 +176,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             let _ = sites.try_send(i.site.clone())
         }
         while icons.try_recv() is .Ok(one) {
+            if r.is_open(.Pop) { let _ = r.with_window(.Pop) { mut sh => s.pop_pictures.insert(one.site.clone(), sh.upload_image(one.pixels, host.ICON_SIDE, host.ICON_SIDE)) } }
             if r.is_open(.Main) { let _ = r.with_window(.Main) { mut sh => s.pictures.insert(one.site.clone(), sh.upload_image(one.pixels, host.ICON_SIDE, host.ICON_SIDE)) } }
             pixels.push(one)
             has_news = true
@@ -199,7 +200,10 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                         s.marks.main = icon
                         for p in pixels { s.pictures.insert(p.site.clone(), sh.upload_image(p.pixels, host.ICON_SIDE, host.ICON_SIDE)) }
                     },
-                    .Pop => s.marks.pop = icon,
+                    .Pop => {
+                        s.marks.pop = icon
+                        for p in pixels { s.pop_pictures.insert(p.site.clone(), sh.upload_image(p.pixels, host.ICON_SIDE, host.ICON_SIDE)) }
+                    },
                     .Setup => {
                         s.marks.setup = icon
                         s.laptop = upload(mut sh, "$assets/laptop.svg")

@@ -133,17 +133,28 @@ priv fn fate_text(s: App, a: Ask) -> str {
 
 // ---- The popover ----
 
-priv const POP_WIDTH: f32 = 300.0
+priv const POP_WIDTH: f32 = 320.0
 /// A row of a card with the line over it.
 priv const ROW: f32 = 39.0
 priv const HEADING: f32 = 28.0
-priv const MOST_ROWS: u64 = 8
+priv const MOST_ROWS: u64 = 4
+/// The entries under them: how many, and how tall each is.
+priv const MOST_ENTRIES: u64 = 6
+priv const ENTRY: f32 = 46.0
 
 priv fn cached_of(s: App) -> Vec<Ask> { [a.clone() for a in s.asks if a.ticket.is_cached(s.now)] }
 
 priv fn waiting_of(s: App) -> Vec<Ask> { [a.clone() for a in s.asks if a.is_waiting(s.now)] }
 
 priv fn rows_height(n: u64) -> f32 { if n == 0 { 0.0 } else { HEADING + std.num.min(n, MOST_ROWS).to_f64().to_f32() * ROW + 1.0 } }
+
+/// The entries that fit the search: favourites first, as in the list.
+priv fn pop_entries(s: App) -> Vec<Item> {
+    let words = std.text.ascii_lower_str(s.pop_search.trim())
+    let out: Vec<Item> = []
+    for i in s.items { if out.len() < MOST_ENTRIES && !i.is_trashed && i.words.contains(words) { out.push(i.clone()) } }
+    out
+}
 
 /// How large the popover is for what it shows. The window has to know before it draws.
 pub fn pop_size(s: App) -> ui.Size {
@@ -153,7 +164,8 @@ pub fn pop_size(s: App) -> ui.Size {
         let foot = if !a.is_waiting(s.now) { if a.ticket.is_cached(s.now) { 47.0 } else { 14.0 } } else if a.ticket.request.want == "read" { 89.0 } else { 47.0 }
         47.0 + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
-        34.0 + rows_height(waiting_of(s).len()) + rows_height(cached_of(s).len()) + (if s.link_error.is_empty() { 0.0 } else { 38.0 })
+        let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
+        34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(cached_of(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0
     }
     ui.Size { w: POP_WIDTH, h: inside + 28.0 + (if s.notice.is_empty() { 0.0 } else { 26.0 }) }
 }
@@ -164,11 +176,44 @@ pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
     v.col("pop", ui.Box { style: st, w: .Fill, h: .Fill, pad: pad_xy(14.0, 14.0) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .ClosePop)
         if ask_now(s) is .Some(a) { ask_draw(s, mut v, a, true) } else {
-            v.col("link-at", ui.Box { w: .Fill, h: px(if s.link_error.is_empty() { 34.0 } else { 72.0 }), gap: 4.0 }) { mut v => link_field(s, mut v, 34.0) }
-            ask_rows(s, mut v, "Waiting", waiting_of(s), false)
-            ask_rows(s, mut v, "Cached", cached_of(s), true)
+            v.col("find", ui.Box { w: .Fill, h: px(if s.link_error.is_empty() { 34.0 } else { 72.0 }), gap: 4.0 }) { mut v =>
+                framed_field(k, mut v, "search", I_SEARCH, "Search", s.pop_search, 34.0, |move t| .PopSearch { text: t })
+                if !s.link_error.is_empty() { paragraph(mut v, "wrong", s.link_error, 12.0, SANS, k.seal) }
+            }
+            if s.pop_search.is_empty() {
+                ask_rows(s, mut v, "Waiting", waiting_of(s), false)
+                ask_rows(s, mut v, "Cached", cached_of(s), true)
+            }
+            space(mut v, "gap", 1.0, 8.0)
+            entries_draw(s, mut v)
+            space(mut v, "gap2", 1.0, 8.0)
+            v.row("foot", ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .End }) { mut v =>
+                small_button(k, mut v, "open", "Open Inkan", .PopGo { page: .All })
+                grow(mut v, "g")
+                icon_button(k, mut v, "make", I_GENERATOR, 16.0, .PopGo { page: .Generator })
+                icon_button(k, mut v, "settings", I_SETTINGS, 16.0, .PopGo { page: .Settings })
+            }
         }
-        if !s.notice.is_empty() { v.row("notice", ui.Box { w: .Fill, h: px(26.0), align: .End }) { mut v => line_fill(mut v, "t", s.notice, 12.0, SANS, k.seal) } }
+        if !s.notice.is_empty() { v.row("notice", ui.Box { w: .Fill, h: px(26.0), align: .End }) { mut v => line_fill(mut v, "t", s.notice, 12.0, SANS, k.dim) } }
+    }
+}
+
+/// A press copies what people want of an entry, which takes Touch ID.
+priv fn entries_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let found = pop_entries(s)
+    if found.is_empty() { return v.row("none", ui.Box { w: .Fill, h: px(ENTRY), align: .Center, justify: .Center }) { mut v => line(mut v, "t", if s.items.is_empty() { "No entries yet" } else { "Nothing found" }, 13.0, SANS, k.dim) } }
+    for i in found {
+        let st = v.style(ui.Style { radius: 9.0, hover_bg: .Some(k.fill) })
+        v.row(i.id, ui.Box { style: st, w: .Fill, h: px(ENTRY), gap: 10.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+            v.on_click(.PopPick { id: i.id.clone() })
+            tile(k, mut v, face_with(s, i.id, s.pop_pictures), 30.0)
+            v.col("t", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                line_fill(mut v, "title", i.title, 13.0, SANS, k.ink)
+                if !i.note.is_empty() { line_fill(mut v, "note", i.note, 12.0, SANS, k.dim) }
+            }
+            icon(mut v, "i", if main_field(i.kind).is_empty() { I_CHEVRON } else { I_COPY }, 15.0, k.dim)
+        }
     }
 }
 
