@@ -15,7 +15,7 @@ priv fn padded(text: str) -> Vec<u8> {
         if size == step * 16 { step *= 2 }
         size += step
     }
-    while out.len() < size { out.push(0) }
+    out.resize_u8(size, 0)
     out
 }
 

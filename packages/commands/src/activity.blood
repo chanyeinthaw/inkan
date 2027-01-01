@@ -4,13 +4,13 @@ namespace commands
 @derive(std.Json)
 priv struct OpenedLine { priv at: i64, priv name: str, priv how: str, priv fields: Vec<str>, priv command: str }
 
-priv fn activity(mut h: Here, name: str, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn activity(mut h: Here, name: str, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio } fails { Failure, sync.Trouble } {
     let entry = if name.is_empty() { "" } else { need_entry(h.s, name)?.id.clone() }
     let (found, _) = sync.activity(mut h.s, h.me, sync.Lookup { entry })?
     for a in found {
-        let name = match h.s.entries.get_view(a.seen.entry) { .Some(e) => name_of(e), .None => a.seen.entry.clone() }
-        if is_json { print("${std.json.encode(OpenedLine { at: a.seen.at, name, how: a.seen.how.clone(), fields: a.seen.fields.clone(), command: a.seen.command.clone() })}\n")? } else {
-            print("${std.time.format_rfc3339(std.time.Timestamp { ns: a.seen.at * 1_000_000 })}  $name  ${a.seen.how}  ${a.seen.command}\n")?
+        let title = match h.s.entries.get_view(a.seen.entry) { .Some(e) => name_of(e), .None => a.seen.entry.clone() }
+        if is_json { print("${std.json.encode(OpenedLine { at: a.seen.at, name: title, how: a.seen.how.clone(), fields: a.seen.fields.clone(), command: a.seen.command.clone() })}\n")? } else {
+            print("${std.time.format_rfc3339(std.time.Timestamp { ns: a.seen.at * 1_000_000 })}  $title  ${a.seen.how}  ${a.seen.command}\n")?
         }
     }
 }

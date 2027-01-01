@@ -52,6 +52,8 @@ The apps show under Activity which device opened what, and when. `inkan activity
 
 **Unattended** lets a service read without asking, either one entry or a whole collection. What you add to a collection later can be read too, and what you take out cannot. Administrators on that computer can read unattended secrets. Ending access cannot take back values or keys that were copied already. Change those secrets if needed.
 
+Inkan also keeps passkeys. The browser extension makes them and signs in with them, and so does AutoFill on the iPhone, which needs a paid Apple account to build: `INKAN_AUTOFILL=1 scripts/ios-app.sh`. Health in the apps finds passwords that are weak, old or used twice.
+
 If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase.
 
 ## Develop

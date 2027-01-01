@@ -58,7 +58,7 @@ priv fn saw(mut seen: Vec<sync.Seen>, r: approval.Read, how: str, session: str, 
 /// Tells the primary what was opened, or keeps it for later when nobody is there.
 priv fn tell_seen(mut h: Here, seen: Vec<sync.Seen>) needs { crypto.Crypto, sync.Wire, vault.Log } fails { Failure } {
     sync.note_seen(h.me, seen) catch { e => fail failure(e.message) }
-    sync.send_seen(mut h.s, h.me) catch { sync.Trouble { .. } => () }
+    let _ = sync.try_send_seen(mut h.s, h.me)
 }
 
 /// Asks the owner, shows the link, and waits for the answer.

@@ -27,6 +27,37 @@ final class Provider: ASCredentialProviderViewController {
         show(.register(.init(rp: identity.relyingPartyIdentifier, user: identity.userName, handle: identity.userHandle, clientHash: request.clientDataHash, excluded: request.excludedCredentials?.map(\.credentialID.base64url) ?? [])))
     }
 
+    /// A login that was typed or made up. Only a person can say that it is worth keeping.
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteractionIfPossible(savePasswordRequest request: ASSavePasswordRequest) {
+        guard request.event == .generatedPasswordFilled, let core = try? Core.onDisk() else { return extensionContext.cancelRequest(withError: ASExtensionError(.userInteractionRequired)) }
+        // It is in the generator's history until the form is sent, which asks to save it.
+        Task {
+            try? await core.keepGenerated(request.credential.password)
+            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+        }
+    }
+
+    @available(iOS 26.2, *)
+    override func prepareInterface(for request: ASSavePasswordRequest) {
+        show(.save(.init(page: request.serviceIdentifier.identifier, title: request.title, user: request.credential.user, password: request.credential.password)) { [weak self] in self?.extensionContext.completeSavePasswordRequest(completionHandler: nil) })
+    }
+
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteraction(generatePasswordsRequest request: ASGeneratePasswordsRequest) {
+        let rules = [request.passwordFieldPasswordRules, request.confirmPasswordFieldPasswordRules, request.passwordRulesFromQuirks].compactMap(\.self).joined(separator: ";").lowercased()
+        // Rules look like `maxlength: 16; required: digit, lower; allowed: [-_]`.
+        let most = rules.firstMatch(of: /maxlength:\s*(\d+)/).flatMap { Int($0.1) } ?? 20
+        let hasSymbols = rules.isEmpty || rules.contains("special") || rules.contains("ascii-printable")
+        Task {
+            do {
+                let core = try Core.onDisk()
+                let password = try await core.generate(length: min(max(most, 8), 20), hasNumbers: true, hasSymbols: hasSymbols)
+                extensionContext.completeGeneratePasswordRequest(results: [ASGeneratedPassword(kind: hasSymbols ? .strong : .alphanumeric, value: password)], completionHandler: nil)
+            } catch { extensionContext.cancelRequest(withError: ASExtensionError(.failed)) }
+        }
+    }
+
     private func show(_ task: FillTask) {
         let page = FillPage(task: task) { [weak self] in self?.fill($0) } cancel: { [weak self] in
             self?.extensionContext.cancelRequest(withError: ASExtensionError($0))
@@ -67,10 +98,22 @@ private struct Registration {
     let excluded: [String]
 }
 
+/// A login that someone used on a website.
+private struct Typed {
+    let page: String
+    let title: String?
+    let user: String
+    let password: String
+
+    /// Without a scheme and path, as people call it.
+    var host: String { URL(string: page.contains("://") ? page : "https://\(page)")?.host()?.replacing(/^www\./, with: "") ?? page }
+}
+
 private enum FillTask {
     /// The logins that have the wanted field, and passkeys.
     case list(pages: [String], field: String, passkey: PasskeyWant? = nil)
     case login(String), passkey(PasskeyWant), register(Registration)
+    case save(Typed, done: () -> Void)
 }
 
 private struct FillPage: View {
@@ -88,7 +131,7 @@ private struct FillPage: View {
         switch task {
         case .list(_, _, let want): want
         case .passkey(let want): want
-        case .login, .register: nil
+        case .login, .register, .save: nil
         }
     }
 
@@ -100,6 +143,7 @@ private struct FillPage: View {
                 case .login(let id): alone(entries.first { $0.id == id }, "Fill") { try await give(password: $0) }
                 case .passkey(let want): alone(entries.first { want.passkey(of: $0) != nil }, "Sign In") { try await give(passkey: want, of: $0) }
                 case .register(let want): register(want)
+                case .save(let typed, let done): save(typed, done)
                 }
             }
             .background(Color.page.ignoresSafeArea())
@@ -170,6 +214,26 @@ private struct FillPage: View {
         }
     }
 
+    /// The login that it changes, when there is exactly one for this user.
+    @ViewBuilder private func save(_ typed: Typed, _ done: @escaping () -> Void) -> some View {
+        let same = entries.filter { matches.contains($0.id) && ($0.username == typed.user || typed.user.isEmpty) }
+        let old = same.count == 1 ? same[0] : nil
+        question(old == nil ? "Save this login?" : "Change the password?", [typed.user, typed.host].filter { !$0.isEmpty }.joined(separator: " · ")) {
+            if let old { EntryTile(entry: old, side: 72) } else { Seal(side: 72) }
+        } answer: {
+            WideButton(old == nil ? "Save" : "Change") {
+                action.run {
+                    let core = try vault.get()
+                    let password = Value(name: "password", value: typed.password)
+                    let all = ["kind": "login", "title": typed.title ?? typed.host, "urls": typed.page, "username": typed.user].filter { !$0.value.isEmpty }.map { Value(name: $0.key, value: $0.value) }
+                    try await core.save(id: old?.id, fields: old == nil ? all + [password] : [password])
+                    await settle(core)
+                    done()
+                }
+            }
+        }
+    }
+
     private func question(_ title: String, _ detail: String, @ViewBuilder picture: () -> some View, @ViewBuilder answer: () -> some View) -> some View {
         VStack(spacing: 6) {
             picture().padding(.bottom, 8)
@@ -185,6 +249,7 @@ private struct FillPage: View {
         let core = try vault.get()
         let logins = try await core.entries().filter { $0.kind == .login && !$0.isTrashed }
         if case .list(let pages, _, _) = task { for page in pages { matches.formUnion(try await core.match(page)) } }
+        if case .save(let typed, _) = task { matches = Set(try await core.match(typed.page.contains("://") ? typed.page : "https://\(typed.page)")) }
         if case .register(let want) = task { matches = Set(try await core.match("https://\(want.rp)")) }
         switch task {
         case .login(let id) where !logins.contains { $0.id == id }: cancel(.credentialIdentityNotFound)
@@ -216,13 +281,18 @@ private struct FillPage: View {
         fill(ASPasskeyAssertionCredential(userHandle: handle, relyingParty: want.rp, signature: signature, clientDataHash: want.clientHash, authenticatorData: data, credentialID: id))
     }
 
+    /// Sends what was saved, because a website may ask on another device next, and lets the system offer it.
+    private func settle(_ core: Core) async {
+        try? await core.sync()
+        if let entries = try? await core.entries() { await Identities.update(entries) }
+    }
+
     private func save(_ want: Registration, in login: Entry?) async throws {
         let core = try vault.get()
         _ = try await keys(core, "Save a passkey for \(want.rp)")
         let made = try await core.makePasskey(rp: want.rp, user: want.user, handle: want.handle, entry: login?.id)
         guard let id = Data(base64url: made.id), let attestation = Data(base64url: made.attestation) else { throw CoreError(message: "The passkey was not made") }
-        // The app sends it when it opens. A website may ask on another device before that.
-        try? await core.sync()
+        await settle(core)
         fill(ASPasskeyRegistrationCredential(relyingParty: want.rp, clientDataHash: want.clientHash, credentialID: id, attestationObject: attestation))
     }
 }

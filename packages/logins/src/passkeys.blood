@@ -54,7 +54,8 @@ pub fn make_passkey(rp: str, user: str, handle: [u8]) -> MadePasskey needs { cry
     attestation.push(data.len().to_u8())
     push_all(mut attestation, data)
     // The key as browsers give it to a page: SubjectPublicKeyInfo.
-    let public_key = std.enc.hex_decode_vec("3059301306072a8648ce3d020106082a8648ce3d03010703420004") catch { _ => [] }
+    let public_key: Vec<u8> = []
+    push_all(mut public_key, [0x30u8, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04])
     push_all(mut public_key, key.x)
     push_all(mut public_key, key.y)
     MadePasskey {

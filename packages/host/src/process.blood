@@ -23,7 +23,7 @@ pub fn run_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> i64 ne
 
 /// The same, but with `input` if there is one, and what it writes goes through `hide` first, so that none of `secrets` shows. The program sees pipes in
 /// place of a terminal.
-pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Option<str>, secrets: Vec<str>) -> i64 needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Failure } {
+pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Option<str>, secrets: Vec<str>) -> i64 needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Failure } {
     let options = std.sys.SpawnOptions { stdin: if input.is_some() { .Pipe } else { .Inherit }, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command_of(program, args, env), options) catch { e => fail not_started(program, e) }
     let interrupt = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), std.sys.SIG_IGN)

@@ -138,7 +138,7 @@ priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log, std.sy
     let done = sync.step(mut s, me)?
     if !done.has_more {
         sync.mark_synced()?
-        sync.send_seen(mut s, me) catch { sync.Trouble { .. } => () }
+        let _ = sync.try_send_seen(mut s, me)
     }
     Synced { has_changed: done.has_changed, has_more: done.has_more, progress: done.progress }
 }

@@ -39,7 +39,9 @@ pub fn note_seen(me: vault.Me, seen: Vec<Seen>) needs { crypto.Crypto, vault.Log
     vault.Log.set_note(WAITING, std.json.encode(q))?
 }
 
-/// Sends what `note_seen` kept.
+/// Sends what `note_seen` kept. Answers false when it has to wait for the next time.
+pub fn try_send_seen(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } { (try send_seen(mut s, me)).is_ok() }
+
 pub fn send_seen(mut s: vault.State, me: vault.Me) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let q = waiting() catch { e => fail trouble(e) }
     if q.items.is_empty() { return }
@@ -85,7 +87,7 @@ priv fn seen_by(s: vault.State, device: str, signed: vault.Signed) -> Seen needs
 
 // ---- The primary ----
 
-priv fn keep_seen(mut h: Host, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
+priv fn keep_seen(mut h: Host, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
     let now = vault.now()
     Desk.remove_before("seen", now - SEEN_MS)?
     for signed in items {

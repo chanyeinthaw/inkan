@@ -19,6 +19,9 @@
         <key>ProvidesPasswords</key><true/>
         <key>ProvidesOneTimeCodes</key><true/>
         <key>ProvidesPasskeys</key><true/>
+        <key>SupportsSavePasswordCredentials</key><true/>
+        <key>SupportsGeneratePasswordCredentials</key><true/>
+        <key>SupportsGeneratePasswordCredentialsWithUI</key><false/>
       </dict>
     </dict>
   </dict>
