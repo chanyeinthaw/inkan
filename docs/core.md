@@ -119,7 +119,7 @@ Request = {
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `devices` | | `{ devices: [{ id, name, kind, fingerprint, is_approver, is_this, is_primary, url? }] }` |
+| `devices` | | `{ devices: [{ id, name, kind, fingerprint, is_approver, is_this, is_primary, url?, twin? }] }`. `twin` links a Mac app and the server on the same Mac, which show as one |
 | `join.open` ⇅ | `link` | `{ name, kind, fingerprint }`, from a scanned or pasted link |
 | `join.approve` ⇅ | `link`, `can_approve`, `keys` | `{}` |
 | `device.remove` ⇅ | `id`, `keys` | `{}` |

@@ -40,12 +40,12 @@ struct DevicesPage: View {
     @State private var opened: Device?
 
     var body: some View {
-        let devices = vault.devices.filter { kind == nil || $0.kind == kind }
+        let devices = vault.devices.computers.filter { kind == nil || $0.kind == kind }
         CardPage {
             if !devices.isEmpty {
                 Card {
                     ForEach(devices) { device in
-                        Button { opened = device } label: { DeviceRow(device: device) }.buttonStyle(.plain)
+                        Button { opened = device } label: { DeviceRow(device: device, server: vault.devices.server(of: device)) }.buttonStyle(.plain)
                     }
                 }
             }
@@ -62,8 +62,9 @@ struct DevicesPage: View {
 /// A device in a list: what it is, what it may do, and what it is to this vault.
 private struct DeviceRow: View {
     let device: Device
+    let server: Device
 
-    private var role: String? { device.isThis ? "This iPhone" : device.isPrimary ? "Primary" : device.url != nil ? "Standby" : nil }
+    private var role: String? { device.isThis ? "This iPhone" : server.isPrimary ? "Primary" : server.url != nil ? "Standby" : nil }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -73,7 +74,7 @@ private struct DeviceRow: View {
                 .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.08)) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name).fontWeight(.medium).lineLimit(1)
-                Text([device.kind.name, device.isApprover ? "Approves" : nil].compactMap { $0 }.joined(separator: " · "))
+                Text([server.id == device.id ? device.kind.name : "Mac app and server", device.isApprover ? "Approves" : nil].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -140,9 +141,11 @@ private struct DeviceSheet: View {
     @State private var isOffline = false
     @State private var url = ""
 
+    /// The one that serves, which on a Mac is beside the app.
+    private var host: Device { vault.devices.server(of: device) }
     /// Only these can serve a vault, and so wait to take over.
-    private var canServe: Bool { device.kind == .cli && !device.isPrimary }
-    private var known: String? { device.url ?? server }
+    private var canServe: Bool { host.kind == .cli && !host.isPrimary }
+    private var known: String? { host.url ?? server }
 
     var body: some View {
         FittedSheet {
@@ -151,21 +154,22 @@ private struct DeviceSheet: View {
                 Text(device.name).font(.title3.weight(.semibold))
             }
             Card {
-                Line("Kind", device.kind.name)
+                Line("Kind", host.id == device.id ? device.kind.name : "Mac app and server")
                 Line(label: "Key") { Text(device.fingerprint).font(.callout.monospaced()) }
+                if host.id != device.id { Line(label: "Server's key") { Text(host.fingerprint).font(.callout.monospaced()) } }
                 Line("Can approve", device.isApprover ? "Yes" : "No")
-                if device.isPrimary { Line("Primary", device.url ?? "") }
+                if host.isPrimary { Line("Primary", host.url ?? "") }
                 if canServe {
                     Line("Server", known.map { $0.replacing("https://", with: "") } ?? "Not reachable")
                     if let known, vault.keys.isHere {
-                        Toggle("Standby", isOn: .init { device.url != nil } set: { isOn in
-                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { try await $0.setStandby(device.id, url: isOn ? known : "", keys: $1) }
+                        Toggle("Standby", isOn: .init { host.url != nil } set: { isOn in
+                            run(isOn ? "Make \(device.name) a standby" : "End standby of \(device.name)") { try await $0.setStandby(host.id, url: isOn ? known : "", keys: $1) }
                         })
                         .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
                     }
                 }
             }
-            if vault.keys.isHere, !device.isPrimary, !device.isThis {
+            if vault.keys.isHere, !host.isPrimary, !device.isThis {
                 HStack(spacing: 10) {
                     WideButton("Remove", look: .quiet) { isRemoving = true }
                     if canServe, known != nil || isOffline { WideButton("Make Primary") { isPromoting = true } }
@@ -180,11 +184,11 @@ private struct DeviceSheet: View {
         .alert("Make \(device.name) the primary?", isPresented: $isPromoting) {
             if known == nil { TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled() }
             Button("Cancel", role: .cancel) {}
-            Button("Make Primary") { run("Make \(device.name) the primary") { try await $0.promote(device.id, url: known ?? address(url), keys: $1) } }
+            Button("Make Primary") { run("Make \(device.name) the primary") { try await $0.promote(host.id, url: known ?? address(url), keys: $1) } }
         }
         .task {
-            guard canServe, device.url == nil else { return }
-            do { server = try await vault.core.servers()[device.id] } catch { isOffline = true }
+            guard canServe, host.url == nil else { return }
+            do { server = try await vault.core.servers()[host.id] } catch { isOffline = true }
         }
     }
 

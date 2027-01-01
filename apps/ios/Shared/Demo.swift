@@ -310,7 +310,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),
             Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, isPrimary: true, url: url),
-            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, isPrimary: false),
+            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, isPrimary: false, twin: "d7"),
+            Device(id: "d7", name: "oxygen", kind: .cli, fingerprint: "B546 A4C9", isApprover: false, isThis: false, isPrimary: false, url: "https://oxygen.example.com", twin: "d4"),
             Device(id: "d5", name: "helium", kind: .cli, fingerprint: "0C2F 91DE", isApprover: false, isThis: false, isPrimary: false),
             Device(id: "d6", name: "neon", kind: .cli, fingerprint: "E7A0 4471", isApprover: false, isThis: false, isPrimary: false),
             Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false, isPrimary: false),

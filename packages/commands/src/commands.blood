@@ -215,6 +215,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             if d.is_approver { marks.push("approves") }
             if d.id == h.s.primary.device { marks.push("primary") }
             if h.s.primary.standbys.any({ b => b.device == d.id }) { marks.push("standby") }
+            if d.kind == "cli" && h.s.twin(d.id).is_some() { marks.push("on the Mac ${d.name}") }
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
         },

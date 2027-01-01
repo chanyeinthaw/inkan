@@ -89,7 +89,10 @@ pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver
     s.write_owner(keys, .Device { device: who.device.clone(), name: who.name.clone(), kind: who.kind.clone(), sign: who.sign.clone(), box: who.box.clone(), approver: is_approver })?
 }
 
+/// Removes a device. With a Mac goes its server, which shows as a part of it.
 pub fn State.remove_device(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log } fails { Problem } {
+    let is_mac = s.devices.get_view(device) is .Some(d) && d.kind == "mac"
+    if is_mac && s.twin(device) is .Some(server) { s.remove_device(keys, server)? }
     if device == s.primary.device { fail problem("Make another device the primary first") }
     if s.primary.standbys.any({ b => b.device == device }) { s.set_standby(keys, device, "")? }
     s.write_owner(keys, .Remove { device: device.clone() })?

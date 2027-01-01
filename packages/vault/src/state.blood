@@ -235,6 +235,20 @@ pub fn Entry.is_trashed(e: Entry) -> bool {
     is_known
 }
 
+/// The device on the same computer: of a Mac app its server, which is also the `inkan` command there, and the other way
+/// round. They have the same name and nobody else of their kinds has it. People see them as one.
+pub fn State.twin(s: State, device: str) -> Option<str> {
+    let .Some(d) = s.devices.get_view(device) else { return .None }
+    let other = match d.kind { "mac" => "cli", "cli" => "mac", _ => return .None }
+    let found: Option<str> = .None
+    for x in s.devices.values() {
+        if x.is_removed || x.id == d.id || x.name != d.name { continue }
+        if x.kind == d.kind || found.is_some() { return .None }
+        if x.kind == other { found = .Some(x.id.clone()) }
+    }
+    found
+}
+
 /// The epoch of the phrase that counts now.
 pub fn State.epoch(s: State) -> u64 { s.owners.len() - 1 }
 

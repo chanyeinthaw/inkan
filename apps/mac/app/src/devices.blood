@@ -37,11 +37,19 @@ priv fn standby_url(s: App, id: str) -> str {
     ""
 }
 
+/// The device that serves, of what shows as one: the server of a Mac, or the computer itself.
+pub fn serving_part(s: App, id: str) -> str {
+    let is_mac = s.state.devices.get_view(id) is .Some(d) && d.kind == "mac"
+    if is_mac { s.state.twin(id) ?? id.clone() } else { id.clone() }
+}
+
 /// What a device is to the vault.
 priv fn role(s: App, d: vault.Device) -> str {
-    if d.id == s.state.primary.device { return "Primary" }
-    if !standby_url(s, d.id).is_empty() { return "Standby" }
-    if d.id == s.me { "This Mac" } else if d.is_approver { "Approves" } else { "" }
+    let server = serving_part(s, d.id)
+    let all: Vec<str> = []
+    if d.id == s.me { all.push("This Mac") }
+    if server == s.state.primary.device { all.push("Primary") } else if !standby_url(s, server).is_empty() { all.push("Standby") } else if d.id != s.me && d.is_approver { all.push("Approves") }
+    std.text.join(all, " · ")
 }
 
 pub fn device_list(s: App, mut v: ui.View<Msg>) {
@@ -53,7 +61,8 @@ pub fn device_list(s: App, mut v: ui.View<Msg>) {
     v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let n: u64 = 0
         for d in s.state.devices.values() {
-            if d.is_removed { continue }
+            // The server of a Mac shows with the Mac.
+            if d.is_removed || (d.kind == "cli" && s.state.twin(d.id).is_some()) { continue }
             list_row(k, mut v, n, device_face(d.kind), d.name, role(s, d), d.id == s.selected, .Select { id: d.id.clone() })
             n += 1
         }
@@ -78,11 +87,12 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
     if s.joiner.is_open || !s.joiner.name.is_empty() { return joiner_draw(s, mut v) }
     let .Some(d) = s.state.devices.get_view(s.selected) else { return }
     let k = s.look
-    let is_primary = d.id == s.state.primary.device
-    let standby = standby_url(s, d.id)
+    let part = serving_part(s, d.id)
+    let is_primary = part == s.state.primary.device
+    let standby = standby_url(s, part)
     // Only a computer that runs the server can number the vault's items.
-    let can_serve = d.kind == "cli" && !is_primary
-    let url = known_url(s, d.id)
+    let can_serve = (d.kind == "cli" || part != d.id) && !is_primary
+    let url = known_url(s, part)
     page_body(mut v) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
             tile(k, mut v, device_face(d.kind), 36.0)
@@ -90,6 +100,7 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
         }
         card(k, mut v, "facts") { mut v =>
             fact(k, mut v, "mark", true, "Fingerprint", mark_of(d.sign), MONO)
+            if part != d.id && s.state.devices.get_view(part) is .Some(x) { fact(k, mut v, "mark2", false, "Server's fingerprint", mark_of(x.sign), MONO) }
             fact(k, mut v, "approves", false, "Approves", if d.is_approver { "Yes" } else { "No" }, SANS)
             if is_primary { fact(k, mut v, "primary", false, "Primary", host_of(s.state.primary.url), SANS) }
             if !standby.is_empty() { fact(k, mut v, "standby", false, "Standby", host_of(standby), SANS) } else if can_serve { fact(k, mut v, "server", false, "Server", if url.is_empty() { "Not reachable" } else { host_of(url) }, SANS) }
@@ -104,7 +115,7 @@ pub fn device_detail(s: App, mut v: ui.View<Msg>) {
             }
         }
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-            let is_ready = !is_busy(s) && !server_url(s, d.id).trim().is_empty()
+            let is_ready = !is_busy(s) && !server_url(s, part).trim().is_empty()
             if can_serve && standby.is_empty() && !url.is_empty() { button(k, mut v, "standby", "Add as Standby", 0, .No, .Hug, is_ready, .Standby { is_on: true }) }
             if can_serve && (!url.is_empty() || !s.is_online) { button(k, mut v, "promote", "Make Primary", 0, .No, .Hug, is_ready, .Promote) }
             if !standby.is_empty() { button(k, mut v, "end", "End Standby", 0, .No, .Hug, !is_busy(s), .Standby { is_on: false }) }

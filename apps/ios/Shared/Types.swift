@@ -143,6 +143,15 @@ nonisolated struct Device: Codable, Identifiable, Hashable {
     var isThis: Bool
     var isPrimary: Bool
     var url: String?
+    /// The device on the same computer: a Mac app and its server show as one.
+    var twin: String? = nil
+}
+
+extension [Device] {
+    /// As people count them: the server of a Mac belongs to the Mac.
+    var computers: [Device] { filter { $0.kind != .cli || $0.twin == nil } }
+    /// The one that serves: the server of a Mac, or the computer itself.
+    func server(of device: Device) -> Device { device.kind == .mac ? first { $0.id == device.twin } ?? device : device }
 }
 
 /// A device that wants to join.

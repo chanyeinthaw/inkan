@@ -12,6 +12,8 @@ priv struct Device {
     priv is_primary: bool
     /// Where it answers, when it is the primary or a standby.
     @std.Json(omit_empty) priv url: Option<str> = .None
+    /// The device on the same computer, for a Mac app and its server, which show as one.
+    @std.Json(omit_empty) priv twin: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -28,7 +30,7 @@ priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Pr
         for b in s.primary.standbys { if b.device == d.id { url = .Some(b.url.clone()) } }
         out.push(Device {
             id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), fingerprint: vault.fingerprint(d.sign)?,
-            is_approver: d.is_approver, is_this: d.id == me.device, is_primary, url
+            is_approver: d.is_approver, is_this: d.id == me.device, is_primary, url, twin: s.twin(d.id)
         })
     }
     Devices { devices: out }
