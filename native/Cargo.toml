@@ -11,7 +11,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 default = ["host"]
 # What only native programs use. Browser wasm builds without it, for cryptography alone.
-host = ["dep:image", "dep:qrcode", "dep:reqwest", "dep:rusqlite", "dep:serde", "dep:serde_json", "dep:tokio"]
+host = ["dep:image", "dep:qrcode", "dep:reqwest", "dep:rusqlite", "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
 
 [dependencies]
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
@@ -31,7 +31,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-tokio = { version = "1", features = ["net", "rt-multi-thread", "time"], optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 
 [profile.release]
 opt-level = 3

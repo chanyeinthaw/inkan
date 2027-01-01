@@ -144,7 +144,17 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
               password: '',
               url: entry.urls.join('\n'),
             }
-      const next = { ...$.model, page, id, draft, pin: '', copied: '', error: null, pending: null, shown: null }
+      const next = {
+        ...$.model,
+        page,
+        id,
+        draft,
+        pin: '',
+        copied: '',
+        error: null,
+        pending: null,
+        shown: null,
+      }
       return page === 'generator' ? $.set(next).run(generate(next)) : $.set(next)
     },
     Searched: ($, { value }) => $.evolve({ search: value }),
@@ -176,7 +186,9 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       ),
     Hid: $ => $.evolve({ shown: null }),
     FoundIcons: ($, { icons }) =>
-      Object.keys(icons).length === Object.keys($.model.icons).length ? $.model : $.evolve({ icons }),
+      Object.keys(icons).length === Object.keys($.model.icons).length
+        ? $.model
+        : $.evolve({ icons }),
     UsedGenerated: $ => $.run(generate($.model)),
     Submitted: $ => {
       const { model } = $
@@ -209,7 +221,9 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       const { generated: password, kept } = $.model
       // Copying is using, and what was used is kept.
       return name === 'generated' && password !== kept
-        ? next.evolve({ kept: password }).run(Ask.make({ what: { ask: 'keep', page: '', password } }))
+        ? next
+            .evolve({ kept: password })
+            .run(Ask.make({ what: { ask: 'keep', page: '', password } }))
         : next
     },
   },

@@ -1,7 +1,7 @@
 /// The connections behind `Server`: reading requests and writing answers.
 namespace host
 
-/// The longest body in JSON, and in anything else.
+/// The longest body in JSON, and the longest message or body of all.
 pub const MAX_JSON: u64 = 8 * 1024 * 1024
 pub const MAX_RAW: u64 = 30 * 1024 * 1024
 priv const HEAD_LIMITS: http.ConnLimits = http.ConnLimits { max_head: 65536, max_headers: 128 }
@@ -18,7 +18,16 @@ priv enum Phase {
     /// The request is with a caller.
     Asked,
     Writing,
+    /// A WebSocket, over which a device sends calls.
+    Socket,
 }
+
+/// A call over a WebSocket that has no answer yet: its request here, and the device's own number for it.
+@derive(Copy)
+priv struct Open { priv request: u64, priv number: u32 }
+
+/// More than any device has at once.
+priv const MAX_OPEN: u64 = 256
 
 priv struct Peer {
     priv id: u64
@@ -47,6 +56,9 @@ priv struct Peer {
     priv is_gone: bool = false
     priv is_watched: bool = false
     priv wants_write: bool = false
+    priv open: Vec<Open> = []
+    /// The parts of a message that came so far.
+    priv partial: Vec<u8> = []
     /// Milliseconds on the clock when the peer was last heard.
     priv heard: u64
 }
@@ -134,7 +146,7 @@ priv fn accept_peers(listener: i32, mut peers: Vec<Peer>, mut next_id: u64, now:
 /// Asks for the events a connection waits for. While a caller has its request, that is none.
 priv fn watch_peer(mut poller: std.sys.Poller, mut p: Peer) needs { std.sys.Poll } {
     if p.is_gone { return }
-    let wants_read = p.phase == .Reading
+    let wants_read = p.phase == .Reading || p.phase == .Socket
     let wants_write = !p.output.is_empty() || p.file >= 0
     if !wants_read && !wants_write {
         if p.is_watched { std.sys.Poll.deregister(mut poller, p.fd) ?? () }
@@ -171,16 +183,20 @@ priv fn check_peer(mut p: Peer, now: u64) {
     if p.phase == .Asked { return }
     let quiet = if now > p.heard { now - p.heard } else { 0 }
     let is_unused = p.phase == .Reading && p.input.is_empty()
-    if quiet > (if is_unused { UNUSED } else { STALLED }) { p.is_gone = true }
+    // A device pings its socket far more often.
+    if quiet > (if is_unused || p.phase == .Socket { UNUSED } else { STALLED }) { p.is_gone = true }
 }
 
-priv fn read_peer(mut p: Peer, arrivals: std.sync.Channel<Request>, now: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    if p.is_gone || p.phase != .Reading { return }
+priv fn read_peer(mut p: Peer, arrivals: std.sync.Channel<Request>, now: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    if p.is_gone || (p.phase != .Reading && p.phase != .Socket) { return }
     let data = read_raw(p.fd) catch { e => { if !is_waiting(e) { p.is_gone = true }; return } }
     if data.is_empty() { p.is_gone = true; return }
     p.heard = now
     p.input.push_bytes(data)
-    read_request(mut p, arrivals)
+    if p.phase == .Socket {
+        read_messages(mut p, arrivals)
+        write_peer(mut p, now)
+    } else { read_request(mut p, arrivals) }
 }
 
 /// Answers without asking anyone, and closes: after a bad request its end is unknown.
@@ -220,6 +236,11 @@ priv fn read_request(mut p: Peer, arrivals: std.sync.Channel<Request>) needs { s
     let raw: [u8] = p.input
     let body = if head.chunked { p.chunks.clone() } else { raw[p.body_at..end].to_vec() }
     let target = std.text.from_utf8_lossy(raw[head.target.off.to_u64()..head.target.off.to_u64() + head.target.len.to_u64()])
+    if head.upgrade {
+        p.input.consume(end)
+        p.scanned = 0
+        return begin_socket(mut p, path_of(target), arrivals)
+    }
     p.count += 1
     let request = Request { id: request_id(p), method: http.method_name(head.method).clone(), url: path_of(target), headers: p.headers.clone(), body, arrived: now_ms() }
     p.is_last = !head.keep_alive
@@ -301,12 +322,99 @@ priv fn line_end(raw: [u8], from: u64) -> Option<u64> {
 
 priv fn send_answer(mut peers: Vec<Peer>, order: Order, arrivals: std.sync.Channel<Request>, now: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
     let .Some(i) = at_peer(peers, order.id >> 32) else { return }
+    if peers[i].phase == .Socket {
+        send_reply(mut peers[i], order)
+        return write_peer(mut peers[i], now)
+    }
     if peers[i].phase != .Asked || request_id(peers[i]) != order.id { return }
     peers[i].heard = now
     begin_answer(mut peers[i], order.answer)
     write_peer(mut peers[i], now)
     // The next request may have arrived behind this one.
     if peers[i].phase == .Reading && !peers[i].input.is_empty() { read_request(mut peers[i], arrivals) }
+}
+
+/// Turns a connection into a WebSocket. Websites may not open one: a browser says which page asks.
+priv fn begin_socket(mut p: Peer, path: str, arrivals: std.sync.Channel<Request>) needs { std.sys.Clock, std.sys.Fs } {
+    let key = header_of(p.headers, "sec-websocket-key") ?? ""
+    if path != SOCKET || key.is_empty() { return refuse(mut p, 404, "") }
+    if header_of(p.headers, "origin") is .Some(origin) && !origin.contains("-extension://") { return refuse(mut p, 403, "") }
+    p.head = .None
+    p.phase = .Socket
+    p.output.push_str("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: ${http.websocket_accept_key(key)}\r\n\r\n")
+    read_messages(mut p, arrivals)
+}
+
+priv fn say_goodbye(mut p: Peer, code: u16) {
+    http.ws_encode_frame_into(mut p.output, true, http.WS_OPCODE_CLOSE, [(code / 256).to_u8(), (code & 255).to_u8()], .None)
+    p.is_last = true
+}
+
+/// Takes whole messages. Anything a device would not send ends the connection.
+priv fn read_messages(mut p: Peer, arrivals: std.sync.Channel<Request>) needs { std.sys.Clock } {
+    while !p.is_last {
+        let raw: [u8] = p.input
+        match http.ws_decode_frame(raw, MAX_RAW) {
+            .Incomplete => return,
+            .Frame { frame, consumed } => {
+                p.input.consume(consumed)
+                if !frame.masked { return say_goodbye(mut p, 1002) }
+                match frame.opcode {
+                    http.WS_OPCODE_PING => http.ws_encode_frame_into(mut p.output, true, http.WS_OPCODE_PONG, frame.payload, .None),
+                    http.WS_OPCODE_PONG => (),
+                    http.WS_OPCODE_CLOSE => {
+                        http.ws_encode_frame_into(mut p.output, true, http.WS_OPCODE_CLOSE, frame.payload, .None)
+                        p.is_last = true
+                    },
+                    _ => {
+                        if p.partial.len() + frame.payload.len() > MAX_RAW { return say_goodbye(mut p, 1009) }
+                        p.partial.push_bytes(frame.payload)
+                        if !frame.fin { continue }
+                        let message = std.mem.replace<Vec<u8>>(mut p.partial, [])
+                        if !take_call(mut p, message, arrivals) { return say_goodbye(mut p, 1008) }
+                    },
+                }
+            },
+            .TooLarge { .. } => return say_goodbye(mut p, 1009),
+            .Malformed => return say_goodbye(mut p, 1002),
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct CallHead { priv call: str, priv token: str }
+
+/// A call is `[number: u32][head length: u32][head as JSON][body]`. One without a name only shows that the device is
+/// there, for browsers, which cannot ping. Answers whether it was a call.
+priv fn take_call(mut p: Peer, message: [u8], arrivals: std.sync.Channel<Request>) -> bool needs { std.sys.Clock } {
+    if message.len() < 8 || p.open.len() >= MAX_OPEN { return false }
+    let number = u32_at(message, 0)
+    let size = u32_at(message, 4).to_u64()
+    if message.len() < 8 + size { return false }
+    let head = std.json.decode<CallHead>(std.text.from_utf8_lossy(message[8..8 + size])) catch { std.json.Bad { .. } => return false }
+    p.count += 1
+    p.open.push(Open { request: request_id(p), number })
+    if head.call.is_empty() { send_reply(mut p, Order { id: request_id(p), answer: Answer {} }); return true }
+    deliver(arrivals, Request {
+        id: request_id(p), method: "", url: "", headers: [], body: message[8 + size..].to_vec(),
+        call: .Some(Call { name: head.call, token: head.token }), arrived: now_ms()
+    })
+}
+
+priv fn u32_at(raw: [u8], at: u64) -> u32 { raw[at].to_u32() | (raw[at + 1].to_u32() << 8) | (raw[at + 2].to_u32() << 16) | (raw[at + 3].to_u32() << 24) }
+
+/// Answers a call with `[number: u32][status: u32][body]`.
+priv fn send_reply(mut p: Peer, order: Order) {
+    if p.is_last { return }
+    for o in p.open {
+        if o.request != order.id { continue }
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(o.number)
+        data.push_u32_le(order.answer.status.to_u32())
+        data.push_bytes(order.answer.body)
+        http.ws_encode_frame_into(mut p.output, true, http.WS_OPCODE_BINARY, data, .None)
+    }
+    p.open.retain { o => o.request != order.id }
 }
 
 /// Header text can hold names people chose, so bytes HTTP forbids are dropped instead of failing the answer.

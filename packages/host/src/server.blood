@@ -1,9 +1,12 @@
-/// The HTTP server. One task runs every connection and puts requests in a queue. Answers go back by id, so
+/// The server of calls over WebSockets, and of the few pages that links open. One task runs every connection and puts requests in a queue. Answers go back by id, so
 /// routing and every decision stay with the callers, and a request can wait without holding a thread.
 namespace host
 
-/// How long to hold a request that waits for news. Proxies often end silent ones after 30 seconds.
-pub const LONG_POLL: u64 = 25000
+/// Where devices open their WebSocket.
+priv const SOCKET: str = "/socket"
+
+/// What a device asks over its WebSocket.
+pub struct Call { pub name: str, pub token: str }
 
 pub struct Request {
     pub id: u64
@@ -13,6 +16,9 @@ pub struct Request {
     /// Names are lowercase.
     pub headers: Vec<(str, str)>
     pub body: Vec<u8>
+    /// Set when it came over a WebSocket. Then there is only a body beside it, and of the answer only the status and
+    /// the body count.
+    pub call: Option<Call> = .None
     /// Its time in `hold` is over, so answer it now.
     pub is_late: bool = false
     /// Milliseconds on the clock when it came.

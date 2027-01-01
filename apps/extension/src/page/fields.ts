@@ -87,7 +87,12 @@ type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 function controlsOf(input: HTMLInputElement) {
   const all = groupOf(input).querySelectorAll<Control>('input, select, textarea')
   return [...all]
-    .filter(control => !control.disabled && !['hidden', 'file'].includes(control.type) && control.checkVisibility())
+    .filter(
+      control =>
+        !control.disabled &&
+        !['hidden', 'file'].includes(control.type) &&
+        control.checkVisibility(),
+    )
     .map(control => ({
       control,
       names: [control.name, control.id, control.ariaLabel, control.labels?.[0]?.textContent]

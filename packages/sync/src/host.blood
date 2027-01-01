@@ -92,19 +92,21 @@ priv fn fault(status: u32, message: str) -> Fault { Fault { status, message: mes
 /// Answers one call. `wait` answers at once here: the server asks again when something changed.
 pub fn Host.handle(mut h: Host, path: str, token: str, body: str) -> Answer needs { crypto.Crypto, vault.Log, Desk, std.sys.Clock } {
     let done: str = try { h.answer(path, token, body)? } catch {
-        Fault { status, message } => return Answer { status, body: std.json.encode(Refused { error: message }) },
-        vault.Problem { message } => return Answer { status: 400, body: std.json.encode(Refused { error: message }) },
+        Fault { status, message } => return Answer { status, body: refusal(message) },
+        vault.Problem { message } => return Answer { status: 400, body: refusal(message) },
     }
-    Answer { status: 200, body: done }
+    Answer { status: 200, body: std.bytes.of_str(done) }
 }
+
+priv fn refusal(message: str) -> Vec<u8> { std.bytes.of_str(std.json.encode(Refused { error: message.clone() })) }
 
 /// A number that changes with every item, request and join.
 pub fn Host.revision(h: Host) -> u64 { h.last + h.news }
 
-/// Whether a `wait` has nothing to say yet and may be held back.
-pub fn Host.may_hold(h: Host, body: str) -> bool {
-    let w = std.json.decode<Wait>(body) catch { std.json.Bad { .. } => return false }
-    w.log == h.log && w.after >= h.last && w.news == h.news
+/// How long a `wait` that has nothing to say yet stays open, or 0 when it has.
+pub fn Host.hold_ms(h: Host, body: str) -> u64 {
+    let w = std.json.decode<Wait>(body) catch { std.json.Bad { .. } => return 0 }
+    if w.log == h.log && w.after >= h.last && w.news == h.news { std.num.min(w.ms, HOLD_MS) } else { 0 }
 }
 
 /// Whether a token is a signed-in device's, for what goes past `handle`, such as files.

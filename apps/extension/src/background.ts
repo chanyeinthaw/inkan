@@ -6,7 +6,9 @@ import { Store } from './store.ts'
 import { type Filling, PageAsk, PopupAsk } from './wire.ts'
 
 class Background extends Context.Service<Background, Hub>()('@inkan/extension/background') {
-  static readonly layer = Layer.effect(this, makeHub).pipe(Layer.provide([Core.layer, Icons.layer, Store.layer]))
+  static readonly layer = Layer.effect(this, makeHub).pipe(
+    Layer.provide([Core.layer, Icons.layer, Store.layer]),
+  )
 }
 
 const runtime = ManagedRuntime.make(Background.layer)

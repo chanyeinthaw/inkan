@@ -17,8 +17,8 @@ priv struct Call { priv name: str, priv input: str }
 /// Takes a call, answers it and tells the browser how it went.
 @export("inkan_run") pub fn inkan_run() {
     provide { Browser, native.Ffi } {
-        provide { native.Crypto, Http, Log, Clock, Random } {
-            provide { sync.Http } {
+        provide { native.Crypto, Socket, Log, Clock, Random } {
+            {
                 let c = ask<Call>("call", "null") catch { vault.Problem { .. } => return }
                 let _ = try { say("reply", core.call(c.name, c.input)?)? } catch { vault.Problem { message } => say("refuse", message) ?? "" }
             }
@@ -54,21 +54,17 @@ pub layer Random: std.sys.Random needs { Browser } {
 }
 
 @derive(std.Json)
-priv struct Header { priv name: str, priv value: str }
+priv struct WireCall { priv url: str, priv name: str, priv token: str, priv body: str, priv ms: u64 }
 
 @derive(std.Json)
-priv struct Request { priv method: str, priv url: str, priv headers: Vec<Header>, priv body: str, priv timeout_ms: u64 }
+priv struct WireAnswer { priv status: u32, priv body: str }
 
-@derive(std.Json)
-priv struct Response { priv status: i64, priv body: str }
-
-/// Requests with text both ways, which is all that calls to a primary need.
-pub layer Http: fetch.Http needs { Browser } {
-    fn send(q: fetch.Request) -> fetch.Response fails { fetch.Failure } {
-        let headers = [Header { name: h.0.clone(), value: h.1.clone() } for h in q.headers]
-        let r = ask<Response>("fetch", std.json.encode(Request { method: q.method.clone(), url: q.url.clone(), headers, body: std.text.from_utf8_lossy(q.body), timeout_ms: q.timeout_ms })) catch {
-            vault.Problem { message } => fail fetch.Failure { code: 3, message }
+/// Calls with text both ways. The extension has no files.
+pub layer Socket: sync.Wire needs { Browser } {
+    fn call(url: str, name: str, token: str, body: [u8], ms: u64) -> sync.Answer fails { sync.Offline } {
+        let a = ask<WireAnswer>("wire", std.json.encode(WireCall { url: url.clone(), name: name.clone(), token: token.clone(), body: std.text.from_utf8_lossy(body), ms })) catch {
+            vault.Problem { .. } => fail sync.unreachable(url)
         }
-        fetch.Response { status: r.status, url: q.url.clone(), headers: [], body: std.bytes.of_str(r.body) }
+        sync.Answer { status: a.status, body: std.bytes.of_str(a.body) }
     }
 }

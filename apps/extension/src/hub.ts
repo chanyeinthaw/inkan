@@ -4,7 +4,15 @@
  */
 import { Clock, Effect, Option } from 'effect'
 import { approveHere } from './bridge.ts'
-import { type Answered, Core, CoreError, type Entry, type Past, type Status, type Value } from './core/core.ts'
+import {
+  type Answered,
+  Core,
+  CoreError,
+  type Entry,
+  type Past,
+  type Status,
+  type Value,
+} from './core/core.ts'
 import { Icons } from './icons.ts'
 import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
 import {
@@ -17,7 +25,6 @@ import {
   type View,
 } from './wire.ts'
 
-const POLL = '1500 millis'
 /** How long the values of an approval for once wait for their use. */
 const ONCE_MS = 60_000
 const MAX_TRIES = 5
@@ -97,7 +104,7 @@ export const makeHub = Effect.gen(function* () {
   let made: ReadonlyArray<Past> = []
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
-  let isWatching = false
+  let isListening = false
   let getting: View['getting'] = null
   let isAskingMac = false
 
@@ -204,7 +211,6 @@ export const makeHub = Effect.gen(function* () {
   const begin = Effect.fn('Hub.begin')(function* (asking: Omit<Asking, 'state'>) {
     const started: Asking = { ...asking, state: 'waiting' }
     yield* keep({ asking: started })
-    yield* watch
     return started
   })
 
@@ -217,7 +223,9 @@ export const makeHub = Effect.gen(function* () {
       const { request } = asking
       return approveHere(request).pipe(
         Effect.flatMap(answer => core.call('ask.take', { request, answer })),
-        Effect.catch(() => Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired', hours: 0 })),
+        Effect.catch(() =>
+          Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired', hours: 0 }),
+        ),
         Effect.flatMap(answer => settle(asking, answer)),
         Effect.ignore,
         Effect.ensuring(
@@ -360,25 +368,36 @@ export const makeHub = Effect.gen(function* () {
     yield* settle(asking, yield* core.call('ask.poll', { request: asking.request }))
   })
 
-  const watching = Effect.gen(function* () {
-    while (session.asking?.state === 'waiting') {
-      // The network may be back at the next look.
-      yield* poll(session.asking).pipe(Effect.ignore)
-      yield* Effect.sleep(POLL)
-      // Chrome ends a background that uses none of its interfaces for 30 seconds.
-      yield* Effect.promise(() => chrome.runtime.getPlatformInfo())
-    }
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        isWatching = false
-      }),
-    ),
+  const lookAtRequest = Effect.suspend(() =>
+    session.asking?.state === 'waiting' ? poll(session.asking).pipe(Effect.ignore) : Effect.void,
   )
-  const watch: Effect.Effect<void> = Effect.suspend(() => {
-    if (isWatching || session.asking?.state !== 'waiting') return Effect.void
-    isWatching = true
-    return watching.pipe(Effect.forkIn(scope), Effect.asVoid)
+
+  /** Hears from the primary when something changed or a request was answered. Ends when it cannot be reached. */
+  const listening = Effect.gen(function* () {
+    while (status.stage === 'ready') {
+      if (!(yield* core.hear)) continue
+      yield* sync.pipe(Effect.ignore)
+      yield* lookAtRequest
+    }
+  })
+  const listen: Effect.Effect<void> = Effect.suspend(() => {
+    if (isListening || status.stage !== 'ready') return Effect.void
+    isListening = true
+    return listening.pipe(
+      Effect.ignore,
+      // The network may be back at the next try. What this browser wrote meanwhile goes first.
+      Effect.andThen(Effect.sleep('5 seconds')),
+      Effect.andThen(sync.pipe(Effect.ignore)),
+      Effect.andThen(lookAtRequest),
+      Effect.ensuring(
+        Effect.sync(() => {
+          isListening = false
+        }),
+      ),
+      Effect.andThen(Effect.suspend(() => listen)),
+      Effect.forkIn(scope),
+      Effect.asVoid,
+    )
   })
 
   // ---- Pages ----
@@ -605,6 +624,7 @@ export const makeHub = Effect.gen(function* () {
         getting = null
         yield* keep({ joining: null })
         yield* refresh
+        yield* listen
       } else if (progress !== undefined) getting = { progress, is_stuck: false }
     }
   }).pipe(
@@ -621,7 +641,8 @@ export const makeHub = Effect.gen(function* () {
       const { is_done, progress } = yield* core.call('join.poll')
       if (is_done) {
         yield* keep({ joining: null })
-        return yield* refresh
+        yield* refresh
+        return yield* listen
       }
       if (progress === undefined) return
       getting = { progress, is_stuck: true }
@@ -790,13 +811,14 @@ export const makeHub = Effect.gen(function* () {
 
   const tick = Effect.gen(function* () {
     if (status.stage !== 'ready') return
-    yield* watch
+    yield* listen
     yield* tidy
-    yield* syncLater
+    yield* lookAtRequest
   })
 
   yield* refresh.pipe(Effect.ignore)
-  yield* watch
+  yield* syncLater
+  yield* listen
   return {
     page,
     popup,

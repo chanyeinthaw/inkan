@@ -73,7 +73,7 @@ priv fn wait_answer(mut h: Here, r: approval.Request) -> approval.Answer needs {
             continue
         } }
         if found is .Some(answer) { return answer }
-        news = sync.wait_news(mut h.s, h.me, news) catch { t => if t.is_offline() { news } else { fail failure(t.message) } }
+        news = sync.wait_news(mut h.s, h.me, news, (r.at + approval.WAIT_MS - vault.now()).to_u64()) catch { t => if t.is_offline() { news } else { fail failure(t.message) } }
     }
     fail failure("Nobody answered in 10 minutes. Run it again to ask again")
 }

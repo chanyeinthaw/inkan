@@ -41,6 +41,7 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
         "join.open" => encode(open_join(read(input)?)?),
         "join.approve" => encode(approve_join(read(input)?)?),
         "sync" => encode(sync_now()?),
+        "hear" => encode(hear()?),
         "wait" => encode(wait()?),
         "entries" => encode(entries()?),
         "entry.save" => encode(save_entry(read(input)?)?),

@@ -1,0 +1,14 @@
+/// `sync.Wire`, done by `native/src/socket.rs`.
+namespace host
+
+@derive(std.Json)
+priv struct CallStart { priv url: str, priv name: str, priv token: str, priv ms: u64 }
+
+pub layer Socket: sync.Wire needs { Ffi, std.sys.Poll } {
+    fn call(url: str, name: str, token: str, body: [u8], ms: u64) -> sync.Answer fails { sync.Offline } {
+        let head = std.json.encode(CallStart { url: url.clone(), name: name.clone(), token: token.clone(), ms })
+        let raw = try { wait_job(take_reply(Ffi.call_start(std.bytes.of_str(head), body))?)? } catch { Failure { .. } => fail sync.unreachable(url) }
+        if raw.len() < 4 { fail sync.unreachable(url) }
+        sync.Answer { status: u32_at(raw, 0), body: raw.slice(4, raw.len()) }
+    }
+}

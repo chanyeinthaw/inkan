@@ -27,6 +27,7 @@ final class Vault {
     /// How far it is with many changes, after this iPhone was away for a while.
     private(set) var progress: Progress?
     var asked: Asked?
+    private var waiting: Task<Void, any Error>?
     /// Opening a link.
     let linkAction = Action()
 
@@ -52,6 +53,14 @@ final class Vault {
         if let fresh = try? await core.requests(), fresh != requests { withAnimation(.snappy) { requests = fresh } }
     }
 
+    /// Waits for the primary to tell of a change. A wait goes on while the app is away, so there is only ever one.
+    private func hear() async throws {
+        let wait = waiting ?? Task { [core] in _ = try await core.wait() }
+        waiting = wait
+        defer { waiting = nil }
+        try await wait.value
+    }
+
     /// Keeps up with the primary until the task ends.
     func follow() async {
         defer { progress = nil }
@@ -65,7 +74,11 @@ final class Vault {
                     await refresh()
                 }
                 await refreshRequests()
-                do { _ = try await core.wait() } catch { try? await Task.sleep(for: .seconds(5)) }
+                do { try await hear() } catch {
+                    // What was written while the connection was gone goes first.
+                    hasCaughtUp = false
+                    try? await Task.sleep(for: .seconds(5))
+                }
                 await refresh()
             } else { try? await Task.sleep(for: .seconds(1)) }
         }
@@ -75,7 +88,7 @@ final class Vault {
     func change(_ work: (Core) async throws -> Void) async throws {
         try await work(core)
         await refresh()
-        // Sends it now, because `wait` may only do so after 25 seconds. Offline, it does that later.
+        // Sends it now. Offline, `follow` does that later.
         Task { [core] in try? await core.sync() }
         await refreshRequests()
     }

@@ -1,6 +1,6 @@
 /** The calls of docs/core.md, typed. */
 import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
-import { type Input, run } from './module.ts'
+import { type Input, makeRun } from './module.ts'
 
 /** `message` is for people. */
 export class CoreError extends Schema.TaggedError<CoreError>()('CoreError', {
@@ -68,6 +68,7 @@ const replies = {
     progress: Schema.optional(Progress),
   }),
   sync: Schema.Struct({ has_changed: Schema.Boolean, has_more: Schema.Boolean }),
+  hear: Schema.Struct({ has_changed: Schema.Boolean }),
   entries: Schema.Struct({ entries: Schema.Array(Entry) }),
   'entry.save': Schema.Struct({ id: Schema.String }),
   'entry.read': Schema.Struct({ values: Schema.Array(Value) }),
@@ -98,14 +99,18 @@ export class Core extends Context.Service<
       name: Name,
       input?: Input,
     ) => Effect.Effect<Replies[Name]['Type'], CoreError>
+    /** Waits, beside all calls, until the primary tells of a change or ten minutes went by. */
+    readonly hear: Effect.Effect<boolean, CoreError>
   }
 >()('@inkan/extension/core/core') {
   static readonly layer = Layer.effect(
     this,
     Effect.gen(function* () {
-      const turn = yield* Semaphore.make(1)
-      return Core.of({
-        call: (name, input = {}) =>
+      /** A module does one call at a time, so what waits for long has one of its own. */
+      const makeCall = Effect.gen(function* () {
+        const turn = yield* Semaphore.make(1)
+        const run = makeRun()
+        return <Name extends keyof Replies>(name: Name, input: Input = {}) =>
           Effect.tryPromise({
             try: () => run(name, input),
             catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
@@ -120,7 +125,13 @@ export class Core extends Context.Service<
                     ),
                   ),
             ),
-          ),
+          )
+      })
+      const call = yield* makeCall
+      const listen = yield* makeCall
+      return Core.of({
+        call,
+        hear: listen('hear').pipe(Effect.map(({ has_changed }) => has_changed)),
       })
     }),
   )

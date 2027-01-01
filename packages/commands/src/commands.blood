@@ -100,7 +100,7 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
     let command = args.get_cloned(0) ?? "help"
     let rest = if args.is_empty() { args.clone() } else { args.slice(1, args.len()) }
     if command == "serve" || command == "launcher" || command == "keeper" { host.hold_signals() }
-    provide { native.Crypto, host.Http, sync.Http } {
+    provide { native.Crypto, host.Http, host.Socket } {
         try {
             match command {
                 "help" | "--help" | "-h" => print(USAGE)?,
@@ -457,7 +457,7 @@ priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.
 priv struct BackupLine { @std.Json(omit_empty) priv items: Vec<vault.Signed> = [], @std.Json(omit_empty) priv blob: str = "", @std.Json(omit_empty) priv base64: str = "" }
 
 /// Writes the vault to a file. What is encrypted in the vault is encrypted there too, but names are not.
-priv fn backup(mut h: Here, file: str) needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+priv fn backup(mut h: Here, file: str) needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     let items = [r.signed.clone() for r in vault.Log.rows()?]
     if std.sys.Fs.exists(file) ?? false { fail failure("$file exists already") }
     sync.fetch_files(mut h.s, h.me)?

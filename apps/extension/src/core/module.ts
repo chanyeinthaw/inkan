@@ -2,6 +2,7 @@
 import { Schema } from 'effect'
 import type { Value } from './core.ts'
 import * as database from './database.ts'
+import { callServer } from './socket.ts'
 
 export type Input = Readonly<
   Record<
@@ -32,33 +33,25 @@ const readRows = json(
   ),
 )
 const readNote = json(Schema.Struct({ key: Schema.String, value: Schema.String }))
-const readRequest = json(
+const readCall = json(
   Schema.Struct({
-    method: Schema.String,
     url: Schema.String,
-    headers: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })),
+    name: Schema.String,
+    token: Schema.String,
     body: Schema.String,
-    timeout_ms: Schema.Finite,
+    ms: Schema.Finite,
   }),
 )
 
-async function send(input: string) {
-  const { method, url, headers, body, timeout_ms } = readRequest(input)
-  const answer = await fetch(url, {
-    method,
-    headers: headers.map(({ name, value }): [string, string] => [name, value]),
-    body,
-    cache: 'no-store',
-    credentials: 'omit',
-    redirect: 'manual',
-    signal: AbortSignal.timeout(timeout_ms),
-  })
-  return { status: answer.status, body: await answer.text() }
-}
-
 /** What the module may ask for besides its call. */
 const services = new Map<string, (input: string) => Promise<unknown>>([
-  ['fetch', send],
+  [
+    'wire',
+    input => {
+      const { url, name, token, body, ms } = readCall(input)
+      return callServer(url, name, token, body, ms)
+    },
+  ],
   ['log.rows', () => database.rows()],
   ['log.get', input => database.row(readText(input))],
   ['log.is_settled', input => database.isSettled(readText(input))],
@@ -133,17 +126,18 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
   }
 }
 
-let module: ReturnType<typeof start> | undefined
-
-/** Does one call. The caller sees to it that there is never a second at the same time. */
-export async function run(name: string, input: Input): Promise<Reply> {
-  module ??= start()
-  try {
-    return await (
-      await module
-    )(name, input)
-  } catch (error) {
-    module = undefined
-    throw error
+/** Does calls, one at a time: the caller sees to it that there is never a second at the same time. */
+export function makeRun() {
+  let module: ReturnType<typeof start> | undefined
+  return async (name: string, input: Input): Promise<Reply> => {
+    module ??= start()
+    try {
+      return await (
+        await module
+      )(name, input)
+    } catch (error) {
+      module = undefined
+      throw error
+    }
   }
 }

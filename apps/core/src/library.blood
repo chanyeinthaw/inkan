@@ -12,7 +12,7 @@ priv struct Place { priv dir: str }
 
 @export("inkan_call") pub fn inkan_call(name: [u8], input: [u8]) -> u64 {
     provide { std.sys.Host, host.Ffi, native.Ffi, Replies } {
-        provide { native.Crypto, host.Http } {
+        provide { native.Crypto, host.Socket } {
             let done: str = answer_here(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(input)) catch { e => {
                 return Replies.put(1, std.bytes.of_str(e.message))
             } }
@@ -22,11 +22,11 @@ priv struct Place { priv dir: str }
 }
 
 /// Opens the vault in the call's folder and answers from there.
-priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.Http, host.Ffi, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { vault.Problem } {
+priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, host.Ffi, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { vault.Problem } {
     let dir = read<Place>(input)?.dir
     try {
         provide { host.Sqlite(std.path.join(dir, "inkan.db"), false) } {
-            provide { db.Log, sync.Http, sync.Folder(std.path.join(dir, "blobs")) } {
+            provide { db.Log, sync.Folder(std.path.join(dir, "blobs")) } {
                 db.prepare()?
                 match name {
                     "sync" | "wait" => {
@@ -49,7 +49,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.H
     }
 }
 
-priv fn send_files() needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
+priv fn send_files() needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
     sync.send_files(mut s, need_me()?)?
 }
@@ -71,7 +71,7 @@ priv struct NewFile { priv id: str, priv path: str, priv name: str }
 priv struct AddedFile { priv file: str }
 
 /// Adds a file and sends it when the primary is there. Otherwise the next sync does.
-priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let content = std.sys.Fs.read(q.path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read ${q.name}") }
     let s = vault.load()?
@@ -87,7 +87,7 @@ priv struct OpenFile { priv id: str, priv file: str, priv keys: str }
 priv struct OpenedFile { priv path: str }
 
 /// Decrypts a file into the app's temporary folder.
-priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, fetch.Http, sync.Blobs, sync.Wire, vault.Log, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
+priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
     let content = sync.read_file(mut s, me, keys_of(s, me, q.keys)?, q.id, q.file) catch {

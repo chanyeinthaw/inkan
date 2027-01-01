@@ -183,7 +183,7 @@ priv fn keep_keys(s: vault.State, keys: vault.Keys) needs { Enclave, vault.Log }
 }
 
 /// Sends what was just written, and has the vault that came back shown.
-priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, fetch.Http, sync.Blobs, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
+priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, sync.Blobs, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
     let _ = sync.run(mut s, me)?
     sync.send_files(mut s, me)?
     tell(d, .Online { is_online: true })
@@ -490,7 +490,7 @@ pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Lo
     let pause: i64 = 5
     loop {
         if std.tasks.scope_cancelled() { return }
-        let heard = try { Option.Some(follow_once(d, news)?) } catch {
+        let heard = try { Option.Some(follow_once(d, news, pause > 5)?) } catch {
             sync.Trouble { message, status } => {
                 let t = sync.Trouble { message, status }
                 if t.is_removed() { tell(d, .Removed) } else if t.is_offline() { tell(d, .Online { is_online: false }) }
@@ -511,10 +511,12 @@ pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Lo
 }
 
 /// One wait. Answers the number of the news it saw, or 0 when there is no vault yet.
-priv fn follow_once(d: std.sync.Channel<News>, news: u64) -> u64 needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+priv fn follow_once(d: std.sync.Channel<News>, news: u64, was_off: bool) -> u64 needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let .Some(me) = sync.me()? else { return 0 }
     let s = vault.load()?
     if s.id.is_empty() || sync.is_joining()? { return 0 }
+    // What was written while the connection was gone goes first.
+    if was_off && sync.run(mut s, me)? { tell_state(d, s)? }
     let (has_changed, heard) = sync.wait_changes(mut s, me, news)?
     tell(d, .Online { is_online: true })
     if has_changed { tell_state(d, s)? }

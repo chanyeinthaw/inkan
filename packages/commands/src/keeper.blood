@@ -126,6 +126,9 @@ priv fn serve_orders() needs { host.Local, Held, std.sys.Clock } {
     }
 }
 
+/// How often it looks for keys whose time is over.
+priv const FORGET_MS: u64 = 60_000
+
 /// Drops keys whose approval the owner ended, and ends when nothing is kept. While the primary cannot be reached,
 /// keys stay until their time is over.
 priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
@@ -143,7 +146,7 @@ priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held
                 let h = open_here()?
                 let ended: Vec<str> = []
                 for t in sync.tickets(mut h.s, h.me)? { if t.outcome != .Approved && kept.contains(t.request.id) { ended.push(t.request.id.clone()) } }
-                news = sync.wait_news(mut h.s, h.me, news)?
+                news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)?
                 ended
             }
         } catch {

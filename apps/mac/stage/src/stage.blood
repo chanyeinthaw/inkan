@@ -15,14 +15,14 @@ priv fn host_file(home: str) -> str { "$home/primary.db" }
 layer Primary(home: str, me: vault.Introduction): sync.Wire needs { crypto.Crypto, host.Ffi, std.sys.Clock, std.tasks.Tasks } {
     let desk: std.sync.Mutex<Option<sync.Host>> = std.sync.Mutex.new(.None)
 
-    fn post(_url: str, path: str, token: str, body: str) -> sync.Answer fails { sync.Offline } {
-        let call = path["/api/".len()..].clone()
+    fn call(_url: str, call: str, token: str, sent: [u8], _ms: u64) -> sync.Answer fails { sync.Offline } {
+        let body = std.text.from_utf8_lossy(sent)
         // A primary holds this back until there is news.
         for _ in 0..50u64 {
             let a = answer(desk, home, me, call, token, body) catch { _ => fail sync.Offline { message: "The stage broke" } }
             if call != "wait" || a.status != 200 { return a }
             let asked = std.json.decode<sync.Wait>(body) catch { std.json.Bad { .. } => return a }
-            let news = std.json.decode<sync.News>(a.body) catch { std.json.Bad { .. } => return a }
+            let news = std.json.decode<sync.News>(std.text.from_utf8_lossy(a.body)) catch { std.json.Bad { .. } => return a }
             if news.has_items || news.news != asked.news { return a }
             std.tasks.sleep(std.time.millis(100)) ?? ()
         }

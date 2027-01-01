@@ -51,7 +51,8 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | Call | Input | Reply |
 | --- | --- | --- |
 | `sync` ⇅ | | `{ has_changed, has_more, progress }`. Takes one page: call it again while `has_more` |
-| `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too. New requests and devices that want to join are changes as well |
+| `wait` ⇅ | | `{ has_changed }`, once the primary tells of a change, or after 10 minutes. Syncs too. New requests and devices that want to join are changes as well |
+| `hear` ⇅ | | The same without the sync, for an app that waits beside its other calls |
 | `entries` | | `{ entries: [Entry] }`, with trash |
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |

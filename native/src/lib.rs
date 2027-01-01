@@ -11,6 +11,8 @@ mod job;
 #[cfg(feature = "host")]
 mod qr;
 #[cfg(feature = "host")]
+mod socket;
+#[cfg(feature = "host")]
 mod sqlite;
 
 #[cfg(target_arch = "wasm32")]

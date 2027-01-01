@@ -143,12 +143,23 @@ priv struct Synced { priv has_changed: bool, priv has_more: bool, priv progress:
 /// Note of the primary's number of requests and joins that this device saw last.
 priv const NEWS: str = "news"
 
+/// Waits for the primary to tell of a change, and takes nothing. For an app that syncs by another call.
+priv fn hear() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let me = need_me()?
+    let s = vault.load()?
+    let at = sync.next_push()?
+    let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
+    let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
+    vault.Log.set_note(NEWS, "${heard.news}")?
+    Changed { has_changed: heard.has_items || heard.news != seen }
+}
+
 priv fn wait() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
     let at = sync.next_push()?
     let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
-    let heard = sync.call<sync.Wait, sync.News>(mut s, me, "wait", sync.Wait { log: at.log, after: at.after, news: seen })?
+    let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
     vault.Log.set_note(NEWS, "${heard.news}")?
     if !heard.has_items { return Changed { has_changed: heard.news != seen } }
     // Another call may have changed the vault while this one waited.

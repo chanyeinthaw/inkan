@@ -40,7 +40,7 @@ test "a failed transaction leaves nothing behind and frees the connection" {
 /// `/news` waits for a wake, `/quiet` runs out of time, and anything else answers how long the body was.
 fn answer_all() needs { Server } {
     while Server.next() is .Some(q) {
-        if q.url == "/news" && q.wakes == 0 { Server.hold(q, "news", LONG_POLL); continue }
+        if q.url == "/news" && q.wakes == 0 { Server.hold(q, "news", 25000); continue }
         if q.url == "/quiet" && !q.is_late { Server.hold(q, "quiet", 10); continue }
         Server.answer(q.id, Answer { headers: [("x-late", "${q.is_late}")], body: std.bytes.of_str("${q.method} ${q.body.len()}") })
     }

@@ -18,14 +18,19 @@ priv fn note(key: str) -> str needs { vault.Log } fails { Trouble } {
 
 priv fn set_note(key: str, value: str) needs { vault.Log } fails { Trouble } { vault.Log.set_note(key, value) catch { e => fail trouble(e) } }
 
-/// Posts to `url` and reads the reply.
-pub fn call_at<I: std.Json, O: std.Json>(url: str, path: str, token: str, input: I) -> O needs { Wire } fails { Trouble } {
-    let a = Wire.post(url, "/api/$path", token, std.json.encode(input)) catch { Offline { message } => fail Trouble { message, status: 0 } }
+/// Calls the machine at `url` and reads the reply.
+pub fn call_at<I: std.Json, O: std.Json>(url: str, name: str, token: str, input: I) -> O needs { Wire } fails { Trouble } {
+    let body = send_call(url, name, token, std.bytes.of_str(std.json.encode(input)), PROMPT_MS)?
+    std.json.decode_bytes<O>(body) catch { _ => fail Trouble { message: "The server does not speak Inkan's language" } }
+}
+
+priv fn send_call(url: str, name: str, token: str, body: [u8], ms: u64) -> Vec<u8> needs { Wire } fails { Trouble } {
+    let a = Wire.call(url, name, token, body, ms) catch { Offline { message } => fail Trouble { message, status: 0 } }
     if a.status != 200 {
-        let said = std.json.decode<Refused>(a.body) catch { std.json.Bad { .. } => Refused { error: "The server answered ${a.status}" } }
+        let said = std.json.decode<Refused>(std.text.from_utf8_lossy(a.body)) catch { std.json.Bad { .. } => Refused { error: "The server answered ${a.status}" } }
         fail Trouble { message: said.error, status: a.status }
     }
-    std.json.decode<O>(a.body) catch { _ => fail Trouble { message: "The server does not speak Inkan's language" } }
+    a.body.clone()
 }
 
 /// Signs in at `url` as `device`, or as the owner during recovery.
@@ -37,30 +42,38 @@ pub fn sign_in(url: str, device: str, secret: [u8]) -> str needs { crypto.Crypto
 
 /// A call to the primary as this device. It signs in when it has to, and looks for a new primary when the one it
 /// knows is gone.
-pub fn call<I: std.Json, O: std.Json>(mut s: vault.State, me: vault.Me, path: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    try_call<I, O>(s, me, path, input) catch { t => {
+pub fn call<I: std.Json, O: std.Json>(mut s: vault.State, me: vault.Me, name: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { call_within<I, O>(mut s, me, name, input, PROMPT_MS)? }
+
+priv fn call_within<I: std.Json, O: std.Json>(mut s: vault.State, me: vault.Me, name: str, input: I, ms: u64) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let body = call_raw(mut s, me, name, std.bytes.of_str(std.json.encode(input)), ms)?
+    std.json.decode_bytes<O>(body) catch { _ => fail Trouble { message: "The server does not speak Inkan's language" } }
+}
+
+/// The same with bytes both ways, for files.
+priv fn call_raw(mut s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    try_call(s, me, name, body, ms) catch { t => {
         if !t.is_offline() || !find_primary(mut s)? { fail t }
-        try_call<I, O>(s, me, path, input)?
+        try_call(s, me, name, body, ms)?
     } }
 }
 
-priv fn try_call<I: std.Json, O: std.Json>(s: vault.State, me: vault.Me, path: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+priv fn try_call(s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let url = s.primary.url.clone()
     if url.is_empty() { fail Trouble { message: "This device is not in a vault" } }
     // The token belongs to one primary.
     let mark = "${s.primary.term} "
     let kept = note("token")?
     if kept.starts_with(mark) {
-        let done: Option<O> = try { Option.Some(call_at<I, O>(url, path, kept[mark.len()..].clone(), input)?) } catch { t => {
+        let done: Option<Vec<u8>> = try { Option.Some(send_call(url, name, kept[mark.len()..], body, ms)?) } catch { t => {
             if t.status != 401 { fail t }
-            Option<O>.None
+            Option<Vec<u8>>.None
         } }
         if done is .Some(out) { return out }
     }
     let secret = vault.unbase64(me.sign) catch { e => fail trouble(e) }
     let token = sign_in(url, me.device, secret)?
     set_note("token", "$mark$token")?
-    call_at<I, O>(url, path, token, input)?
+    send_call(url, name, token, body, ms)?
 }
 
 /// Asks the machines that may take over, and the one before, which is the primary now. Only the owner's signature counts. A primary asks this too
@@ -105,16 +118,21 @@ pub fn promote(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, 
     let _ = run(mut s, me)?
 }
 
-/// Waits up to 25 seconds until requests are not as in `news` anymore, and answers what they are as now.
-pub fn wait_news(mut s: vault.State, me: vault.Me, news: u64) -> u64 needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    call<Wait, News>(mut s, me, "wait", Wait { log: note("log")?, after: std.u32.MAX.to_u64(), news })?.news
+/// Waits until requests are not as in `news` anymore, for `ms` at most, and answers what they are as now.
+pub fn wait_news(mut s: vault.State, me: vault.Me, news: u64, ms: u64) -> u64 needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    listen(mut s, me, Wait { log: note("log")?, after: std.u32.MAX.to_u64(), news, ms })?.news
 }
 
-/// Waits up to 25 seconds for a change of the vault or of requests, and takes it.
+/// Waits for a change of the vault or of requests, and takes it.
 pub fn wait_changes(mut s: vault.State, me: vault.Me, news: u64) -> (bool, u64) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let w = call<Wait, News>(mut s, me, "wait", Wait { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, news })?
+    let w = listen(mut s, me, Wait { log: note("log")?, after: std.text.parse_u64(note("after")?) ?? 0, news })?
     let has_changed = if w.has_items { run(mut s, me)? } else { false }
     (has_changed || w.news != news, w.news)
+}
+
+/// Waits for the primary to tell of a change.
+pub fn listen(mut s: vault.State, me: vault.Me, w: Wait) -> News needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    call_within<Wait, News>(mut s, me, "wait", w, w.ms + PROMPT_MS)?
 }
 
 /// How much of the primary's log this device has.

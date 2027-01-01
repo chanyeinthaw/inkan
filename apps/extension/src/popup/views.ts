@@ -122,23 +122,25 @@ const joiningView = (h: H, model: Model, view: View) => {
 const gettingView = (h: H, { progress, is_stuck }: NonNullable<View['getting']>) =>
   h.main.children(
     bar(h, 'Inkan', null),
-    h.div.class('mid').children(
-      mark(h, true),
-      h.h2.children(is_stuck ? 'Connection lost' : 'Getting your vault'),
-      h.progress
-        .attrs({ max: String(Math.max(progress.total, 1)), 'aria-label': 'Progress' })
-        .attrs({ value: String(progress.done) }),
-      h.span
-        .class('s')
-        .children(
-          progress.total === 0
-            ? ''
-            : `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`,
-        ),
-      is_stuck
-        ? button(h, 'Try again', 'go', Message.Asked({ what: { ask: 'look', page: '' } }))
-        : null,
-    ),
+    h.div
+      .class('mid')
+      .children(
+        mark(h, true),
+        h.h2.children(is_stuck ? 'Connection lost' : 'Getting your vault'),
+        h.progress
+          .attrs({ max: String(Math.max(progress.total, 1)), 'aria-label': 'Progress' })
+          .attrs({ value: String(progress.done) }),
+        h.span
+          .class('s')
+          .children(
+            progress.total === 0
+              ? ''
+              : `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`,
+          ),
+        is_stuck
+          ? button(h, 'Try again', 'go', Message.Asked({ what: { ask: 'look', page: '' } }))
+          : null,
+      ),
   )
 
 // ---- Entries ----
@@ -191,8 +193,7 @@ const listView = (h: H, model: Model, view: View) => {
       [title, username, ...urls].some(text => text.toLowerCase().includes(words)),
     )
     .toSorted(
-      (a, b) =>
-        Number(isFavourite(b)) - Number(isFavourite(a)) || a.title.localeCompare(b.title),
+      (a, b) => Number(isFavourite(b)) - Number(isFavourite(a)) || a.title.localeCompare(b.title),
     )
   const matching = found.filter(({ id }) => view.matches.includes(id))
   const others = found.filter(({ id }) => !view.matches.includes(id))
@@ -202,7 +203,9 @@ const listView = (h: H, model: Model, view: View) => {
     h.div
       .class('scroll')
       .children(
-        matching.length === 0 ? null : h.ul.children(matching.map(entry => row(h, model, entry, true))),
+        matching.length === 0
+          ? null
+          : h.ul.children(matching.map(entry => row(h, model, entry, true))),
         matching.length === 0 || others.length === 0 ? null : h.hr,
         h.ul.children(others.map(entry => row(h, model, entry, false))),
         found.length > 0
@@ -451,36 +454,38 @@ const generatorView = (h: H, model: Model, view: View) =>
   h.main.children(
     bar(h, 'Generator', [h, 'back', 'Back', open('list')]),
     problem(h, model),
-    h.div.class('scroll', 'pad').children(
-      h.output.class('password', 'mono').children(model.generated),
-      h.div
-        .class('two')
-        .children(
-          button(h, 'New', 'no', Message.UsedGenerated()),
-          button(
-            h,
-            model.copied === 'generated' ? 'Copied' : 'Copy',
-            'go',
-            Message.Chose({ what: { id: '', name: 'generated' } }),
-          ),
-        ),
-      h.div
-        .class('choices', 'wide')
-        .children(
-          [false, true].map(isPhrase =>
-            choice(
+    h.div
+      .class('scroll', 'pad')
+      .children(
+        h.output.class('password', 'mono').children(model.generated),
+        h.div
+          .class('two')
+          .children(
+            button(h, 'New', 'no', Message.UsedGenerated()),
+            button(
               h,
-              isPhrase ? 'Passphrase' : 'Password',
-              model.isPhrase === isPhrase,
-              model.isPhrase === isPhrase
-                ? Message.UsedGenerated()
-                : Message.Toggled({ name: 'isPhrase' }),
+              model.copied === 'generated' ? 'Copied' : 'Copy',
+              'go',
+              Message.Chose({ what: { id: '', name: 'generated' } }),
             ),
           ),
-        ),
-      model.isPhrase ? phraseChoices(h, model) : passwordChoices(h, model),
-      madeView(h, model, view),
-    ),
+        h.div
+          .class('choices', 'wide')
+          .children(
+            [false, true].map(isPhrase =>
+              choice(
+                h,
+                isPhrase ? 'Passphrase' : 'Password',
+                model.isPhrase === isPhrase,
+                model.isPhrase === isPhrase
+                  ? Message.UsedGenerated()
+                  : Message.Toggled({ name: 'isPhrase' }),
+              ),
+            ),
+          ),
+        model.isPhrase ? phraseChoices(h, model) : passwordChoices(h, model),
+        madeView(h, model, view),
+      ),
   )
 
 const settingsView = (h: H, model: Model, view: View) => {

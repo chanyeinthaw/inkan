@@ -68,7 +68,7 @@ nonisolated struct Core: Sendable {
             await report(step.progress)
         }
     }
-    /// Returns after a change on the primary, or after 25 seconds.
+    /// Returns after a change on the primary, or after 10 minutes.
     func wait() async throws -> Bool { try await (call("wait") as Changed).hasChanged }
     func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
 
