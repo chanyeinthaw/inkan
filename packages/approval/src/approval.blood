@@ -17,8 +17,8 @@ pub struct Request {
     pub vault: str
     pub device: str
     pub at: i64
-    /// `read`, `write`, `act`, `session`, `expand` for more in a session, or `vault` for the secret that an extension's
-    /// PIN needs.
+    /// `read`, `write`, `act`, `session`, `expand` for more in a session, `code` for a one-time code without the secret
+    /// that makes it, or `vault` for the secret that an extension's PIN needs.
     pub want: str
     pub reads: Vec<Read>
     pub writes: Vec<Write>
@@ -67,6 +67,9 @@ pub const MAX_HOURS: u64 = 720
 /// A session that is this long or longer survives a restart of its computer.
 pub const LASTING_HOURS: u64 = 24
 priv const VAULT: str = "vault"
+pub const CODE: str = "code"
+/// A code that ends sooner than this is not given. The next one is.
+priv const SHORT_SECONDS: u64 = 10
 
 /// A request that this device made, with the secret that opens the answer.
 @derive(std.Json)
@@ -111,6 +114,16 @@ pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, writes: Vec<Write>, c
     Pending { request, signed, secret: vault.base64(secret) }
 }
 
+/// Asks for the one-time code that `read` makes. The approver makes it, so that its secret stays there.
+pub fn ask_code(s: vault.State, me: vault.Me, read: Read, command: str, folder: str) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let cannot = s.cannot("codes")
+    if !s.devices.values().any({ d => !d.is_removed && d.is_approver && !cannot.contains(d.id) }) { fail vault.problem("Update Inkan on your iPhone or Mac first") }
+    let p = ask(s, me, [read.clone()], [], command, folder, "")?
+    p.request.want = CODE
+    p.signed = vault.sign(vault.unbase64(me.sign)?, "request", p.request)?
+    p
+}
+
 pub fn invite(s: vault.State, me: vault.Me, device: str, title: str, reads: Vec<Read>, hours: u64) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
     let .Some(d) = s.devices.get_view(device) else { fail vault.problem("Unknown device") }
     if d.is_removed || d.kind != "cli" || reads.is_empty() { fail vault.problem("Choose a command line device and secrets") }
@@ -148,6 +161,7 @@ priv fn Request.is_plain(r: Request, kind: str) -> bool {
         "session" | "expand" => !r.reads.is_empty() && r.writes.is_empty() && !r.command.is_empty() && (if r.want == "expand" { vault.is_id(r.parent) } else { r.parent.is_empty() }),
         "read" => !r.reads.is_empty() && r.writes.is_empty(),
         "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "collections" || w.field == "kind" }),
+        "code" => r.reads.len() == 1 && r.reads[0].field == "otp" && r.writes.is_empty(),
         "vault" => r.reads.is_empty() && r.writes.is_empty() && kind == "extension",
         _ => false,
     }
@@ -195,6 +209,7 @@ pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hou
         if r.want == "expand" { break }
         let .Some(v) = s.version(read.entry, read.field, read.change) else { fail vault.problem("It is not in this vault anymore") }
         let key = s.field_key(keys, read.entry, read.field, v)?
+        if r.want == CODE { key = std.bytes.of_str(std.json.encode(code_of(s.open(read.entry, read.field, v, key)?)?)) }
         let lock = crypto.Crypto.lock(box, key, answer_context(r, read.change, read.field)) catch { e => fail broken(e) }
         locks.push(Unlocked { change: read.change.clone(), field: read.field.clone(), box: vault.base64(lock) })
     }
@@ -204,6 +219,21 @@ pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hou
         scope: if r.is_session() || r.want == "expand" { r.reads.clone() } else { [] }
     }
     vault.sign(vault.unbase64(me.sign)?, "answer", answer)?
+}
+
+/// A one-time code, and when it starts to count.
+@derive(std.Json)
+pub struct Code { pub code: str, pub from: i64 }
+
+priv fn code_of(address: str) -> Code needs { std.sys.Clock } fails { vault.Problem } {
+    let otp = codes.parse(address) catch { _ => fail vault.problem("The code of this entry does not work") }
+    let from = vault.now()
+    let made = codes.code(otp, from.to_u64()) catch { _ => fail vault.problem("The code of this entry does not work") }
+    if made.seconds_left < SHORT_SECONDS {
+        from = (from / 1000 + made.seconds_left.to_i64()) * 1000
+        made = codes.code(otp, from.to_u64()) catch { _ => fail vault.problem("The code of this entry does not work") }
+    }
+    Code { code: made.code.clone(), from }
 }
 
 /// What a request would write into a field. Fails for a value that the owner could not open later.
@@ -279,6 +309,11 @@ pub fn Request.open_keys(r: Request, credential: str, answer: Answer) -> Vec<Key
     }
     if out.len() != r.reads.len() { fail vault.problem("The answer is not complete") }
     out
+}
+
+/// The code in an approval of one.
+pub fn Pending.code(p: Pending, answer: Answer) -> Code needs { crypto.Crypto } fails { vault.Problem } {
+    vault.read<Code>(std.text.from_utf8(vault.unbase64(p.keys(answer)?[0].key)?) catch { _ => fail vault.problem("The answer is not complete") })?
 }
 
 /// The vault's secret in an approval of the extension's PIN.

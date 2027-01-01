@@ -2,5 +2,5 @@
 Package {
     name: "approval"
     src: "src"
-    deps: [Dep { name: "crypto" }, Dep { name: "vault" }]
+    deps: [Dep { name: "codes" }, Dep { name: "crypto" }, Dep { name: "vault" }]
 }

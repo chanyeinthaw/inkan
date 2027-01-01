@@ -252,9 +252,8 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         "show" => show(mut h, w, args, dir)?,
         "otp" => {
             let e = need_entry(h.s, w.need(0, "a name")?)?
-            let texts = read_fields(mut h, dir, approval.reads_of(h.s, e.id, fields_of(e, "otp")?)?, purpose(inkan_line(args)))?
-            let otp = logins.parse(texts[0]) catch { e => fail failure("The code of this entry does not work: $e") }
-            print("${(logins.code(otp, vault.now().to_u64()) catch { e => fail failure("The code of this entry does not work: $e") }).code}\n")?
+            let read = approval.reads_of(h.s, e.id, fields_of(e, "otp")?)?[0].clone()
+            print("${read_code(mut h, dir, read, purpose(inkan_line(args)))?}\n")?
         },
         "insert" => if w.has("--json") { insert_many(mut h, args, dir)? } else { insert(mut h, w, args, dir)? },
         "generate" => save(mut h, w, args, dir, [("", generated(w)?)])?,

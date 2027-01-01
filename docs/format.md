@@ -86,6 +86,7 @@ A device keeps an item that it cannot read, and passes it on, when an approver s
 | --- | --- |
 | `carry` | Keeps items that it cannot read |
 | `keys` | Shows entries of the kind `key`. Nobody adds one before all iPhones have it, because an older iPhone app then shows no entry at all |
+| `codes` | Answers a request that wants a `code`. A device asks for one once an approver has it |
 
 A new name is for what an older version would do wrong, and is not used before the devices that have to know it have said it. What concerns encryption, signatures, the phrase, removals or who may write what has no name. It raises the protocol number, which keeps older versions out.
 
@@ -168,8 +169,8 @@ These are signed like items, with another domain, and are not in the log.
 | Domain | Fields | |
 | --- | --- | --- |
 | `session` | `device`, `nonce`, `protocol` | Signs in to a meeting point. `protocol` is missing from programs before it was there, which counts as 0. `device` is `owner` during recovery |
-| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
-| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
+| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act`, `code` for one code of one `otp`, or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
+| `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret. For `code` the content is `{ code, from }`, which the approver made, and not the field key. `from` is when it starts to count: the next code is given when the one now has less than 10 seconds left |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
 | `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. Meeting points keep it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
 | `sessions` | `device`, `vault`, `at`, `end` | Enrolled extension asks its local Mac bridge to list or end sessions |

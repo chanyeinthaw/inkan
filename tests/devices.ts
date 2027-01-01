@@ -72,6 +72,7 @@ interface Replies {
   'session.edit': object
   'session.create': { id: string }
   ask: { request: string }
+  'otp.code': { code: string }
   'ask.poll': { state: string; values?: ReadonlyArray<Value> }
   activity: {
     items: ReadonlyArray<{ entry: string; device: string; how: string; command: string }>
@@ -780,6 +781,50 @@ try {
     const one = JSON.parse(health.out).find(({ name }: { name: string }) => name === 'One')
     assert(one.problems.includes('weak'))
     assert.doesNotMatch(health.out, /password1/)
+  })
+
+  await step('a code is given without the secret that makes it', async () => {
+    const otp = 'otpauth://totp/Bank:mika?secret=JBSWY3DPEHPK3PXP'
+    const fields = Object.entries({
+      kind: 'login',
+      title: 'Bank',
+      username: 'mika',
+      password: 'x',
+      otp,
+    })
+    await phone.call('entry.save', { fields: fields.map(([name, value]) => ({ name, value })) })
+    await all()
+    await all()
+    const now = async () => (await phone.call('otp.code', { address: otp })).code
+    const running = inkan('laptop', ['otp', 'bank'])
+    const asked = await waiting()
+    assert.equal(asked.want, 'code')
+    await approve(asked.id)
+    const code = (await running).out.trim()
+    assert.match(code, /^\d{6}$/)
+    assert.equal(code, await now())
+
+    // A code that was given is not given again.
+    const again = inkan('laptop', ['otp', 'bank'])
+    const next = await waiting()
+    assert.notEqual(next.id, asked.id)
+    await phone.call('request.answer', { id: next.id, is_approved: false, hours: 0 })
+    assert.match((await again).err, /Denied/)
+
+    // Nobody is there in a session that has the secret, so the computer makes the code.
+    const session = (await allowed(['session', 'start', 'Sign in', 'bank:otp'], '', 1)).out.trim()
+    const made = await inkan('laptop', ['otp', 'bank'], { session })
+    assert.equal(made.out.trim(), await now(), made.err)
+    await inkan('laptop', ['session', 'end'], { session })
+
+    // Another session has only the password, and the owner is asked for the code alone.
+    const other = (await allowed(['session', 'start', 'Sign in', 'bank'], '', 1)).out.trim()
+    const extra = inkan('laptop', ['otp', 'bank'], { session: other })
+    const single = await waiting()
+    assert.equal(single.want, 'code')
+    await approve(single.id)
+    assert.match((await extra).out, /^\d{6}\n$/)
+    await inkan('laptop', ['session', 'end'], { session: other })
   })
 
   await step('collections, unattended reads and longer sessions are asked for', async () => {

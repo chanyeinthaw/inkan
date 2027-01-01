@@ -198,8 +198,8 @@ priv struct Code { priv code: str, priv seconds_left: u64, priv period: u64, pri
 
 priv fn one_time_code(q: Address) -> Code needs { std.sys.Clock } fails { vault.Problem } {
     try {
-        let otp = logins.parse(q.address)?
-        let c = logins.code(otp, vault.now().to_u64())?
+        let otp = codes.parse(q.address)?
+        let c = codes.code(otp, vault.now().to_u64())?
         Code { code: c.code.clone(), seconds_left: c.seconds_left, period: otp.period, issuer: otp.issuer.clone(), account: otp.account.clone() }
     } catch { _ => fail vault.problem("This is not a one-time code") }
 }

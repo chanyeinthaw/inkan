@@ -1,0 +1,36 @@
+namespace codes
+
+test "RFC 6238 appendix B" {
+    let secret = "1234567890".repeat(7)
+    let times: Vec<u64> = [59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000]
+    let vectors: Vec<(Algorithm, u64, str)> = [
+        (.Sha1, 20, "94287082 07081804 14050471 89005924 69279037 65353130")
+        (.Sha256, 32, "46119246 68084774 67062674 91819424 90698825 77737706")
+        (.Sha512, 64, "90693936 25091201 99943326 93441116 38618901 47863826")
+    ]
+    for (algorithm, length, expected) in vectors {
+        let otp = Otp { algorithm, secret: std.bytes.of_str(secret[0..length]), digits: 8 }
+        let codes = expected.split(" ")
+        for i in 0..times.len() {
+            assert code(otp, times[i] * 1000)?.code == codes[i]
+        }
+    }
+}
+
+test "pasted keys and encoded provisioning addresses" {
+    let bare = parse("gezd gnbvgy3tqojq gezdgnbvgy3tqojq")?
+    assert code(bare, 59999)?.code == "287082"
+    assert code(bare, 59999)?.seconds_left == 1
+    assert code(bare, 60000)?.seconds_left == 30
+    let otp = parse("otpauth://totp/A%26B%3Ame%2Bx?issuer=A%26B&secret=MY======&algorithm=SHA256&digits=7&period=60")?
+    let copy = parse(address(otp)?)?
+    assert copy.account == "me+x" && copy.issuer == "A&B"
+    assert copy.algorithm == .Sha256 && copy.period == 60 && copy.digits == 7
+    assert code(copy, 0)?.code == code(otp, 0)?.code
+    for bad in ["", "1", "MY=", "😸", "otpauth://hotp/a?secret=MY"] {
+        assert (try parse(bad)).is_err()
+    }
+    for bad in ["period=0", "period=18446744073709551616", "digits=9", "digits=5", "algorithm=MD5", "issuer=%ff", "secret=MY"] {
+        assert (try parse("otpauth://totp/a?secret=MY&$bad")).is_err()
+    }
+}

@@ -366,13 +366,13 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         }
         func request(_ titles: [String], _ device: String, _ kind: DeviceKind, want: Request.Want = .read, name: String = "wrangler deploy", minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
             let members = titles.compactMap { title in stored.first { $0.entry.title == title }?.entry }
-            let reads = members.flatMap { entry in entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("x:") }.map { Request.Read(entry: entry.id, field: $0.name) } }
+            let reads = members.flatMap { entry in entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("x:") && (want != .code || $0.name == "otp") }.map { Request.Read(entry: entry.id, field: $0.name) } }
             return Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, reads: want == .write ? [] : reads, members: members.map(\.id), titles: titles, entry: members.count == 1 ? members[0].id : nil, fields: kind == .extension ? ["password"] : ["value"],
                     command: kind == .cli ? name : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
                     until: left.map { .now.addingTimeInterval($0 * 60) }, answeredAt: state == .waiting ? nil : .now.addingTimeInterval(-minutes * 60))
         }
         requests = Requests(
-            waiting: [request(["Cloudflare API token", "AWS", "GitHub"], "silicon", .cli, want: .session, name: "Deploy Atlas", minutes: 0, hours: 1, state: .waiting), request(["Cloudflare"], "Chrome", .extension, minutes: 1, state: .waiting), request(["Postgres"], "silicon", .cli, want: .write, name: "inkan insert services/postgres", minutes: 2, state: .waiting)],
+            waiting: [request(["GitHub"], "silicon", .cli, want: .code, name: "inkan otp github", minutes: 0, state: .waiting), request(["Cloudflare API token", "AWS", "GitHub"], "silicon", .cli, want: .session, name: "Deploy Atlas", minutes: 0, hours: 1, state: .waiting), request(["Cloudflare"], "Chrome", .extension, minutes: 1, state: .waiting), request(["Postgres"], "silicon", .cli, want: .write, name: "inkan insert services/postgres", minutes: 2, state: .waiting)],
             sessions: [request(["Postgres", "GitHub"], "silicon", .cli, want: .session, name: "Fix checkout", minutes: 20, hours: 1, left: 40), request(["Cloudflare API token", "AWS", "Postgres"], "oxygen", .cli, want: .session, name: "Fleet", minutes: 1500, hours: 168, left: 8600)],
             past: [request(["Figma"], "Chrome", .extension, minutes: 1), request(["Postgres"], "silicon", .cli, name: "psql", minutes: 2), request(["Visa"], "Chrome", .extension, minutes: 3, state: .denied), request(["AWS"], "silicon", .cli, want: .session, name: "Release", minutes: 1600, hours: 1, state: .revoked)])
         stored[0].entry.fields.append(.init(name: "passkey:demo", open: #"{"rp":"github.com","user":"mika"}"#, isSealed: true))

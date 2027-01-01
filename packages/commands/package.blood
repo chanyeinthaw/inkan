@@ -6,6 +6,7 @@ Package {
     ffi: Ffi { symbols: ["inkan_*"] }
     deps: [
         Dep { name: "approval" }
+        Dep { name: "codes" }
         Dep { name: "crypto" }
         Dep { name: "db", caps: [.Clock] }
         Dep { name: "fetch" }

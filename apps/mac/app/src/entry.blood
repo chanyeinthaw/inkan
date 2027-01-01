@@ -51,7 +51,7 @@ pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
 
 /// A code as people read it, and how many seconds it is good for.
 pub fn code_at(address: str, now: i64) -> (str, u64) {
-    let c = try { logins.code(logins.parse(address)?, now.to_u64())? } catch { logins.InvalidOtp.Address | logins.InvalidOtp.Secret | logins.InvalidOtp.Algorithm | logins.InvalidOtp.Digits | logins.InvalidOtp.Period => return ("", 0) }
+    let c = try { codes.code(codes.parse(address)?, now.to_u64())? } catch { codes.InvalidOtp.Address | codes.InvalidOtp.Secret | codes.InvalidOtp.Algorithm | codes.InvalidOtp.Digits | codes.InvalidOtp.Period => return ("", 0) }
     (c.code, c.seconds_left)
 }
 

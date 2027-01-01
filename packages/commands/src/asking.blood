@@ -27,8 +27,7 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
     let missing: Vec<approval.Read> = []
     for read in wanted {
         if keys.any({ k => k.read == read }) { continue }
-        let own = if h.s.version(read.entry, read.field, read.change) is .Some(v) { h.s.unattended_key(h.me, read.entry, read.field, v) catch { e => fail failure(e.message) } } else { Option<Vec<u8>>.None }
-        if own is .Some(key) { saw(mut seen, read, "unattended", "", why); keys.push(approval.Key { read: read.clone(), key: vault.base64(key) }) } else { missing.push(read.clone()) }
+        if own_key(h, read)? is .Some(key) { saw(mut seen, read, "unattended", "", why); keys.push(approval.Key { read: read.clone(), key: vault.base64(key) }) } else { missing.push(read.clone()) }
     }
     if in_session && !missing.is_empty() {
         let name = if h.s.entries.get_view(missing[0].entry) is .Some(e) { name_of(e) } else { "This entry" }
@@ -49,6 +48,32 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
     out
 }
 
+/// The one-time code of `read`. The owner gives only the code. A session that has its secret, and a computer that may
+/// read it unattended, make it here, because nobody is there to do it.
+priv fn read_code(mut h: Here, dir: str, read: approval.Read, why: Purpose) -> str needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let is_in_session = std.sys.Env.var("INKAN_SESSION").is_some() && !session_keys(mut h, dir, [read.clone()])?.0.is_empty()
+    if is_in_session || own_key(h, read)?.is_some() {
+        let text = read_fields(mut h, dir, [read.clone()], why)?[0].clone()
+        let otp = codes.parse(text) catch { e => fail failure("The code of this entry does not work: $e") }
+        return (codes.code(otp, vault.now().to_u64()) catch { e => fail failure("The code of this entry does not work: $e") }).code
+    }
+    let (pending, answer) = ask_with(mut h, dir, approval.ask_code(h.s, h.me, read, why.command, why.folder) catch { e => fail failure(e.message) })?
+    let given = pending.code(answer) catch { e => fail failure(e.message) }
+    let seen: Vec<sync.Seen> = []
+    saw(mut seen, read, "once", "", why)
+    tell_seen(mut h, seen)?
+    // One that was about to end was replaced with the next, which does not count yet.
+    let early = given.from - vault.now()
+    if early > 0 { std.tasks.sleep(std.time.millis(early)) catch { std.tasks.Cancelled { .. } => fail failure("Stopped") } }
+    given.code
+}
+
+/// The key of a field that this computer may read unattended.
+priv fn own_key(h: Here, read: approval.Read) -> Option<Vec<u8>> needs { crypto.Crypto } fails { Failure } {
+    let .Some(v) = h.s.version(read.entry, read.field, read.change) else { return .None }
+    h.s.unattended_key(h.me, read.entry, read.field, v) catch { e => fail failure(e.message) }
+}
+
 /// Adds a field to what was opened, which has one line for each entry.
 priv fn saw(mut seen: Vec<sync.Seen>, r: approval.Read, how: str, session: str, why: Purpose) needs { std.sys.Clock } {
     for x in mut seen { if x.entry == r.entry && x.how == how { x.fields.push(r.field.clone()); return } }
@@ -67,9 +92,10 @@ priv fn ask_owner(mut h: Here, dir: str, reads: Vec<approval.Read>, writes: Vec<
 }
 
 /// The same for a request that is made already. One that an earlier command asked, and did not live to hear the answer
-/// of, is not asked again. What changes something always is.
+/// of, is not asked again. What changes something always is,
+/// and a code, which would be too old.
 priv fn ask_with(mut h: Here, dir: str, new: approval.Pending) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    let is_kept = new.request.writes.is_empty() && new.request.acts.is_empty()
+    let is_kept = new.request.writes.is_empty() && new.request.acts.is_empty() && new.request.want != approval.CODE
     let earlier = if is_kept { ask_keeper(dir, .Pending { like: new.request.clone() }) } else { KeeperReply {} }
     let can_wait = earlier.pending is .Some(p) && (vault.now() < p.request.at + approval.WAIT_MS || (sync.answer_to(mut h.s, h.me, p.request.id) catch { t => fail failure(t.message) }).is_some())
     let (pending, link) = if can_wait && earlier.pending is .Some(p) { (p, earlier.link.clone()) } else {

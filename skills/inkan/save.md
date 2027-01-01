@@ -20,11 +20,13 @@ A new entry is a secret unless you say `--kind login`, `key`, `card` or `note`. 
 
 ```sh
 inkan generate github --username mika --url github.com
-inkan insert github:otp < totp-uri             # a one-time code, which `inkan otp github` prints
+inkan insert github:otp < totp-uri             # what makes one-time codes
 inkan insert github:note < note.txt
 inkan insert github/ssh --kind key < id_ed25519   # SSH, GPG and PEM keys, and certificates
 inkan insert github:"Backup email" --visible   # a field of its own. Apps hide it without --visible
 ```
+
+`inkan otp github` prints a one-time code. Ask for it when the site wants it, because it lasts only for seconds. Use it instead of `inkan show github:otp`, which gives you the secret that makes every code.
 
 | Kind | Fields |
 | --- | --- |

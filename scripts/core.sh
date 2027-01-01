@@ -27,7 +27,7 @@ scripts/setup.sh
 stage=.blood/core-$target
 rm -rf "$stage/packages" "$stage/apps"
 mkdir -p "$stage/apps/core" "$stage/packages"
-for package in approval crypto db fetch health host imports keys logins logs native sync vault; do cp -r "packages/$package" "$stage/packages/"; done
+for package in approval codes crypto db fetch health host imports keys logins logs native sync vault; do cp -r "packages/$package" "$stage/packages/"; done
 cp -r apps/core/package.blood apps/core/src "$stage/apps/core/"
 cp workspace.blood package.lock "$stage/"
 for package in native host; do

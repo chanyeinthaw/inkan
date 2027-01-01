@@ -3,6 +3,8 @@ import SwiftUI
 extension Request {
     /// Whether the owner chooses which of its secrets to give.
     var isGrant: Bool { want == .session || want == .expand }
+    /// Whether its answer is used up at once.
+    var isOnce: Bool { want == .read || want == .code }
     /// What kind of answer it wants.
     var access: String {
         switch want {
@@ -10,10 +12,10 @@ extension Request {
         case .expand: "Add to Session"
         case .write, .act: "Change"
         case .vault: "PIN"
-        case .read: "Once"
+        case .read, .code: "Once"
         }
     }
-    var title: String { isGrant ? command : want == .vault ? "Turn On PIN" : titles.count > 3 ? "\(titles.count) Entries" : titles.joined(separator: ", ") }
+    var title: String { isGrant ? command : want == .vault ? "Turn On PIN" : want == .code ? "Code for \(titles.first ?? "")" : titles.count > 3 ? "\(titles.count) Entries" : titles.joined(separator: ", ") }
     /// Who asks and from where.
     var origin: String { [device, folder.isEmpty ? site : folder].filter { !$0.isEmpty }.joined(separator: " · ") }
 
@@ -25,14 +27,14 @@ extension Request {
         case .waiting, .expired: "Not answered"
         case .denied: "Denied"
         case .revoked: "Ended"
-        case .approved: want == .session ? "Ended" : want == .read ? "Once" : "Approved"
+        case .approved: want == .session ? "Ended" : isOnce ? "Once" : "Approved"
         }
     }
 
-    /// The fields of one entry that it is about.
+    /// The fields of one entry that it is about. A read of `otp` gives the secret that makes all codes.
     func fields(of entry: String) -> String {
         let names = want == .write ? fields : (reads ?? []).filter { $0.entry == entry }.map(\.field)
-        return names.map(fieldName).joined(separator: ", ")
+        return names.map { $0 == "otp" && want != .code && want != .write ? "Setup Secret" : fieldName($0) }.joined(separator: ", ")
     }
 }
 
@@ -140,7 +142,7 @@ private struct RequestCard: View {
                     WideButton("Deny", look: .quiet) { vault.deny(request) }
                     // What would change is on the sheet.
                     if request.want == .write || request.told != nil { WideButton("Review", action: open) } else {
-                        WideButton(request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve", icon: "face") { action.run { try await vault.approve(request, hours: request.hours) } }
+                        WideButton(request.want == .expand ? "Add" : request.isOnce ? "Allow Once" : "Approve", icon: "face") { action.run { try await vault.approve(request, hours: request.hours) } }
                     }
                 }
             }
@@ -413,7 +415,7 @@ struct ApproveSheet: View {
     private var verb: String {
         if let told = request.told { return told.verb }
         let isPart = request.isGrant && selected.count < (request.members ?? []).count && !selected.isEmpty
-        return (request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve") + (isPart ? " \(selected.count)" : "")
+        return (request.want == .expand ? "Add" : request.isOnce ? "Allow Once" : "Approve") + (isPart ? " \(selected.count)" : "")
     }
 
     private func showValues() {

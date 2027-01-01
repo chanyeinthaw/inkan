@@ -233,7 +233,7 @@ priv fn form_save(mut s: App) {
         if c.name != "note" && c.name != "password" && c.name != "passphrase" && c.name != vault.KEY_FILE { value = value.trim().clone() }
         if c.name == "tags" { value = std.text.join([u.trim().clone() for u in value.split(",") if !u.trim().is_empty()], "\n") }
         if c.name == "otp" && !value.is_empty() {
-            value = try { logins.address(logins.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
+            value = try { codes.address(codes.parse(value)?)? } catch { why => { f.error = "The code's key is not valid: $why"; "" } }
         }
         changes.push(Change { name: c.name.clone(), value })
     }

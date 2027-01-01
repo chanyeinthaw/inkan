@@ -145,7 +145,7 @@ priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             let n = a.details.len() - a.omitted.len()
             button(k, mut v, "no", "Deny", 0, .No, px(100.0), !is_busy(s), .Answer { is_approved: false })
-            button(k, mut v, "yes", if a.told is .Some(x) { x.verb.clone() } else if r.want == "expand" { "Add" } else if r.want == "read" { "Allow Once" } else if a.omitted.is_empty() { "Approve" } else { "Approve $n" }, I_FINGER, if a.told is .Some(x) && x.is_grave { .Danger } else { .Go }, .Fill, !is_busy(s) && (!is_grant(a) || n > 0), .Answer { is_approved: true })
+            button(k, mut v, "yes", if a.told is .Some(x) { x.verb.clone() } else if r.want == "expand" { "Add" } else if r.want == "read" || r.want == approval.CODE { "Allow Once" } else if a.omitted.is_empty() { "Approve" } else { "Approve $n" }, I_FINGER, if a.told is .Some(x) && x.is_grave { .Danger } else { .Go }, .Fill, !is_busy(s) && (!is_grant(a) || n > 0), .Answer { is_approved: true })
         }
     } else if a.ticket.is_active(s.now) {
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>

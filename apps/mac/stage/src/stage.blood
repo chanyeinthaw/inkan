@@ -74,8 +74,8 @@ priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: V
 /// a session.
 priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let p = approval.ask(s, it, reads, writes, command, "~/Projects/atlas", "")?
-    if hours.is_some() || reads.len() > 1 {
-        p.request.want = "session"
+    if hours.is_some() || reads.len() > 1 || command.starts_with("inkan otp") {
+        p.request.want = if command.starts_with("inkan otp") { approval.CODE } else { "session" }
         p.signed = vault.sign(vault.unbase64(it.sign)?, "request", p.request)?
     }
     let token = sync.sign_in(URL, it.device, vault.unbase64(it.sign)?)?
@@ -138,6 +138,7 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
         ask(mut s, me, keys, it, [], approval.writes_of(s, github, [vault.Text { field: "password", text: "newer-password" }, vault.Text { field: "urls", text: "github.example" }])?, "inkan set github", .None)?
     } else {
         ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .None)?
+        ask(mut s, me, keys, it, approval.reads_of(s, github, ["otp"])?, [], "inkan otp github", .None)?
         ask(mut s, me, keys, it, of_all, [], "Deploy Atlas", .None)?
     }
 }

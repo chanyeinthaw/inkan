@@ -141,7 +141,7 @@ Request = {
 }
 ```
 
-For `session`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, `act` when a command asks for something else, or `vault` when an extension asks for the vault secret to turn on its PIN. `told` is what an `act` does, in words for the owner: show all of it, with `verb` on the button. `is_grave` marks what cannot be undone or gives lasting access. The device is verified. `command`, `folder` and `site` are what that device says.
+For `session`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `code` when only a one-time code is given and not the secret that makes it, `write` when an agent wants to change `fields` of an entry, `act` when a command asks for something else, or `vault` when an extension asks for the vault secret to turn on its PIN. `told` is what an `act` does, in words for the owner: show all of it, with `verb` on the button. `is_grave` marks what cannot be undone or gives lasting access. The device is verified. `command`, `folder` and `site` are what that device says.
 
 ### Devices
 

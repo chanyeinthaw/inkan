@@ -1,4 +1,4 @@
-namespace logins
+namespace codes
 
 @derive(Eq, Show, Copy)
 pub enum Algorithm { Sha1, Sha256, Sha512 }
