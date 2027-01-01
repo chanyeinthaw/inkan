@@ -17,8 +17,13 @@ struct Seal: View {
 
     var body: some View {
         Image(decorative: "app-icon").resizable().scaledToFit().frame(width: side, height: side)
-            .clipShape(.rect(cornerRadius: side * 0.23)).overlay { RoundedRectangle(cornerRadius: side * 0.23).strokeBorder(Color.edge) }
+            .clipShape(.rect(cornerRadius: side * 0.23)).overlay { RoundedRectangle(cornerRadius: side * 0.23).strokeBorder(Color.edge, lineWidth: .hairline) }
     }
+}
+
+nonisolated extension CGFloat {
+    /// Every outline and every line between rows.
+    static let hairline: CGFloat = 0.5
 }
 
 /// The look of the app's pages: near white or near black, with outlined cards on them.
@@ -42,7 +47,7 @@ extension View {
     func iconTile(_ side: CGFloat = 42) -> some View { frame(width: side, height: side).outlined(side * 0.28) }
 
     func outlined(_ radius: CGFloat, _ color: Color = .edge) -> some View {
-        background(Color.raised, in: .rect(cornerRadius: radius)).overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(color) }
+        background(Color.raised, in: .rect(cornerRadius: radius)).overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(color, lineWidth: .hairline) }
     }
 }
 
@@ -57,7 +62,7 @@ struct Card<Content: View>: View {
             VStack(spacing: 0) {
                 Group(subviews: content) { rows in
                     ForEach(rows) { row in
-                        if row.id != rows.first?.id { Rectangle().fill(Color.edge).frame(height: 1).padding(.leading, 16) }
+                        if row.id != rows.first?.id { Rectangle().fill(Color.edge).frame(height: .hairline).padding(.leading, 16) }
                         row
                     }
                 }
@@ -65,6 +70,72 @@ struct Card<Content: View>: View {
             .clipShape(.rect(cornerRadius: 24))
             .outlined(24)
         }
+    }
+}
+
+/// A part of a card's outline: its sides, and the end that the row is at.
+private nonisolated struct RowEdge: Shape {
+    let isFirst: Bool
+    let isLast: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: .hairline / 2, dy: 0), radius: CGFloat = 24
+        let top = isFirst ? box.minY + .hairline / 2 : box.minY, bottom = isLast ? box.maxY - .hairline / 2 : box.maxY
+        var path = Path()
+        if isFirst {
+            path.move(to: CGPoint(x: box.minX, y: isLast ? box.midY : bottom))
+            path.addArc(tangent1End: CGPoint(x: box.minX, y: top), tangent2End: CGPoint(x: box.midX, y: top), radius: radius)
+            path.addArc(tangent1End: CGPoint(x: box.maxX, y: top), tangent2End: CGPoint(x: box.maxX, y: box.midY), radius: radius)
+            path.addLine(to: CGPoint(x: box.maxX, y: isLast ? box.midY : bottom))
+        }
+        if isLast {
+            path.move(to: CGPoint(x: box.minX, y: isFirst ? box.midY : top))
+            path.addArc(tangent1End: CGPoint(x: box.minX, y: bottom), tangent2End: CGPoint(x: box.midX, y: bottom), radius: radius)
+            path.addArc(tangent1End: CGPoint(x: box.maxX, y: bottom), tangent2End: CGPoint(x: box.maxX, y: box.midY), radius: radius)
+            path.addLine(to: CGPoint(x: box.maxX, y: isFirst ? box.midY : top))
+        }
+        if !isFirst, !isLast {
+            for x in [box.minX, box.maxX] {
+                path.move(to: CGPoint(x: x, y: top))
+                path.addLine(to: CGPoint(x: x, y: bottom))
+            }
+        }
+        return path
+    }
+}
+
+extension View {
+    /// A row of a `List` that looks as in a `Card`. Only a list makes its rows as they show and has swipes.
+    func cardRow(isFirst: Bool = true, isLast: Bool = true) -> some View {
+        listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(
+            UnevenRoundedRectangle(topLeadingRadius: isFirst ? 24 : 0, bottomLeadingRadius: isLast ? 24 : 0, bottomTrailingRadius: isLast ? 24 : 0, topTrailingRadius: isFirst ? 24 : 0)
+                .fill(Color.raised)
+                .overlay { RowEdge(isFirst: isFirst, isLast: isLast).stroke(Color.edge, lineWidth: .hairline) }
+                .overlay(alignment: .bottom) { if !isLast { Rectangle().fill(Color.edge).frame(height: .hairline).padding(.leading, 16) } }
+        )
+    }
+
+    /// The same for one of `rows`.
+    func cardRow<Row: Identifiable>(_ row: Row, of rows: [Row]) -> some View { cardRow(isFirst: row.id == rows.first?.id, isLast: row.id == rows.last?.id) }
+
+    /// A row of a `List` outside of its cards.
+    func bareRow() -> some View { listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear) }
+
+    /// A `List` whose rows are in cards.
+    func cardList() -> some View {
+        listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
+            .contentMargins(.top, 6, for: .scrollContent).contentMargins(.horizontal, 16, for: .scrollContent)
+    }
+}
+
+/// The name of a card in a `List`.
+struct CardHeading: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 14).padding(.top, 18).padding(.bottom, 8).bareRow()
     }
 }
 

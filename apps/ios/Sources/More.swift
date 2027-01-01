@@ -59,9 +59,9 @@ struct UnattendedPage: View {
                 }
             }
             .buttonStyle(.plain)
-            .listRowInsets(.init()).listRowBackground(Color.raised)
+            .cardRow(entry, of: results)
         }
-        .entryListStyle()
+        .cardList()
         .overlay { if results.isEmpty { Text("No Entries").foregroundStyle(.secondary) } }
         .refreshable { await vault.pull() }
         .scrollDismissesKeyboard(.immediately)

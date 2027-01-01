@@ -72,7 +72,7 @@ private struct DeviceRow: View {
             Icon(name: device.kind.icon, style: .color, side: 30)
                 .frame(width: 46, height: 46)
                 .background(Color.page, in: .rect(cornerRadius: 13))
-                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.08)) }
+                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.edge, lineWidth: .hairline) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name).fontWeight(.medium).lineLimit(1)
                 Text([server.id == device.id ? device.kind.name : "Mac app and server", device.isApprover ? "Approves" : nil].compactMap { $0 }.joined(separator: " · "))

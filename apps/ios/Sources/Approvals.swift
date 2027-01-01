@@ -255,18 +255,18 @@ private struct HistoryList: View {
         let days = Dictionary(grouping: requests) { Calendar.current.startOfDay(for: at($0)) }
         List {
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                Section(Calendar.current.isDateInToday(day) ? "Today" : Calendar.current.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month().day())) {
-                    ForEach((days[day] ?? []).sorted { at($0) > at($1) }) { request in
-                        Button { vault.asked = .request(request) } label: {
-                            RequestRow(title: request.title, note: "\(request.device) · \(request.fate) · \(at(request).formatted(date: .omitted, time: .shortened))") { picture(request) }
-                        }
-                        .buttonStyle(.plain)
-                        .listRowInsets(.init()).listRowBackground(Color.raised)
+                let all = (days[day] ?? []).sorted { at($0) > at($1) }
+                CardHeading(Calendar.current.isDateInToday(day) ? "Today" : Calendar.current.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month().day()))
+                ForEach(all) { request in
+                    Button { vault.asked = .request(request) } label: {
+                        RequestRow(title: request.title, note: "\(request.device) · \(request.fate) · \(at(request).formatted(date: .omitted, time: .shortened))") { picture(request) }
                     }
+                    .buttonStyle(.plain)
+                    .cardRow(request, of: all)
                 }
             }
         }
-        .entryListStyle()
+        .cardList()
         .overlay { if requests.isEmpty { Text("No History").foregroundStyle(.secondary) } }
     }
 

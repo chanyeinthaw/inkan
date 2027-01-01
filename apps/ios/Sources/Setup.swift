@@ -278,7 +278,7 @@ private struct JoinPage: View {
                 Text(progress.text).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
             } else if let joining {
                 QRCode(text: joining.link).frame(width: 232, height: 232).padding(16)
-                    .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge) }
+                    .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge, lineWidth: .hairline) }
                 Text("Scan with Inkan").font(.title3.weight(.semibold))
                 Text(joining.fingerprint).font(.body.monospaced()).foregroundStyle(.secondary).accessibilityLabel("Key \(joining.fingerprint)")
             } else if !problem.isEmpty { Text(problem).foregroundStyle(.secondary).multilineTextAlignment(.center) }

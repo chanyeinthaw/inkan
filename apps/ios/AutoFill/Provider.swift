@@ -45,7 +45,7 @@ private struct LoginList: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(found.filter { matches.contains($0.id) }) { row($0) }
-                    if !matches.isEmpty { Rectangle().fill(Color.edge).frame(height: 1).padding(.horizontal, 18).padding(.vertical, 8) }
+                    if !matches.isEmpty { Rectangle().fill(Color.edge).frame(height: .hairline).padding(.horizontal, 18).padding(.vertical, 8) }
                     ForEach(found.filter { !matches.contains($0.id) }) { row($0) }
                 }
                 .buttonStyle(.plain)

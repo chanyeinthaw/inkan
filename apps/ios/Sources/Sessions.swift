@@ -139,9 +139,9 @@ struct CollectionList: View {
             }
             .buttonStyle(.plain)
             .navigationLinkIndicatorVisibility(.hidden)
-            .listRowInsets(.init()).listRowBackground(Color.raised)
+            .cardRow(isFirst: name == names.first, isLast: name == names.last)
         }
-        .entryListStyle()
+        .cardList()
         .overlay(alignment: .top) { if names.isEmpty { Text("No Collections").foregroundStyle(.secondary).padding(.top, 60) } }
     }
 }
@@ -249,14 +249,14 @@ struct SecretPicker: View {
             List {
                 if search.isEmpty { options }
                 let found = vault.entries.found(search).filter(\.hasSecret)
-                Section(secrets(selected.count)) {
-                    ForEach(found.filter { first.contains($0.id) } + found.filter { !first.contains($0.id) }) { entry in
-                        choice(selected.contains(entry.id)) { if selected.contains(entry.id) { selected.remove(entry.id) } else { selected.insert(entry.id) } } label: { EntryRow(entry: entry) }
-                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16))
-                    }
+                let rows = found.filter { first.contains($0.id) } + found.filter { !first.contains($0.id) }
+                CardHeading(secrets(selected.count))
+                ForEach(rows) { entry in
+                    choice(selected.contains(entry.id)) { if selected.contains(entry.id) { selected.remove(entry.id) } else { selected.insert(entry.id) } } label: { EntryRow(entry: entry) }
+                        .cardRow(entry, of: rows)
                 }
             }
-            .scrollContentBackground(.hidden).background(Color.page.ignoresSafeArea())
+            .cardList().background(Color.page.ignoresSafeArea())
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search)
             .toolbar {
@@ -271,35 +271,38 @@ struct SecretPicker: View {
     @ViewBuilder private var options: some View {
         switch purpose {
         case .newSession:
-            Section {
-                TextField("Name", text: $name)
-                Picker("Computer", selection: $computer) {
-                    if computer.isEmpty { Text("Choose").tag("") }
-                    ForEach(computers) { Text($0.name).tag($0.id) }
-                }
+            nameField.cardRow(isLast: false)
+            Picker("Computer", selection: $computer) {
+                if computer.isEmpty { Text("Choose").tag("") }
+                ForEach(computers) { Text($0.name).tag($0.id) }
             }
-            Section("Duration") { DurationPicker(hours: $hours).listRowInsets(.init()).listRowBackground(Color.clear) }
+            .padding(.leading, 16).padding(.trailing, 12).frame(minHeight: 50).cardRow(isFirst: false)
+            CardHeading("Duration")
+            DurationPicker(hours: $hours).bareRow()
             groups
-        case .newCollection: Section { TextField("Name", text: $name) }
+        case .newCollection: nameField.cardRow()
         case .session: groups
         case .collection: EmptyView()
         }
     }
 
+    private var nameField: some View { TextField("Name", text: $name).padding(.horizontal, 16).frame(minHeight: 50) }
+
     @ViewBuilder private var groups: some View {
         let names = vault.entries.collectionNames.filter { !vault.entries.members(of: $0).isEmpty }
         if !names.isEmpty {
-            Section("Collections") {
-                ForEach(names, id: \.self) { name in
-                    let members = Set(vault.entries.members(of: name).map(\.id))
-                    let isOn = members.isSubset(of: selected)
-                    choice(isOn) { if isOn { selected.subtract(members) } else { selected.formUnion(members) } } label: {
-                        HStack(spacing: 12) {
-                            Icon(name: "files", style: .color, side: 25)
-                            Text(name)
-                        }
+            CardHeading("Collections")
+            ForEach(names, id: \.self) { name in
+                let members = Set(vault.entries.members(of: name).map(\.id))
+                let isOn = members.isSubset(of: selected)
+                choice(isOn) { if isOn { selected.subtract(members) } else { selected.formUnion(members) } } label: {
+                    HStack(spacing: 12) {
+                        Icon(name: "files", style: .color, side: 25)
+                        Text(name)
                     }
+                    .padding(.horizontal, 16).frame(minHeight: 50)
                 }
+                .cardRow(isFirst: name == names.first, isLast: name == names.last)
             }
         }
     }
@@ -309,11 +312,11 @@ struct SecretPicker: View {
             HStack {
                 label()
                 Spacer(minLength: 0)
-                CheckMark(isOn: isOn)
+                CheckMark(isOn: isOn).padding(.trailing, 16)
             }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain).listRowBackground(Color.raised).accessibilityAddTraits(isOn ? .isSelected : [])
+        .buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func start() {

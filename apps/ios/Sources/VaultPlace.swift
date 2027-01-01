@@ -91,7 +91,7 @@ struct EntryList: View {
             NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry, showsArrow: true) }
                 .buttonStyle(.plain)
                 .navigationLinkIndicatorVisibility(.hidden)
-                .listRowInsets(.init()).listRowBackground(Color.raised)
+                .cardRow(entry, of: entries)
                 .swipeActions(edge: .leading) {
                     if vault.keys.isHere, let main = entry.main { button("Copy", "copy") { copy(entry, main) }.tint(Color.swipe).accessibilityLabel("Copy \(fieldName(main))") }
                     if let page = entry.page { button("Open", "globe") { openURL(page) }.tint(.gray).accessibilityLabel("Open Website") }
@@ -104,7 +104,7 @@ struct EntryList: View {
                 }
                 .contextMenu { menu(entry) }
         }
-        .entryListStyle()
+        .cardList()
         .overlay(alignment: .top) { if entries.isEmpty { Text("No Entries").foregroundStyle(.secondary).padding(.top, 60) } }
         .sheet(item: $editing) { EntryForm(entry: $0.entry, values: $0.values) }
         .sensoryFeedback(.success, trigger: copies)
@@ -159,14 +159,6 @@ extension Entry {
     var page: URL? {
         guard let url = urls.first?.replacing(/^(host|exact|never):/, with: "") else { return nil }
         return URL(string: url.contains("://") ? url : "https://\(url)").flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil }
-    }
-}
-
-extension View {
-    func entryListStyle() -> some View {
-        listStyle(.insetGrouped).scrollContentBackground(.hidden)
-            .contentMargins(.top, 6, for: .scrollContent)
-            .contentMargins(.horizontal, 14, for: .scrollContent)
     }
 }
 
@@ -243,12 +235,12 @@ struct TrashPage: View {
                     .buttonStyle(.plain)
                     // Without the list's own arrow, a row is the same as in the vault.
                     .navigationLinkIndicatorVisibility(.hidden)
-                    .listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .cardRow(entry, of: entries)
                     .swipeActions(edge: .leading) { Button("Restore", systemImage: "arrow.uturn.backward") { restore([entry]) }.tint(.green) }
                     .swipeActions(edge: .trailing) { Button("Erase", systemImage: "trash", role: .destructive) { erasing = [entry] } }
             }
         }
-        .listStyle(.plain).scrollContentBackground(.hidden)
+        .cardList()
         .environment(\.editMode, $editMode)
         .overlay { if entries.isEmpty { Text("Trash Is Empty").foregroundStyle(.secondary) } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
