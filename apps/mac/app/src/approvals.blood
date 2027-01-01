@@ -165,7 +165,7 @@ pub fn pop_size(s: App) -> ui.Size {
         47.0 + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
         let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
-        34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(cached_of(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0
+        34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(cached_of(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0 + (if s.settings.serving.is_some() { 34.0 } else { 0.0 })
     }
     ui.Size { w: POP_WIDTH, h: inside + 28.0 + (if s.notice.is_empty() { 0.0 } else { 26.0 }) }
 }
@@ -187,6 +187,14 @@ pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
             space(mut v, "gap", 1.0, 8.0)
             entries_draw(s, mut v)
             space(mut v, "gap2", 1.0, 8.0)
+            if s.settings.serving is .Some(now) {
+                v.row("server", ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
+                    let dot = v.style(ui.Style { radius: 3.5, bg: .Some(if now.is_running { k.ok } else { k.dim }) })
+                    v.rect("dot", ui.Box { style: dot, w: px(7.0), h: px(7.0) })
+                    line_fill(mut v, "t", if now.is_running { "Server running" } else { "Server stopped" }, 13.0, SANS, k.ink)
+                    small_button(k, mut v, "turn", if now.is_running { "Stop" } else { "Start" }, .Server { is_on: !now.is_running })
+                }
+            }
             v.row("foot", ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .End }) { mut v =>
                 small_button(k, mut v, "open", "Open Inkan", .PopGo { page: .All })
                 grow(mut v, "g")

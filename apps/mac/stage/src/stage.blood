@@ -52,8 +52,9 @@ layer Station: app.Station {
     fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { ["vault.example.com", "vault.example.org"] }
     fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
     fn stop(_reach: app.Reach) fails { vault.Problem } {}
-    fn renew() fails { vault.Problem } {}
-    fn serving() -> Option<app.Serving> fails { vault.Problem } { .None }
+    fn resume() fails { vault.Problem } {}
+    fn pause() fails { vault.Problem } {}
+    fn serving() -> Option<app.Serving> fails { vault.Problem } { .Some(app.Serving { url: "https://inkan2.example.com", is_running: true }) }
     fn join(_to: app.Invite) -> str fails { vault.Problem } { "" }
     fn joined() -> str fails { vault.Problem } { "" }
     fn serve(_reach: app.Reach) fails { vault.Problem } {}
@@ -126,7 +127,7 @@ pub fn main() -> u8 {
                 if script.contains("JOIN") {
                     provide { host.Sqlite(beside, false), db.Log } { script = script.replace("JOIN", sync.start_joining(URL, "iPhone", "iphone")?) }
                 }
-                app.run(home, "apps/mac/bin/assets", app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))
+                app.run(home, "apps/mac/bin/assets", false, app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))
             }
         } catch {
             vault.Problem { message } | sync.Trouble { message, .. } => {

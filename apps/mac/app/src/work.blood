@@ -12,8 +12,9 @@ pub struct Change { pub name: str, pub value: str, pub kind: str = "" }
 pub enum Purpose { Show, Edit }
 
 pub enum Job {
-    /// Has the server on this Mac run this version.
-    Renew
+    /// Has the server on this Mac run, and run this version.
+    Resume
+    Pause
     /// Reads what there is on this Mac.
     Load
     Sync
@@ -136,7 +137,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Renew | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
+        .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
         .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
@@ -189,7 +190,14 @@ priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.L
 
 priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
     match job {
-        .Renew => Station.renew()?,
+        .Resume => {
+            Station.resume()?
+            tell(d, .Serving { now: Station.serving()? })
+        },
+        .Pause => {
+            Station.pause()?
+            tell(d, .Serving { now: Station.serving()? })
+        },
         .Load => tell_state(d, vault.load()?)?,
         .Sync => {
             let s = vault.load()?

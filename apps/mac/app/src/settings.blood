@@ -96,7 +96,7 @@ priv fn server_draw(s: App, mut v: ui.View<Msg>) {
         row(k, mut v, "r", true) { mut v =>
             line_fill(mut v, "n", "Server on this Mac", 13.0, SANS, k.ink)
             if s.settings.serving is .Some(now) {
-                line(mut v, "v", host_of(now.url), 13.0, SANS, k.dim)
+                line(mut v, "v", if now.is_running { host_of(now.url) } else { "Stopped" }, 13.0, SANS, k.dim)
                 if now.is_primary { line(mut v, "p", "Primary", 13.0, SANS, k.dim) } else { small_button(k, mut v, "off", "Turn Off", .Settings { m: .StopServing }) }
             } else if !s.settings.is_choosing { small_button(k, mut v, "on", "Turn On", .Settings { m: .Choose { on: true } }) }
         }

@@ -41,7 +41,8 @@ priv fn qr_pixels(q: Qr) -> Vec<u8> {
 }
 
 /// Runs the app until it is quit. `home` is its folder.
-pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+/// With `is_hidden` it starts in the menu bar only.
+pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
     let path = database(home)
     try {
         if !std.sys.Fs.exists(home)? {
@@ -73,7 +74,9 @@ pub fn run(home: str, assets: str, move driver: Driver) -> u8 needs { Enclave, N
         let c: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let d: std.tasks.Task<(), std.tasks.NoError> = fork { follow_task(path, news) }
         let e: std.tasks.Task<(), std.tasks.NoError> = fork { icon_task(path, "$home/icons", sites, icons) }
-        show(home, assets, bell, jobs, news, sites, icons, words.lines(), move driver)
+        let is_replaced = show(home, assets, bell, jobs, news, sites, icons, words.lines(), is_hidden, move driver)
+        // Nothing goes on unseen after the app was quit. An update is no end, and the new version goes on with the server.
+        if !is_replaced { Station.pause() catch { vault.Problem { message } => std.sys.Stdio.eprintln(message) } }
         clear(opened)
         // The tasks may wait for the network or for Touch ID, and none of them has to end well.
         std.os.exit(0)
@@ -131,8 +134,8 @@ priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, sync.Wir
 
 priv fn clear(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
 
-priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>, words: Vec<str>, move driver: Driver) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
-    let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now(), words: words.clone() }
+priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>, words: Vec<str>, is_hidden: bool, move driver: Driver) -> bool needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
+    let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now(), words: words.clone(), has_window: !is_hidden }
     maker_make(mut s)
     // Every website is asked for once, and a window that opens again gets all icons again.
     let asked: Set<str> = Set.new<str>()
@@ -140,7 +143,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
     s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => 0 }
     settings_load(mut s, home)
     ask_for(mut s, .Load)
-    ask_for(mut s, .Renew)
+    ask_for(mut s, .Resume)
 
     Native.listen()
     let r = ui.app.Runner.open<Win, Msg>()
@@ -268,6 +271,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
     }
     // A copied secret does not outlive the app.
     if s.copied is .Some(c) { Native.uncopy(c.0) }
+    s.is_replaced
 }
 
 /// The large window, which is another before there is a vault.

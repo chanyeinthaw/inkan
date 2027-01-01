@@ -4,7 +4,8 @@ namespace main
 pub fn main() -> u8 {
     let args = provide { std.sys.SystemEnv } { std.os.args() }
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } {
-        if !args.is_empty() { return provide { std.sys.Env.Snapshot } { commands.run(app.VERSION, args) } }
+        let is_hidden = args == [app.MENU_BAR.clone()]
+        if !args.is_empty() && !is_hidden { return provide { std.sys.Env.Snapshot } { commands.run(app.VERSION, args) } }
         let bundle = app.bundle()
         if bundle.is_empty() {
             std.sys.Stdio.eprintln("Open Inkan.app instead")
@@ -13,7 +14,7 @@ pub fn main() -> u8 {
         let user = std.sys.Env.var("HOME") ?? ""
         let home = "$user/Library/Application Support/Inkan"
         provide { native.Crypto, host.Http, app.Native, sync.Http, sync.Folder("$home/files"), app.Station.Live("$bundle/Contents/MacOS/inkan", user), app.Enclave.Live("$home/keys"), ui.WindowHost, ui.desktop.DesktopSys } {
-            app.run(home, "$bundle/Contents/Resources/assets", app.Driver.of("", ""))
+            app.run(home, "$bundle/Contents/Resources/assets", is_hidden, app.Driver.of("", ""))
         }
     }
 }
