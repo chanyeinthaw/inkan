@@ -356,7 +356,7 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
         if value_of(f.fields, "note") is .Some(note) {
             card(k, mut v, "note") { mut v =>
                 v.col("in", ui.Box { w: .Fill, pad: pad_xy(13.0, 10.0) }) { mut v =>
-                    area(s, mut v, Area { key: "note", hint: "Note", value: note.clone(), min_lines: if f.kind == "note" { 12 } else { 3 } }, s.width - 158.0 - 212.0 - 2.0 - 40.0 - 28.0, |move t| .Form { m: .Type { name: "note", text: t } })
+                    area(s, mut v, Area { key: "note", hint: "Note", value: note.clone(), min_lines: if f.kind == "note" { 12 } else { 3 } }, s.width - 158.0 - 224.0 - 2.0 - 40.0 - 28.0, |move t| .Form { m: .Type { name: "note", text: t } })
                 }
             }
         }

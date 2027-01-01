@@ -64,12 +64,12 @@ struct DevicesPage: View {
     }
 }
 
-/// A device in a list: what it is, what it may do, and what it is to this vault.
+/// A device in a list. Its icon says what it is, and the line below its name what it does for the vault.
 private struct DeviceRow: View {
     let device: Device
     let server: Device
 
-    private var role: String? { device.isThis ? "This iPhone" : server.url != nil ? "Meeting point" : nil }
+    private var roles: String { [device.isApprover ? "Approves" : nil, server.url != nil ? "Meeting point" : nil].compactMap { $0 }.joined(separator: " · ") }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -79,12 +79,11 @@ private struct DeviceRow: View {
                 .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.edge, lineWidth: .hairline) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name).fontWeight(.medium).lineLimit(1)
-                Text([server.id == device.id ? device.kind.name : "Mac app and server", device.isApprover ? "Approves" : nil].compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                if !roles.isEmpty { Text(roles).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 8)
-            if let role {
-                Text(role).font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
+            if device.isThis {
+                Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Color.fill, in: .capsule)
             }

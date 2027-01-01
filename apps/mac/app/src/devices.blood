@@ -38,12 +38,12 @@ pub fn serving_part(s: App, id: str) -> str {
     if is_mac { s.state.twin(id) ?? id.clone() } else { id.clone() }
 }
 
-/// What a device is to the vault.
+/// What a device does for the vault.
 priv fn role(s: App, d: vault.Device) -> str {
     let server = serving_part(s, d.id)
     let all: Vec<str> = []
-    if d.id == s.me { all.push("This Mac") }
-    if s.state.point(server).is_some() { all.push("Meeting point") } else if d.id != s.me && d.is_approver { all.push("Approves") }
+    if d.is_approver { all.push("Approves") }
+    if s.state.point(server).is_some() { all.push("Meeting point") }
     std.text.join(all, " · ")
 }
 
@@ -58,7 +58,7 @@ pub fn device_list(s: App, mut v: ui.View<Msg>) {
         for d in s.state.devices.values() {
             // The server of a Mac shows with the Mac.
             if d.is_removed || (d.kind == "cli" && s.state.twin(d.id).is_some()) { continue }
-            list_row(k, mut v, n, device_face(d.kind), d.name, role(s, d), d.id == s.selected, .Select { id: d.id.clone() })
+            list_row(k, mut v, n, device_face(d.kind), if d.id == s.me { "${d.name} · This Mac" } else { d.name.clone() }, role(s, d), d.id == s.selected, .Select { id: d.id.clone() })
             n += 1
         }
     }
