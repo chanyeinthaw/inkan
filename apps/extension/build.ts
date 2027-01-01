@@ -59,6 +59,14 @@ const manifest = {
   host_permissions: websites,
   content_scripts: [
     { matches: websites, js: ['page.js'], run_at: 'document_idle', all_frames: true },
+    { matches: websites, js: ['passkeys.js'], run_at: 'document_start', all_frames: true },
+    {
+      matches: websites,
+      js: ['webauthn.js'],
+      run_at: 'document_start',
+      all_frames: true,
+      world: 'MAIN',
+    },
   ],
   content_security_policy: {
     extension_pages:
@@ -105,6 +113,8 @@ await Promise.all([
   bundle('background', 'background.ts', 'es'),
   bundle('popup', 'popup/popup.ts', 'es'),
   bundle('page', 'page/page.ts', 'iife'),
+  bundle('passkeys', 'page/passkeys.ts', 'iife'),
+  bundle('webauthn', 'page/webauthn.ts', 'iife'),
 ])
 await cp(`${here}/public`, dist, { recursive: true })
 await cp(`${here}/icons`, `${dist}/icons`, { recursive: true })

@@ -83,6 +83,10 @@ pub layer Desk: sync.Desk needs { sql.Db } {
         let found = sql"select text from desk where kind=$kind order by at desc, id".query_as<Text>() catch { e => fail unable(e) }
         [t.text.clone() for t in found]
     }
+    fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem } {
+        let found = sql"select text from desk where kind=$kind and id>=$start and id<${"$start~"} and at<$before order by at desc, id limit ${limit.to_i64()}".query_as<Text>() catch { e => fail unable(e) }
+        [t.text.clone() for t in found]
+    }
     fn remove_before(kind: str, at: i64) fails { vault.Problem } {
         let _ = sql"delete from desk where kind=$kind and at<$at".exec() catch { e => fail unable(e) }
     }

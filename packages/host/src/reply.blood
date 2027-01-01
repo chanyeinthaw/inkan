@@ -8,6 +8,7 @@ pub shareable extern service Ffi {
     priv fn call_start(head: [u8], body: [u8]) -> u64 = "inkan_call_start";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "inkan_http_start";
     priv fn harden() = "inkan_harden";
+    priv fn strength(text: [u8], about: [u8]) -> u64 = "inkan_strength";
     priv fn qr(text: [u8]) -> u64 = "inkan_qr";
     priv fn icon(host: [u8]) -> u64 = "inkan_icon";
     priv fn icon_pixels(png: [u8]) -> u64 = "inkan_icon_pixels";

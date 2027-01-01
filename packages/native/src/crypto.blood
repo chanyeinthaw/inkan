@@ -8,6 +8,11 @@ pub layer Crypto: crypto.Crypto needs { Ffi } {
         let both = answer(Ffi.phrase_secrets(std.bytes.of_str(phrase)))?
         crypto.Secrets { vault: both.slice(0, crypto.VAULT_SECRET), owner: both.slice(crypto.VAULT_SECRET, both.len()) }
     }
+    fn passkey() -> crypto.Passkey fails { crypto.Failure } {
+        let all = answer(Ffi.passkey_new())?
+        crypto.Passkey { secret: all.slice(0, 32), x: all.slice(32, 64), y: all.slice(64, 96) }
+    }
+    fn sign_passkey(secret: [u8], data: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.passkey_sign(secret, data))? }
     fn random(len: u32) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.random(len))? }
     fn sha256(data: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.sha256(data))? }
     fn slow_key(secret: str, salt: [u8]) -> Vec<u8> fails { crypto.Failure } { answer(Ffi.slow_key(std.bytes.of_str(secret), salt))? }

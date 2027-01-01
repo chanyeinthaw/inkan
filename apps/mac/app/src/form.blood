@@ -127,7 +127,7 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             return
         },
         .Edit => {
-            let has_secrets = s.state.entries.get_view(s.selected) is .Some(e) && e.fields.keys().any({ n => !n.starts_with("file:") && !vault.is_open_field(n) })
+            let has_secrets = s.state.entries.get_view(s.selected) is .Some(e) && e.fields.keys().any({ n => !vault.is_apart(n) && !vault.is_open_field(n) })
             if !has_secrets { return form_edit(mut s, []) }
             if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Edit }) }
             return

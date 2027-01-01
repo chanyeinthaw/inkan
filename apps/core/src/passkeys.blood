@@ -1,0 +1,59 @@
+/// Passkeys for websites. The apps show them and ask the owner, and the work is in `logins`.
+namespace core
+
+@derive(std.Json)
+priv struct MakePasskey {
+    priv rp: str
+    /// What the website is called, and what it calls the user. `handle` is in base64url.
+    priv title: str
+    priv user: str
+    priv handle: str
+    /// A login to put it into, which only an approver may change. Without one it makes a login.
+    priv entry: Option<str> = .None
+}
+
+/// Bytes are in base64url, as WebAuthn has them in JSON.
+@derive(std.Json)
+priv struct PasskeyMade { priv entry: str, priv id: str, priv auth_data: str, priv attestation: str, priv public_key: str }
+
+priv fn url64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+priv fn from_url64(text: str) -> Vec<u8> fails { vault.Problem } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .UrlNoPad) catch { _ => fail vault.problem("The data is damaged") }
+}
+
+priv fn make_passkey(q: MakePasskey) -> PasskeyMade needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem, crypto.Failure } {
+    let (s, me) = (vault.load()?, need_me()?)
+    let made = logins.make_passkey(q.rp, q.user, from_url64(q.handle)?)?
+    let field = vault.Text { field: "${vault.PASSKEY}${made.id}", text: std.json.encode(made.secret), open: .Some(std.json.encode(made.note)) }
+    let entry = if q.entry is .Some(id) {
+        s.set(me, id, field)?
+        id.clone()
+    } else {
+        let title = if q.title.trim().is_empty() { q.rp.clone() } else { q.title.trim().clone() }
+        let texts: Vec<vault.Text> = [vault.Text { field: "kind", text: "login" }, vault.Text { field: "title", text: title }, vault.Text { field: "urls", text: q.rp.clone() }, field]
+        if !q.user.is_empty() { texts.push(vault.Text { field: "username", text: q.user.clone() }) }
+        s.add(me, texts)?
+    }
+    PasskeyMade { entry, id: made.id.clone(), auth_data: url64(made.auth_data), attestation: url64(made.attestation), public_key: url64(made.public_key) }
+}
+
+/// `secret` is the text of the passkey's field, from `entry.read` or an approval.
+@derive(std.Json)
+priv struct UsePasskey { priv secret: str, priv rp: str, priv client_hash: str }
+
+@derive(std.Json)
+priv struct PasskeyUsed { priv auth_data: str, priv signature: str, priv handle: str }
+
+priv fn use_passkey(q: UsePasskey) -> PasskeyUsed needs { crypto.Crypto } fails { vault.Problem, crypto.Failure } {
+    let done = logins.use_passkey(read<logins.PasskeySecret>(q.secret)?, q.rp, from_url64(q.client_hash)?)?
+    PasskeyUsed { auth_data: url64(done.auth_data), signature: url64(done.signature), handle: url64(done.handle) }
+}
+
+@derive(std.Json)
+priv struct MayUse { priv rp: str, priv origin: str }
+
+@derive(Copy, std.Json)
+priv struct Allowed { priv is_allowed: bool }
+
+priv fn may_use_passkey(q: MayUse) -> Allowed { Allowed { is_allowed: logins.may_use(q.rp, q.origin) } }

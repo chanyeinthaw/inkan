@@ -2,4 +2,5 @@ Package {
     name: "logins"
     src: "src"
     caps: [.Random]
+    deps: [Dep { name: "crypto" }]
 }

@@ -9,6 +9,7 @@
 - `scripts/blood.sh check` checks all Blood code, and `scripts/blood.sh test --release packages/<name>` runs a package's tests.
 - `scripts/lint.sh` lints Blood and has to stay clean.
 - `scripts/sim.sh` plays random moves against the real packages and checks rules after each. `SIM_NAME`, `SIM_RUNS` and `SIM_STEPS` choose what runs, and a failure prints the `SIM_SEED` command that replays it.
+- `scripts/devices.sh` runs real devices in one vault: two computers with `inkan`, the library of the Mac and iPhone apps, and the extension's module. See `tests/devices.ts`.
 - `scripts/build.sh` builds `apps/cli/bin/inkan`. `INKAN_VERSION` sets its version. Builds without one never update themselves.
 - `scripts/core.sh` builds the vault as a library, `scripts/ios-app.sh` the iPhone app, `scripts/mac-app.sh` the Mac app and `scripts/extension.sh` the browser extension.
 - Run a server for checks with `INKAN_HOME` set to a temporary folder and `INKAN_NO_UPDATE=1`, never with the real `~/.inkan`.
@@ -22,6 +23,7 @@
 - `State.check` says who may write what. Agents may only `add`. A change to it needs a rule in `packages/simulation/src/devices`.
 - `sync` has a device's side (`client`, `enroll`, `requests`) and the primary's (`host`). The primary is not trusted: a device checks everything it sends, and forgets an item only for a reason that it can check itself.
 - A machine has one log for both its commands and its server. The server takes in what commands on the same machine wrote.
+- `sync/activity` tells the owner which device opened what. Each signs its own, and nothing depends on it. `health` finds weak and reused passwords, and `logins/passkeys` makes passkeys and signs in with them.
 - `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it asks for the vault's secret, which only an extension may. A session is a read that stays allowed: the owner's answer names what is in it and until when, and a command checks it with the primary on every read. A collection is written on its entries, and only the owner changes it.
 - Devices call the primary over one WebSocket for each address: `native/src/socket.rs` for native programs, `apps/extension/src/core/socket.ts` for the browser, `packages/host/src/connection.blood` on the server.
 - `logs` writes `.ndjson` files for debugging: `server`, `cli` and `keeper` in `~/.inkan/data/logs`, `app` in the apps' folders. Nothing secret goes in, see `logs.blood`.

@@ -134,9 +134,12 @@ priv struct Changed { priv has_changed: bool }
 
 /// One page. With `has_more` the app asks again, and can show how far it is.
 priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    let s = vault.load()?
-    let done = sync.step(mut s, need_me()?)?
-    if !done.has_more { sync.mark_synced()? }
+    let (s, me) = (vault.load()?, need_me()?)
+    let done = sync.step(mut s, me)?
+    if !done.has_more {
+        sync.mark_synced()?
+        sync.send_seen(mut s, me) catch { sync.Trouble { .. } => () }
+    }
     Synced { has_changed: done.has_changed, has_more: done.has_more, progress: done.progress }
 }
 

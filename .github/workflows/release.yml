@@ -61,6 +61,9 @@ jobs:
           scripts/extension.sh
           asset="inkan-extension-$INKAN_VERSION.zip"
           if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
+      - name: Real devices in one vault
+        if: runner.os == 'Linux'
+        run: scripts/devices.sh
       - name: Build Mac app
         if: runner.os == 'macOS'
         run: |

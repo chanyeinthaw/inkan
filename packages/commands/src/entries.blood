@@ -41,7 +41,7 @@ priv fn main_field(kind: str) -> str {
 priv fn sealed_fields(e: vault.Entry) -> Vec<str> {
     let out: Vec<str> = []
     for name in e.fields.keys() {
-        if name.starts_with("file:") || vault.is_open_field(name) { continue }
+        if vault.is_apart(name) || vault.is_open_field(name) { continue }
         let .Some(f) = e.fields.get_view(name) else { continue }
         if f.current() is .Some(v) && !v.value.sealed.is_empty() { out.push(name.clone()) }
     }

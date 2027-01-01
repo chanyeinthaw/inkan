@@ -1,0 +1,6 @@
+/// Which logins and cards need something done. How hard a password is to guess comes from a layer.
+Package {
+    name: "health"
+    src: "src"
+    deps: [Dep { name: "crypto" }, Dep { name: "vault" }]
+}

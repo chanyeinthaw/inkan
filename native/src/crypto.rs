@@ -308,6 +308,34 @@ pub unsafe extern "C" fn inkan_sign(
     reply(|| sign(secret, domain, text))
 }
 
+/// A new P-256 key for a passkey: the secret (32 bytes), then the public point's x and y (32 each).
+#[unsafe(no_mangle)]
+pub extern "C" fn inkan_passkey_new() -> u64 {
+    reply(|| {
+        loop {
+            let secret = Zeroizing::new(random::<32>()?);
+            // Nearly every 32 bytes are a key.
+            let Ok(key) = p256::ecdsa::SigningKey::from_slice(secret.as_ref()) else { continue };
+            let point = key.verifying_key().to_sec1_point(false);
+            return Ok([secret.as_slice(), &point.as_bytes()[1..]].concat());
+        }
+    })
+}
+
+/// ES256: ECDSA over SHA-256, in DER.
+///
+/// # Safety
+/// Each pointer must address its given length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn inkan_passkey_sign(secret: *const u8, secret_len: usize, data: *const u8, data_len: usize) -> u64 {
+    let (secret, data) = unsafe { (slice(secret, secret_len), slice(data, data_len)) };
+    reply(|| {
+        let key = p256::ecdsa::SigningKey::from_slice(secret).map_err(|_| failed("invalid key length"))?;
+        let signature: p256::ecdsa::Signature = key.sign(data);
+        Ok(signature.to_der().as_bytes().to_vec())
+    })
+}
+
 /// Answers nothing, or fails when either signature is not valid.
 ///
 /// # Safety

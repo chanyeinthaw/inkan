@@ -47,6 +47,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wi
                     "backup.weekly" => encode(weekly_backup(read(input)?)?),
                     "backup.read" => encode(read_backup(read(input)?)?),
                     "backup.restore" => encode(restore_backup(read(input)?)?),
+                    "health" => provide { host.Strength } { encode(check_health(read(input)?)?) },
                     "file.add" => encode(add_file(read(input)?)?),
                     "file.open" => encode(open_file(read(input)?)?),
                     "icon.fetch" => encode(site_icon(read(input)?)?),
@@ -98,13 +99,14 @@ priv struct OpenFile { priv id: str, priv file: str, priv keys: str }
 priv struct OpenedFile { priv path: str }
 
 /// Decrypts a file into the app's temporary folder.
-priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
+priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
     let content = sync.read_file(mut s, me, keys_of(s, me, q.keys)?, q.id, q.file) catch {
         sync.Trouble { message, .. } => fail vault.Problem { message },
         vault.Problem { message } => fail vault.Problem { message },
     }
+    sync.note_seen(me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["file:${q.file}"] }])?
     let name = match s.entries.get_view(q.id) { .Some(e) => match sync.file_note(e, "file:${q.file}") { .Some(about) => about.name.clone(), .None => "" }, .None => "" }
     let folder = std.path.join(std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "inkan"), q.file)
     let path = std.path.join(folder, safe_name(name))

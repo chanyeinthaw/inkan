@@ -11,7 +11,7 @@ priv struct Request {
     priv titles: Vec<str>
     priv members: Vec<str>
     priv reads: Vec<approval.Read>
-    priv usage: Vec<sync.Used>
+    priv usage: Vec<sync.Seen>
     @std.Json(omit_empty) priv entry: Option<str> = .None
     priv fields: Vec<str>
     priv command: str
@@ -199,12 +199,20 @@ priv fn poll_ask(q: Poll) -> Polled needs { crypto.Crypto, sync.Wire, vault.Log,
     let .Some(answer) = found.answer else { return Polled { state: found.state.clone() } }
     // What an approver wrote for this device is there after a sync.
     if p.request.want == "write" { let _ = sync.run(mut s, me)? }
-    approved_of(s, p, answer)?
+    approved_of(s, me, p, answer)?
 }
 
+/// Note of the request whose answer was opened last.
+priv const ONCE: str = "once"
+
 /// What an approval lets this device have.
-priv fn approved_of(s: vault.State, p: approval.Pending, answer: approval.Answer) -> Polled needs { crypto.Crypto } fails { vault.Problem } {
+priv fn approved_of(s: vault.State, me: vault.Me, p: approval.Pending, answer: approval.Answer) -> Polled needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let values: Vec<vault.Plain> = []
+    // The extension looks at the same answer again and again.
+    if !p.request.reads.is_empty() && vault.Log.note(ONCE)? != .Some(p.request.id.clone()) {
+        vault.Log.set_note(ONCE, p.request.id)?
+        sync.note_seen(me, [sync.Seen { entry: p.request.reads[0].entry.clone(), at: vault.now(), how: "once", fields: [r.field.clone() for r in p.request.reads], command: p.request.site.clone() }])?
+    }
     for key in p.keys(answer)? { values.push(vault.Plain { name: key.read.field.clone(), value: key.open(s)? }) }
     Polled { state: "approved", values: .Some(values) }
 }
@@ -213,12 +221,12 @@ priv fn approved_of(s: vault.State, p: approval.Pending, answer: approval.Answer
 priv struct Taken { priv request: str, priv answer: vault.Signed }
 
 /// Takes an answer that an approver on this computer gave directly. It is checked like one from the primary.
-priv fn take_answer(q: Taken) -> Polled needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+priv fn take_answer(q: Taken) -> Polled needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let s = vault.load()?
     let p = read<approval.Pending>(q.request)?
     let answer = approval.read_answer(s, p.request.id, q.answer)?
     if !answer.approved { return Polled { state: "denied" } }
-    approved_of(s, p, answer)?
+    approved_of(s, need_me()?, p, answer)?
 }
 
 @derive(std.Json)

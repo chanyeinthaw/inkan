@@ -62,6 +62,12 @@ pub const FORMAT: str = "format:"
 /// Before the name of one value of a pair, which is also its environment variable.
 pub const PART: str = "part:"
 
+/// A passkey, with its id after this. Its open text says what it is for.
+pub const PASSKEY: str = "passkey:"
+
+/// What is no value that one reads or that a command gets: the key of a file, or a passkey.
+pub fn is_apart(field: str) -> bool { field.starts_with("file:") || field.starts_with(PASSKEY) }
+
 /// Everything that is stored in the open. The rest is encrypted.
 pub fn is_open_field(field: str) -> bool {
     match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "collections" | "agents" | "trashed" | "brand" => true, _ => field.starts_with(FORMAT) }

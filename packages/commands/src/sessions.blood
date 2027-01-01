@@ -31,7 +31,7 @@ priv fn active_session(mut h: Here, dir: str) -> (sync.Ticket, str, approval.Ans
 }
 
 /// The keys of what is wanted and in the session. A value that changed since the approval is asked for again.
-priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> Vec<approval.Key> needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> (Vec<approval.Key>, str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let (t, secret, answer) = active_session(mut h, dir)?
     let changed = [w.clone() for w in wanted if !t.request.reads.contains(w) && t.request.reads.any({ r => r.entry == w.entry && r.field == w.field })]
     if !changed.is_empty() {
@@ -41,13 +41,11 @@ priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> Vec<a
         answer = latest
     }
     let inside = [w.clone() for w in wanted if t.request.reads.contains(w)]
-    if inside.is_empty() { return [] }
-    t.request.reads = inside.clone()
+    if inside.is_empty() { return ([], "") }
+    t.request.reads = inside
     try {
-        let keys = t.request.open_keys(secret, answer)?
-        sync.report_use(mut h.s, h.me, t.request.id, inside)?
-        keys
-    } catch { sync.Trouble { message, .. } | vault.Problem { message } => fail Failure { message } }
+        (t.request.open_keys(secret, answer)?, t.request.id.clone())
+    } catch { vault.Problem { message } => fail Failure { message } }
 }
 
 /// Asks the owner for more in a session.

@@ -2,7 +2,7 @@ import { SEAL } from '../seal.ts'
 import type { Html } from 'effect/ui/html'
 import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
-import { siteOf, type View } from '../wire.ts'
+import { passkeyNote, siteOf, type View } from '../wire.ts'
 import { formOf, kindName, KINDS as NEW } from './form.ts'
 import { type Extra, Message, type Model, type Page } from './model.ts'
 
@@ -359,8 +359,11 @@ const named = (h: H, label: string, value: string, isMono = false) =>
     .class('named')
     .children(h.span.class('s').children(label), h.span.class(isMono && 'mono').children(value))
 
-const field = (h: H, label: string, value: string) =>
-  h.li.key(label).class('line').children(named(h, label, value))
+const stacked = (h: H, label: string, value: string) =>
+  h.li
+    .key(label)
+    .class('line')
+    .children(named(h, label, value))
 
 const copyLine = (h: H, model: Model, id: string, name: string, label: string, text: string) =>
   h.li.key(name).children(
@@ -368,10 +371,7 @@ const copyLine = (h: H, model: Model, id: string, name: string, label: string, t
       .attrs({ type: 'button' })
       .class('line')
       .on('click', Message.Chose({ what: { id, name, is_show: false } }))
-      .children(
-        named(h, label, text),
-        icon(h, model.copied === name ? 'check' : 'copy'),
-      ),
+      .children(named(h, label, text), icon(h, model.copied === name ? 'check' : 'copy')),
   )
 
 const UNITS = [
@@ -409,6 +409,12 @@ function saidOf(value: string | undefined) {
   if (value?.startsWith('boolean:')) return value.endsWith('true') ? 'Yes' : 'No'
   if (value?.startsWith('linked:')) return `Linked to ${labelOf(value.slice('linked:'.length))}`
   return undefined
+}
+
+/** Whom a passkey signs in, and where. */
+function passkeyOf(text: string | undefined) {
+  const note = passkeyNote(text)
+  return [note?.user, note?.rp].filter(Boolean).join(' · ')
 }
 
 const ORDER = ['holder', 'number', 'expiry', 'cvv', 'password', 'otp', 'value', 'note']
@@ -458,14 +464,12 @@ const agentsOf = ({ agents, collections }: Entry, view: View) => {
     : []
   const ids = [...new Set([...direct, ...collections.flatMap(group => group.devices)])]
   if (!ids.length) return 'Ask'
-  return ids
-    .map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed')
-    .join(', ')
+  return ids.map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed').join(', ')
 }
 
 const entryView = (h: H, model: Model, view: View, entry: Entry) => {
   const sealed = entry.fields.filter(
-    ({ name, is_sealed }) => is_sealed && !name.startsWith('file:'),
+    ({ name, is_sealed }) => is_sealed && !/^(file|passkey):/.test(name),
   )
   const known = ORDER.flatMap(name => sealed.find(field => field.name === name) ?? [])
   const others = sealed
@@ -475,6 +479,9 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
     const text = name.startsWith('x:') ? saidOf(value) : undefined
     return text === undefined ? [] : [[labelOf(name), text] as const]
   })
+  const passkeys = entry.fields.flatMap(({ name, open: note }) =>
+    name.startsWith('passkey:') ? [[name, passkeyOf(note)] as const] : [],
+  )
   const brand = entry.fields.find(({ name }) => name === 'brand')?.open ?? ''
   const hasMore = entry.urls.length > 0 || entry.tags.length > 0 || entry.files.length > 0
   return h.main.children(
@@ -495,19 +502,23 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
             Message.Chose({ what: { id: entry.id, name: '', is_show: false } }),
           )
         : null,
-      h.ul
-        .class('card')
-        .children(
-          entry.key === '' ? null : copyLine(h, model, entry.id, 'key', 'Key', entry.key),
-          entry.username === ''
-            ? null
-            : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
-          brand === '' ? null : field(h, 'Brand', brand),
-          ...[...known, ...others].map(({ name, open: hint }) =>
-            sealedLine(h, model, entry, name, name.startsWith('x:') ? undefined : hint),
-          ),
-          ...said.map(([label, value]) => field(h, label, value)),
+      h.ul.class('card').children(
+        entry.key === '' ? null : copyLine(h, model, entry.id, 'key', 'Key', entry.key),
+        entry.username === ''
+          ? null
+          : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
+        brand === '' ? null : stacked(h, 'Brand', brand),
+        ...[...known, ...others].map(({ name, open: hint }) =>
+          sealedLine(h, model, entry, name, name.startsWith('x:') ? undefined : hint),
         ),
+        ...passkeys.map(([name, user]) =>
+          h.li
+            .key(name)
+            .class('line')
+            .children(named(h, 'Passkey', user)),
+        ),
+        ...said.map(([label, value]) => stacked(h, label, value)),
+      ),
       hasMore
         ? h.ul.class('card').children(
             ...entry.urls.map(url => {
@@ -525,7 +536,7 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
                     : named(h, 'Website', address),
                 )
             }),
-            entry.tags.length === 0 ? null : field(h, 'Tags', entry.tags.join(', ')),
+            entry.tags.length === 0 ? null : stacked(h, 'Tags', entry.tags.join(', ')),
             ...entry.files.map(file => fileLine(h, model, entry.id, file)),
           )
         : null,

@@ -1,0 +1,14 @@
+/// Which logins and cards need something done. Only native apps have this.
+namespace core
+
+@derive(std.Json)
+priv struct CheckHealth { priv keys: str }
+
+@derive(std.Json)
+priv struct Health { priv findings: Vec<health.Finding> }
+
+priv fn check_health(q: CheckHealth) -> Health needs { crypto.Crypto, vault.Log, health.Strength, std.sys.Clock } fails { vault.Problem } {
+    let s = vault.load()?
+    let keys = keys_of(s, need_me()?, q.keys)?
+    Health { findings: health.check(s, keys, vault.now())? }
+}

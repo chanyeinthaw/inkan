@@ -164,7 +164,10 @@ pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vaul
     for _ in 0..10_000 {
         let done = step(mut s, me)?
         has_changed = has_changed || done.has_changed
-        if !done.has_more { return has_changed }
+        if done.has_more { continue }
+        // It is kept for the next sync when it does not get there.
+        send_seen(mut s, me) catch { Trouble { .. } => () }
+        return has_changed
     }
     fail Trouble { message: "The primary does not come to an end" }
 }

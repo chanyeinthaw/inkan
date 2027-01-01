@@ -1,0 +1,76 @@
+/// Passkeys: making one for a website and signing in with it, as WebAuthn describes it. Only ES256, which every website
+/// takes, and without attestation.
+namespace logins
+
+/// What a passkey is for, which anyone may see. The name of the field that holds it ends with its id.
+@derive(std.Json)
+pub struct PasskeyNote { pub rp: str, pub user: str }
+
+/// What is encrypted. `handle` is how the website calls the user. Both are base64.
+@derive(std.Json)
+pub struct PasskeySecret { pub key: str, pub handle: str }
+
+/// A new one, and what its website gets: `id` in base64url, and bytes.
+pub struct MadePasskey { pub id: str, pub note: PasskeyNote, pub secret: PasskeySecret, pub auth_data: Vec<u8>, pub attestation: Vec<u8>, pub public_key: Vec<u8> }
+
+pub struct Assertion { pub auth_data: Vec<u8>, pub signature: Vec<u8>, pub handle: Vec<u8> }
+
+/// The user was there (1) and showed who they are (4), and the key is on more than one device (8 and 16).
+priv const FLAGS: u8 = 0x1d
+priv const HAS_KEY: u8 = 0x40
+
+/// Whether a page may use passkeys of `rp`: it is the page's own host, or one above it that belongs to the same owner.
+pub fn may_use(rp: str, origin: str) -> bool {
+    let .Some(page) = site(origin, false) else { return false }
+    if page.http && !loopback(page.name) { return false }
+    if rp.is_empty() || rp != std.text.ascii_lower_str(rp) || (site(rp, true) is .Some(s) && s.name == rp) == false { return false }
+    page.name == rp || (rp.contains(".") && !suffix(rp) && page.name.ends_with(".$rp"))
+}
+
+priv fn push_all(mut to: Vec<u8>, bytes: [u8]) { for b in bytes { to.push(b) } }
+
+/// The website's hash, the flags and a count, which stays 0 because devices do not share one.
+priv fn auth_data(rp: str, flags: u8) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Failure } {
+    let out = crypto.Crypto.sha256(std.bytes.of_str(rp))?
+    out.push(flags)
+    push_all(mut out, [0u8, 0, 0, 0])
+    out
+}
+
+pub fn make_passkey(rp: str, user: str, handle: [u8]) -> MadePasskey needs { crypto.Crypto } fails { crypto.Failure } {
+    let (id, key) = (crypto.Crypto.random(16)?, crypto.Crypto.passkey()?)
+    let data = auth_data(rp, FLAGS | HAS_KEY)?
+    // No model of authenticator, then the id and the key in COSE.
+    push_all(mut data, Vec.filled<u8>(16, 0))
+    push_all(mut data, [0u8, 16])
+    push_all(mut data, id)
+    push_all(mut data, [0xa5u8, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20])
+    push_all(mut data, key.x)
+    push_all(mut data, [0x22u8, 0x58, 0x20])
+    push_all(mut data, key.y)
+    // { "fmt": "none", "attStmt": {}, "authData": data } in CBOR. `data` is 164 bytes long.
+    let attestation: Vec<u8> = [0xa3]
+    push_all(mut attestation, b"\x63fmt\x64none\x67attStmt\xa0\x68authData\x58")
+    attestation.push(data.len().to_u8())
+    push_all(mut attestation, data)
+    // The key as browsers give it to a page: SubjectPublicKeyInfo.
+    let public_key = std.enc.hex_decode_vec("3059301306072a8648ce3d020106082a8648ce3d03010703420004") catch { _ => [] }
+    push_all(mut public_key, key.x)
+    push_all(mut public_key, key.y)
+    MadePasskey {
+        id: std.enc.base64_str(id, .UrlNoPad), note: PasskeyNote { rp: rp.clone(), user: user.clone() },
+        secret: PasskeySecret { key: std.enc.base64_str(key.secret, .Standard), handle: std.enc.base64_str(handle, .Standard) },
+        auth_data: data, attestation, public_key
+    }
+}
+
+/// Signs in at `rp`. `client_hash` is the SHA-256 of what the browser says of the page.
+pub fn use_passkey(secret: PasskeySecret, rp: str, client_hash: [u8]) -> Assertion needs { crypto.Crypto } fails { crypto.Failure } {
+    let bad = crypto.Failure { message: "This passkey is damaged" }
+    let key = std.enc.base64_decode_vec(std.bytes.of_str(secret.key), .Standard) catch { _ => fail bad }
+    let handle = std.enc.base64_decode_vec(std.bytes.of_str(secret.handle), .Standard) catch { _ => fail bad }
+    let data = auth_data(rp, FLAGS)?
+    let signed = data.clone()
+    push_all(mut signed, client_hash)
+    Assertion { auth_data: data, signature: crypto.Crypto.sign_passkey(key, signed)?, handle }
+}

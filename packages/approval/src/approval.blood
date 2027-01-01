@@ -68,12 +68,12 @@ pub struct Pending { pub request: Request, pub signed: vault.Signed, pub secret:
 
 priv fn broken(e: crypto.Failure) -> vault.Problem { vault.Problem { message: e.message.clone() } }
 
-/// The versions that count now of an entry's encrypted fields. Without `fields` it takes them all, but not files.
+/// The versions that count now of an entry's encrypted fields. Without `fields` it takes them all, but not files and passkeys.
 pub fn reads_of(s: vault.State, entry: str, fields: Vec<str>) -> Vec<Read> fails { vault.Problem } {
     let .Some(e) = s.entries.get_view(entry) else { fail vault.problem("It does not exist") }
     let out: Vec<Read> = []
     for name in e.fields.keys() {
-        if if fields.is_empty() { name.starts_with("file:") } else { !fields.contains(name) } { continue }
+        if if fields.is_empty() { vault.is_apart(name) } else { !fields.contains(name) } { continue }
         let .Some(f) = e.fields.get_view(name) else { continue }
         if f.current() is .Some(v) && !v.value.sealed.is_empty() { out.push(Read { change: v.origin.clone(), entry: entry.clone(), field: name.clone() }) }
     }

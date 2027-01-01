@@ -1,5 +1,6 @@
 /** What the parts of the extension say to each other. */
-import { Schema } from 'effect'
+import { Option, Schema } from 'effect'
+import type { MadePasskey, UsedPasskey } from './page/channel.ts'
 import { Device, Entry, Past, Progress, Request, Value } from './core/core.ts'
 
 /** Which kinds of fields a page shows. */
@@ -42,6 +43,26 @@ export const PageAsk = Schema.Union([
     /** The form asked for a new password. */
     is_new: Schema.Boolean,
   }),
+  /** The passkeys for a website that this page says it is. */
+  Schema.Struct({ page: Schema.Literal('passkeys'), rp: Schema.String }),
+  Schema.Struct({
+    page: Schema.Literal('passkey.make'),
+    rp: Schema.String,
+    title: Schema.String,
+    user: Schema.String,
+    handle: Schema.String,
+    challenge: Schema.String,
+  }),
+  /** Signs in with one. With `is_waiting` it only looks whether the owner answered. */
+  Schema.Struct({
+    page: Schema.Literal('passkey'),
+    rp: Schema.String,
+    challenge: Schema.String,
+    entry: Schema.String,
+    credential: Schema.String,
+    is_approval: Schema.Boolean,
+    is_waiting: Schema.Boolean,
+  }),
 ])
 export type PageAsk = typeof PageAsk.Type
 
@@ -55,6 +76,36 @@ export interface Match {
 }
 
 export type Matches = Readonly<{ matches: ReadonlyArray<Match> }>
+
+const readNote = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ rp: Schema.String, user: Schema.String })),
+)
+
+/** What the open text of a passkey's field says: its website and whom it signs in. */
+export const passkeyNote = (open: string | undefined) => Option.getOrUndefined(readNote(open))
+
+export interface Passkey {
+  readonly entry: string
+  readonly credential: string
+  readonly title: string
+  readonly user: string
+}
+
+declare global {
+  /** Passkeys that the menu of a login field offers. Only the extension's own scripts see it. */
+  var inkanPasskeys:
+    | Readonly<{ passkeys: ReadonlyArray<Passkey>; choose: (passkey: Passkey) => void }>
+    | undefined
+}
+
+/** `is_allowed` says whether the page may use passkeys of the website that it named. */
+export type Passkeys = Readonly<{ is_allowed: boolean; passkeys: ReadonlyArray<Passkey> }>
+
+/** Where making or using a passkey stands. */
+export type PasskeyStep =
+  | Readonly<{ state: 'done'; done: MadePasskey | UsedPasskey }>
+  | Readonly<{ state: 'asking' | 'locked' }>
+  | Readonly<{ state: 'failed'; message: string }>
 
 export type Generated = Readonly<{ password: string }>
 

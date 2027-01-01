@@ -75,7 +75,20 @@ const tile = (title: string, icon?: string) => {
 const actions = (...buttons: ReadonlyArray<HTMLElement>) => box('acts', ...buttons)
 
 function list(matches: ReadonlyArray<Match>) {
+  // The page waits for one of them too.
+  const { passkeys = [], choose: sign } = globalThis.inkanPasskeys ?? {}
   show(
+    ...passkeys.map(passkey =>
+      menu.button(
+        'row',
+        () => {
+          close()
+          sign?.(passkey)
+        },
+        tile(passkey.title),
+        line(passkey.title, passkey.user ? `Passkey · ${passkey.user}` : 'Passkey'),
+      ),
+    ),
     ...matches.map(({ id, title, username, added_by, icon }) =>
       menu.button(
         'row',
@@ -103,7 +116,7 @@ async function open(isWanted: boolean) {
   }
   const found = (await send<Matches>({ page: 'matches' }))?.matches ?? []
   if (field !== asked || field === undefined) return
-  if (found.length > 0) list(found)
+  if (found.length > 0 || globalThis.inkanPasskeys !== undefined) list(found)
   else if (isWanted) show(box('row', line('No logins for this page')))
 }
 

@@ -1,0 +1,29 @@
+/// Who opened what.
+namespace core
+
+@derive(std.Json)
+priv struct Opened {
+    priv entry: str
+    priv title: str
+    priv device: str
+    @std.Json(omit_empty) priv device_kind: str = ""
+    priv at: i64
+    priv how: str
+    priv fields: Vec<str>
+    priv command: str
+}
+
+@derive(std.Json)
+priv struct OpenedList { priv items: Vec<Opened>, priv has_more: bool }
+
+priv fn activity(q: sync.Lookup) -> OpenedList needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+    let s = vault.load()?
+    let (found, has_more) = sync.activity(mut s, need_me()?, q)?
+    let items: Vec<Opened> = []
+    for a in found {
+        let (device, device_kind) = match s.devices.get_view(a.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
+        let title = match s.entries.get_view(a.seen.entry) { .Some(e) => e.open("title"), .None => "" }
+        items.push(Opened { entry: a.seen.entry.clone(), title, device, device_kind, at: a.seen.at, how: a.seen.how.clone(), fields: a.seen.fields.clone(), command: a.seen.command.clone() })
+    }
+    OpenedList { items, has_more }
+}

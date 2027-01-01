@@ -2,6 +2,7 @@ disallowWorkspaceCycles: true
 
 packages:
   - apps/*
+  - tests
 
 catalog:
   '@effect/tsgo': 0.73.2

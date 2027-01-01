@@ -16,12 +16,16 @@ import {
   type Value,
 } from './core/core.ts'
 import { Icons } from './icons.ts'
+import { toText } from './page/channel.ts'
 import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
 import {
   type Filling,
   type Matches,
   type PageAsk,
   type PageOrder,
+  type Passkeys,
+  type PasskeyStep,
+  passkeyNote,
   type PopupAsk,
   siteOf,
   type View,
@@ -58,6 +62,13 @@ const hostOf = (origin: string) => new URL(origin).host.replace(/^www\./, '')
 const has = (entry: Entry, name: string) => entry.fields.some(field => field.name === name)
 const valueOf = (values: ReadonlyArray<Value>, name: string) =>
   values.find(value => value.name === name)?.value
+
+/** Before the id of a passkey, in the name of its field. */
+const PASSKEY = 'passkey:'
+
+/** What the browser says of a page, which a passkey signs. */
+const clientData = (type: 'webauthn.create' | 'webauthn.get', challenge: string, origin: string) =>
+  new TextEncoder().encode(JSON.stringify({ type, challenge, origin, crossOrigin: false }))
 
 /** Before the name of a field of the owner's own. */
 const OWN = 'x:'
@@ -282,14 +293,16 @@ export const makeHub = Effect.gen(function* () {
 
   /**
    * The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. The keys of its
-   * files are not among them: a file is asked for by itself.
+   * files and its passkeys are not among them: each is asked for by itself.
    */
   const obtain = Effect.fn('Hub.obtain')(function* (
     entry: Entry,
     site: string,
     target: Target | null,
     isApproval: boolean,
-    names = entry.fields.filter(field => field.is_sealed).map(field => field.name),
+    names = entry.fields
+      .filter(({ name, is_sealed }) => is_sealed && !name.startsWith(PASSKEY))
+      .map(({ name }) => name),
   ) {
     if (session.keys !== null) {
       const { values } = yield* core.call('entry.read', { id: entry.id, names, keys: session.keys })
@@ -604,6 +617,95 @@ export const makeHub = Effect.gen(function* () {
 
   const cancel = keep({ asking: null })
 
+  // ---- Passkeys ----
+
+  const passkeysOf = Effect.fn('Hub.passkeysOf')(function* (origin: string, rp: string) {
+    const { is_allowed } = yield* core.call('passkey.allowed', { rp, origin })
+    const passkeys = (is_allowed ? entries : []).flatMap(({ id, title, fields }) =>
+      fields.flatMap(({ name, open }) => {
+        const note = name.startsWith(PASSKEY) ? passkeyNote(open) : undefined
+        return note?.rp === rp
+          ? [{ entry: id, credential: name.slice(PASSKEY.length), title, user: note.user }]
+          : []
+      }),
+    )
+    return { is_allowed, passkeys } satisfies Passkeys
+  })
+
+  const makePasskey = Effect.fn('Hub.makePasskey')(function* (
+    sender: Sender,
+    ask: Extract<PageAsk, { page: 'passkey.make' }>,
+  ) {
+    const { rp, title, user, handle, challenge } = ask
+    if (!(yield* passkeysOf(sender.origin, rp)).is_allowed) {
+      return yield* new CoreError({ message: 'This page may not do that' })
+    }
+    // Only a device that approves may change a login. Another one makes a login for it.
+    const canChange = devices.some(({ is_this, is_approver }) => is_this && is_approver)
+    const same = (yield* matchesOf(sender.origin))
+      .flatMap(id => find(id) ?? [])
+      .filter(login => login.username === user && user !== '')
+    const [login] = canChange && same.length === 1 ? same : []
+    const passkey = yield* core.call('passkey.make', {
+      rp,
+      title,
+      user,
+      handle,
+      ...(login === undefined ? undefined : { entry: login.id }),
+    })
+    yield* refresh
+    yield* syncLater
+    return {
+      state: 'done',
+      done: {
+        is: 'made',
+        credential: passkey.id,
+        client_data: toText(clientData('webauthn.create', challenge, sender.origin)),
+        auth_data: passkey.auth_data,
+        attestation: passkey.attestation,
+        public_key: passkey.public_key,
+      },
+    } satisfies PasskeyStep
+  })
+
+  const usePasskey = Effect.fn('Hub.usePasskey')(function* (
+    sender: Sender,
+    ask: Extract<PageAsk, { page: 'passkey' }>,
+  ) {
+    const { rp, challenge, credential, is_approval, is_waiting } = ask
+    const { passkeys } = yield* passkeysOf(sender.origin, rp)
+    const isOurs = passkeys.some(one => one.entry === ask.entry && one.credential === credential)
+    const entry = isOurs ? find(ask.entry) : undefined
+    if (entry === undefined) {
+      return yield* new CoreError({ message: 'This passkey is for another website' })
+    }
+    const field = `${PASSKEY}${credential}`
+    const { asking } = session
+    const isAsked = asking?.entry === entry.id && asking.names.includes(field)
+    if (is_waiting && session.keys === null && asking?.state !== 'approved') {
+      if (isAsked && asking.state === 'waiting') return { state: 'asking' } satisfies PasskeyStep
+      return yield* new CoreError({
+        message: isAsked && asking.state === 'expired' ? 'Nobody answered' : 'Denied',
+      })
+    }
+    const found = yield* obtain(entry, hostOf(sender.origin), null, is_approval, [field])
+    if (found.is !== 'values') return { state: found.is } satisfies PasskeyStep
+    const secret = valueOf(found.values, field)
+    if (secret === undefined) return yield* new CoreError({ message: 'The passkey is gone' })
+    const data = clientData('webauthn.get', challenge, sender.origin)
+    const hash = yield* Effect.promise(() => crypto.subtle.digest('SHA-256', data))
+    const used = yield* core.call('passkey.use', {
+      secret,
+      rp,
+      client_hash: toText(new Uint8Array(hash)),
+    })
+    yield* use(entry.id)
+    return {
+      state: 'done',
+      done: { is: 'used', credential, client_data: toText(data), ...used },
+    } satisfies PasskeyStep
+  })
+
   const page = Effect.fn('Hub.page')(function* (sender: Sender, ask: PageAsk) {
     if (status.stage !== 'ready') return { matches: [] } satisfies Matches
     switch (ask.page) {
@@ -633,6 +735,12 @@ export const makeHub = Effect.gen(function* () {
         return yield* saveOffer(sender)
       case 'dismiss':
         return yield* dropOffer(sender.tab)
+      case 'passkeys':
+        return yield* passkeysOf(sender.origin, ask.rp)
+      case 'passkey.make':
+        return yield* makePasskey(sender, ask)
+      case 'passkey':
+        return yield* usePasskey(sender, ask)
     }
   })
 

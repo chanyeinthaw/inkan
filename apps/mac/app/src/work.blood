@@ -591,7 +591,7 @@ priv fn opened(s: vault.State, keys: vault.Keys, entry: str, field: str) -> Vec<
     let .Some(e) = s.entries.get_view(entry) else { fail vault.problem("It does not exist") }
     let out: Vec<Change> = []
     for name in e.fields.keys() {
-        if name.starts_with("file:") || (!field.is_empty() && name != field) { continue }
+        if vault.is_apart(name) || (!field.is_empty() && name != field) { continue }
         let .Some(f) = e.fields.get_view(name) else { continue }
         let .Some(v) = f.current() else { continue }
         if v.value.sealed.is_empty() { continue }

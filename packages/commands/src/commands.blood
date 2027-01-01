@@ -24,6 +24,7 @@ Read, which asks the owner unless a session or unattended grant allows it
                                     REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD
   show NAME[:FIELD]                 Print a secret
   otp NAME                          Print a one-time code
+  activity [NAME] [--json]          What this computer opened
 
 Write
   insert NAME [--kind KIND] [--field FIELD] [--format TEXT] [--title TEXT]
@@ -189,7 +190,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "session" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
+        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
@@ -197,6 +198,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
     refresh(mut h)?
     match command {
         "session" => session_command(mut h, w, dir)?,
+        "activity" => activity(mut h, w.plain.get_cloned(0) ?? "", w.has("--json"))?,
         "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"))?,
         "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"))?,
         "info" => describe(h, w.need(0, "a name")?, w.has("--json"))?,
@@ -352,7 +354,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
         let v = values[i].clone()
         if v.1.is_empty() { fail failure("The value is empty") }
         let field = if !v.0.is_empty() { v.0.clone() } else if w.has("--field") { field_named(found, w.one("--field")) } else { main_field(kind) }
-        if vault.is_open_field(field) || field.starts_with("file:") { fail failure("$field is not a secret field") }
+        if vault.is_open_field(field) || vault.is_apart(field) { fail failure("$field is not a secret field") }
         if i < formats.len() { texts.push(vault.Text { field: "${vault.FORMAT}$field", text: formats[i].clone() }) }
         let open: Option<str> = if kind == "card" && field == "number" && v.1.len() > 4 { .Some("•••• ${v.1[v.1.floor_char_boundary(v.1.len() - 4)..]}") } else { .None }
         texts.push(vault.Text { field, text: v.1.clone(), open })

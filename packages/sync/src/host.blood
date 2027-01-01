@@ -3,11 +3,13 @@ namespace sync
 
 /// What the primary keeps beside its log.
 pub service Desk {
-    /// `kind` is `request` or `join`.
+    /// `kind` is `request`, `join`, `server` or `seen`.
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem }
     /// The latest first.
     fn all(kind: str) -> Vec<str> fails { vault.Problem }
+    /// Up to `limit` from before `before` whose id starts with `start`, the latest first.
+    fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem }
     fn remove_before(kind: str, at: i64) fails { vault.Problem }
 }
 
@@ -139,7 +141,8 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
         "ask" => h.ask(device, vault.read<Carried>(body)?.signed)?,
         "requests" => std.json.encode(AskedList { requests: h.requests(device)? }),
         "request" => std.json.encode(h.find_request(vault.read<Id>(body)?.id)?),
-        "session.use" => h.record_use(device, vault.read<Proof>(body)?.items)?,
+        "seen" => keep_seen(mut h, device, vault.read<Proof>(body)?.items)?,
+        "activity" => std.json.encode(activity_for(h, device, vault.read<Lookup>(body)?)?),
         "answer" => h.take_answer(vault.read<Carried>(body)?.signed)?,
         "revoke" => h.take_revoke(vault.read<Carried>(body)?.signed)?,
         "serving" => {
@@ -378,23 +381,4 @@ priv fn Host.join(mut h: Host, s: Sealed) -> str needs { Desk, std.sys.Clock } f
 priv fn Host.joined(h: Host, id: str) -> Joined needs { Desk } fails { Fault, vault.Problem } {
     let .Some(text) = Desk.get("join", id)? else { fail fault(404, "This link is not valid anymore") }
     Joined { sealed: vault.read<Asking>(text)?.answered }
-}
-
-priv fn Host.record_use(mut h: Host, device: str, items: Vec<vault.Signed>) -> str needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
-    let .Some(first) = items.get_view(0) else { fail fault(400, "No entries") }
-    let id = vault.read<Used>(first.text)?.session
-    let a = h.find_request(id)?
-    let t = read_ticket(h.state, a, vault.now())?
-    if t.request.device != device || !t.is_active(vault.now()) { fail fault(409, "Session ended") }
-    let latest: Map<str, vault.Signed> = Map.new()
-    for signed in a.usage { latest.insert(vault.read<Used>(signed.text)?.entry.clone(), signed.clone()) }
-    for signed in items {
-        let used = usage_of(h.state, t.request, signed)?
-        if !t.request.reads.any({ r => r.entry == used.entry }) { fail fault(409, "Outside this session") }
-        latest.insert(used.entry.clone(), signed.clone())
-    }
-    a.usage = latest.values()
-    Desk.put("request", id, vault.now(), std.json.encode(a))?
-    h.news += 1
-    std.json.encode(Empty {})
 }

@@ -9,6 +9,9 @@ pub struct Failure { pub message: str }
 /// What a recovery phrase holds.
 pub struct Secrets { pub vault: Vec<u8>, pub owner: Vec<u8> }
 
+/// A P-256 key. `x` and `y` are its public point.
+pub struct Passkey { pub secret: Vec<u8>, pub x: Vec<u8>, pub y: Vec<u8> }
+
 pub const VAULT_SECRET: u64 = 96
 pub const OWNER_SECRET: u64 = 64
 
@@ -39,4 +42,8 @@ pub shareable service Crypto {
     fn sign_public(secret: [u8]) -> Vec<u8> fails { Failure }
     fn sign(secret: [u8], domain: str, text: str) -> Vec<u8> fails { Failure }
     fn verify(public: [u8], domain: str, text: str, signature: [u8]) fails { Failure }
+
+    fn passkey() -> Passkey fails { Failure }
+    /// The ES256 signature that websites check, in DER.
+    fn sign_passkey(secret: [u8], data: [u8]) -> Vec<u8> fails { Failure }
 }

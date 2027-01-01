@@ -106,11 +106,12 @@ priv struct ReadEntry { priv id: str, priv names: Vec<str>, priv version: Option
 @derive(std.Json)
 priv struct Values { priv values: Vec<vault.Plain> }
 
-priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    let s = vault.load()?
-    let keys: Option<vault.Keys> = .Some(keys_of(s, need_me()?, q.keys)?)
+priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (s, me) = (vault.load()?, need_me()?)
+    let keys: Option<vault.Keys> = .Some(keys_of(s, me, q.keys)?)
     let values: Vec<vault.Plain> = []
     for name in q.names { values.push(vault.Plain { name: name.clone(), value: s.reveal(keys, q.id, name, q.version)? }) }
+    sync.note_seen(me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: q.names.clone() }])?
     Values { values }
 }
 

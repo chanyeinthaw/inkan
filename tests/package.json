@@ -1,0 +1,14 @@
+{
+  "name": "@inkan/tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "catalog:",
+    "@types/chrome": "catalog:",
+    "@types/node": "catalog:",
+    "effect": "catalog:"
+  }
+}

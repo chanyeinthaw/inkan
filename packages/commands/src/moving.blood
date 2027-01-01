@@ -47,7 +47,9 @@ priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.C
     if reads.is_empty() { fail failure("There is nothing to export") }
     // Session access does not count: writing all of it down is for the owner to allow each time.
     let (pending, answer) = ask_owner(mut h, dir, reads, [], purpose(inkan_line(args)))?
-    let values: Map<str, str> = Map.new()
+    let (values, seen, why): (Map<str, str>, Vec<sync.Seen>, Purpose) = (Map.new(), [], purpose(inkan_line(args)))
+    for x in reads { saw(mut seen, x, "once", "", why) }
+    tell_seen(mut h, seen)?
     for k in pending.keys(answer)? { values.insert("${k.read.entry}|${k.read.field}", k.open(h.s)?) }
     write_private(file, imports.to_bitwarden(entries, values))?
     note("Wrote ${entries.len()} entries to $file. Anyone who has the file can read it")

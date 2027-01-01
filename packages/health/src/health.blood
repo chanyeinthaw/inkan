@@ -1,0 +1,74 @@
+/// What to do something about: passwords that are easy to guess, used twice or old, and cards that end.
+namespace health
+
+pub shareable service Strength {
+    /// How hard a password is to guess, from 0 to 4. `about` are words that whoever guesses knows too.
+    fn score(password: str, about: Vec<str>) -> u64
+}
+
+/// What a check needs to know of an entry. `password` and `expiry` are empty where there is none.
+priv struct Checked { priv id: str, priv password: str, priv about: Vec<str>, priv changed_at: i64, priv has_code: bool, priv expiry: str }
+
+/// `kind` is `reused`, `weak`, `old`, `no_code`, `expired` or `expiring`.
+@derive(Eq, Show, std.Json)
+pub struct Finding { pub entry: str, pub kind: str }
+
+priv const DAY_MS: i64 = 86_400_000
+priv const OLD_MS: i64 = 365 * DAY_MS
+priv const SOON_MS: i64 = 60 * DAY_MS
+priv const STRONG: u64 = 3
+
+/// Looks at all entries that are not in the trash.
+pub fn check(s: vault.State, keys: vault.Keys, now: i64) -> Vec<Finding> needs { Strength, crypto.Crypto } fails { vault.Problem } {
+    let all: Vec<Checked> = []
+    for e in s.entries.values() {
+        if e.is_trashed() { continue }
+        let c = Checked { id: e.id.clone(), password: "", about: [e.open("title"), e.open("username")], changed_at: 0, has_code: false, expiry: "" }
+        for line in e.open("urls").lines() { c.about.push(line.clone()) }
+        for name in e.fields.keys() {
+            let .Some(f) = e.fields.get_view(name) else { continue }
+            let .Some(v) = f.current() else { continue }
+            if v.value.sealed.is_empty() { continue }
+            if name == "otp" || name.starts_with(vault.PASSKEY) { c.has_code = true }
+            if name != "password" && name != "expiry" { continue }
+            let text = s.open(e.id, name, v, s.field_key(keys, e.id, name, v)?)?
+            if name == "password" { c.password = text; c.changed_at = v.at } else { c.expiry = text }
+        }
+        if !c.password.is_empty() || !c.expiry.is_empty() { all.push(c) }
+    }
+    findings(all, now)
+}
+
+priv fn findings(all: Vec<Checked>, now: i64) -> Vec<Finding> needs { Strength } {
+    let uses: Map<str, u64> = Map.new()
+    for c in all { if !c.password.is_empty() { uses.insert(c.password.clone(), (uses.get(c.password) ?? 0) + 1) } }
+    let out: Vec<Finding> = []
+    for c in all {
+        let kinds: Vec<str> = []
+        if !c.password.is_empty() {
+            if (uses.get(c.password) ?? 0) > 1 { kinds.push("reused") }
+            if Strength.score(c.password, c.about) < STRONG { kinds.push("weak") }
+            if c.changed_at + OLD_MS < now { kinds.push("old") }
+            if !c.has_code { kinds.push("no_code") }
+        }
+        if end_of(c.expiry) is .Some(end) { if end <= now { kinds.push("expired") } else if end - SOON_MS <= now { kinds.push("expiring") } }
+        for kind in kinds { out.push(Finding { entry: c.id.clone(), kind: kind.clone() }) }
+    }
+    out
+}
+
+/// When a card ends that says `08/29` or `8/2029`: with that month.
+priv fn end_of(expiry: str) -> Option<i64> {
+    let parts = expiry.replace(" ", "").replace("-", "/").split("/")
+    if parts.len() != 2 { return .None }
+    let (month, year) = (std.text.parse_u64(parts[0]) ?? 0, std.text.parse_u64(parts[1]) ?? 0)
+    if month < 1 || month > 12 || !(parts[1].len() == 2 || (parts[1].len() == 4 && year >= 1970)) { return .None }
+    if year < 100 { year += 2000 }
+    // The first day of the month after, by Howard Hinnant's days-from-civil.
+    let (y, m) = if month == 12 { (year + 1, 1u64) } else { (year, month + 1) }
+    let y2 = if m <= 2 { y - 1 } else { y }
+    let (era, mp) = (y2 / 400, if m > 2 { m - 3 } else { m + 9 })
+    let yoe = y2 - era * 400
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5
+    .Some((days.to_i64() - 719468) * DAY_MS)
+}

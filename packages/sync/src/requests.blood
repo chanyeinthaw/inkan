@@ -14,7 +14,8 @@ pub struct Ticket {
     /// The session duration, or zero for once.
     pub hours: u64 = 0
     pub deadline: i64 = 0
-    pub usage: Vec<Used> = []
+    /// When each entry of a session was opened last.
+    pub usage: Vec<Seen> = []
 }
 
 /// When the session ends, in milliseconds.
@@ -38,7 +39,10 @@ priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto
             t.request.reads = answer.scope.clone()
         }
     }
-    for signed in a.usage { t.usage.push(usage_of(s, t.request, signed)?) }
+    for signed in a.usage {
+        let x = seen_by(s, t.request.device, signed) catch { vault.Problem { .. } => continue }
+        if x.session == t.request.id { t.usage.push(x) }
+    }
     if a.revoke is .Some(signed) {
         approval.check_end(s, t.request, signed)?
         t.outcome = .Revoked
@@ -125,26 +129,4 @@ pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs
 pub fn revoke_request(mut s: vault.State, me: vault.Me, request: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let signed = approval.revoke(me, request) catch { e => fail trouble(e) }
     let _ = call<Carried, Empty>(mut s, me, "revoke", Carried { signed })?
-}
-
-/// A device reports the last time it opened an entry. This never authorizes a read.
-@derive(std.Json)
-pub struct Used { pub session: str, pub entry: str, pub at: i64 }
-
-priv fn usage_of(s: vault.State, r: approval.Request, signed: vault.Signed) -> Used needs { crypto.Crypto } fails { vault.Problem } {
-    let .Some(d) = s.devices.get_view(r.device) else { fail vault.problem("Unknown session device") }
-    let used = vault.verify<Used>(d.sign, "session.use", signed)?
-    if used.session != r.id || !vault.is_time(used.at) { fail vault.problem("Invalid session activity") }
-    used
-}
-
-pub fn report_use(mut s: vault.State, me: vault.Me, id: str, reads: Vec<approval.Read>) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble, vault.Problem } {
-    let entries: Set<str> = []
-    let items: Vec<vault.Signed> = []
-    for r in reads {
-        if entries.contains(r.entry) { continue }
-        entries.insert(r.entry.clone())
-        items.push(vault.sign(vault.unbase64(me.sign)?, "session.use", Used { session: id.clone(), entry: r.entry.clone(), at: vault.now() })?)
-    }
-    let _ = call<Proof, Empty>(mut s, me, "session.use", Proof { items })?
 }

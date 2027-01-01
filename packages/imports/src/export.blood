@@ -72,7 +72,7 @@ priv fn out_item(mut folders: Vec<OutFolder>, e: vault.Entry, values: Map<str, s
     }
     if !e.open("key").is_empty() { item.fields.push(OutField { name: "Key", value: e.open("key"), type: 0 }) }
     for name in e.fields.keys() {
-        if own.contains(name) || name.starts_with("file:") || (vault.is_open_field(name) && !name.starts_with("x:")) { continue }
+        if own.contains(name) || vault.is_apart(name) || (vault.is_open_field(name) && !name.starts_with("x:")) { continue }
         let title = if name.starts_with("x:") { name[2..].clone() } else if name.starts_with(vault.PART) { name[vault.PART.len()..].clone() } else { name.clone() }
         let open = e.open(name)
         if name.starts_with("x:") && open.starts_with("boolean:") { item.fields.push(OutField { name: title, value: open["boolean:".len()..].clone(), type: 2 }) } else if name.starts_with("x:") && open.starts_with("linked:") { item.fields.push(OutField { name: title, value: "", type: 3, linkedId: .Some(if open == "linked:password" { 101 } else { 100 }) }) } else if !text_in(values, e.id, name).is_empty() { item.fields.push(OutField { name: title, value: text_in(values, e.id, name), type: if open == "text" { 0 } else { 1 } }) }

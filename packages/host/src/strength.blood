@@ -1,0 +1,9 @@
+namespace host
+
+/// `health.Strength`, done by `native/src/strength.rs`. What cannot be told counts as weak.
+pub layer Strength: health.Strength needs { Ffi } {
+    fn score(password: str, about: Vec<str>) -> u64 {
+        let found = take_reply(Ffi.strength(std.bytes.of_str(password), std.bytes.of_str(std.text.join(about, "\n")))) catch { Failure { .. } => return 0 }
+        if found.is_empty() { 0 } else { found[0].to_u64() }
+    }
+}

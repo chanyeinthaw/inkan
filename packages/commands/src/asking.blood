@@ -16,12 +16,19 @@ priv fn purpose(args: Vec<str>) -> Purpose needs { std.sys.Env } {
 priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purpose) -> Vec<str> needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let keys: Vec<approval.Key> = []
     let in_session = std.sys.Env.var("INKAN_SESSION").is_some()
-    if in_session { keys = session_keys(mut h, dir, wanted)? }
+    let session = ""
+    if in_session {
+        let (found, id) = session_keys(mut h, dir, wanted)?
+        keys = found
+        session = id
+    }
+    let seen: Vec<sync.Seen> = []
+    for k in keys { saw(mut seen, k.read, "session", session, why) }
     let missing: Vec<approval.Read> = []
     for read in wanted {
         if keys.any({ k => k.read == read }) { continue }
         let own = if h.s.version(read.entry, read.field, read.change) is .Some(v) { h.s.unattended_key(h.me, read.entry, read.field, v) catch { e => fail failure(e.message) } } else { Option<Vec<u8>>.None }
-        if own is .Some(key) { keys.push(approval.Key { read: read.clone(), key: vault.base64(key) }) } else { missing.push(read.clone()) }
+        if own is .Some(key) { saw(mut seen, read, "unattended", "", why); keys.push(approval.Key { read: read.clone(), key: vault.base64(key) }) } else { missing.push(read.clone()) }
     }
     if in_session && !missing.is_empty() {
         let name = if h.s.entries.get_view(missing[0].entry) is .Some(e) { name_of(e) } else { "This entry" }
@@ -29,8 +36,9 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
     }
     if !missing.is_empty() {
         let (pending, answer) = ask_owner(mut h, dir, missing, [], why)?
-        for k in pending.keys(answer) catch { e => fail failure(e.message) } { keys.push(k.clone()) }
+        for k in pending.keys(answer) catch { e => fail failure(e.message) } { saw(mut seen, k.read, "once", "", why); keys.push(k.clone()) }
     }
+    tell_seen(mut h, seen)?
     let out: Vec<str> = []
     for read in wanted {
         for k in keys { if k.read == read {
@@ -39,6 +47,18 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
         } }
     }
     out
+}
+
+/// Adds a field to what was opened, which has one line for each entry.
+priv fn saw(mut seen: Vec<sync.Seen>, r: approval.Read, how: str, session: str, why: Purpose) needs { std.sys.Clock } {
+    for x in mut seen { if x.entry == r.entry && x.how == how { x.fields.push(r.field.clone()); return } }
+    seen.push(sync.Seen { entry: r.entry.clone(), at: vault.now(), how: how.clone(), fields: [r.field.clone()], session: session.clone(), command: why.command.clone() })
+}
+
+/// Tells the primary what was opened, or keeps it for later when nobody is there.
+priv fn tell_seen(mut h: Here, seen: Vec<sync.Seen>) needs { crypto.Crypto, sync.Wire, vault.Log } fails { Failure } {
+    sync.note_seen(h.me, seen) catch { e => fail failure(e.message) }
+    sync.send_seen(mut h.s, h.me) catch { sync.Trouble { .. } => () }
 }
 
 /// Asks the owner, shows the link, and waits for the answer.

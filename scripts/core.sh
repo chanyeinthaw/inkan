@@ -4,6 +4,7 @@
 #   scripts/core.sh ios     for iPhones, on a Mac with Xcode
 #   scripts/core.sh sim     for the iPhone simulator, on a Mac with Xcode
 #   scripts/core.sh mac     for Macs, on a Mac
+#   scripts/core.sh linux   for tests
 #   scripts/core.sh wasm    one WebAssembly module for the extension
 #
 # The workspace is staged in .blood, one for each target: a static library cannot carry what its packages link, so the copies there link
@@ -16,8 +17,9 @@ case "$target" in
   ios) rust=aarch64-apple-ios blood=ios-arm64 ;;
   sim) rust=aarch64-apple-ios-sim blood=ios-sim-arm64 ;;
   mac) rust=aarch64-apple-darwin blood= ;;
+  linux) rust=x86_64-unknown-linux-gnu blood= ;;
   wasm) rust=wasm32-unknown-unknown ;;
-  *) echo "usage: scripts/core.sh ios|sim|mac|wasm" >&2; exit 1 ;;
+  *) echo "usage: scripts/core.sh ios|sim|mac|linux|wasm" >&2; exit 1 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=26.0 MACOSX_DEPLOYMENT_TARGET=26.0
 scripts/setup.sh
@@ -25,7 +27,7 @@ scripts/setup.sh
 stage=.blood/core-$target
 rm -rf "$stage/packages" "$stage/apps"
 mkdir -p "$stage/apps/core" "$stage/packages"
-for package in approval crypto db fetch host imports logins logs native sync vault; do cp -r "packages/$package" "$stage/packages/"; done
+for package in approval crypto db fetch health host imports logins logs native sync vault; do cp -r "packages/$package" "$stage/packages/"; done
 cp -r apps/core/package.blood apps/core/src "$stage/apps/core/"
 cp workspace.blood package.lock "$stage/"
 for package in native host; do

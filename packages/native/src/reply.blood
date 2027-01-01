@@ -8,6 +8,8 @@ pub shareable extern service Ffi {
     priv fn phrase_new() -> u64 = "inkan_phrase_new";
     priv fn phrase_words() -> u64 = "inkan_phrase_words";
     priv fn phrase_secrets(text: [u8]) -> u64 = "inkan_phrase_secrets";
+    priv fn passkey_new() -> u64 = "inkan_passkey_new";
+    priv fn passkey_sign(secret: [u8], data: [u8]) -> u64 = "inkan_passkey_sign";
     priv fn random(len: u32) -> u64 = "inkan_random";
     priv fn sha256(data: [u8]) -> u64 = "inkan_sha256";
     priv fn slow_key(secret: [u8], salt: [u8]) -> u64 = "inkan_slow_key";
