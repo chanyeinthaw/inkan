@@ -1,0 +1,148 @@
+---
+/** One day of an agent reading secrets, once for each way an entry can treat agents. A seal is where the owner is asked. */
+const START = 8
+const HOURS = 12
+const at = (hour: number) => `left:${((hour - START) / HOURS) * 100}%`
+const reads = [8.5, 9.6, 11.1, 12.3, 14, 15.2, 16.2, 18.1, 19.3]
+const END = 16.5
+---
+
+<section>
+  <h2>How often it asks</h2>
+  <div class="sheet" id="timesheet" data-start={START} data-hours={HOURS}>
+    <div class="row">
+      <div><h3>Once</h3><p>Every read asks you.</p></div>
+      <div class="line">{reads.map(h => <i class="ink" style={at(h)} />)}</div>
+    </div>
+    <div class="row">
+      <div><h3>Session</h3><p>One approval for a task, from an hour to 30 days.</p></div>
+      <div class="line">
+        <span class="band" style={`${at(reads[0] ?? START)};right:calc(100% - var(--end, ${((END - START) / HOURS) * 100}%))`}></span>
+        {reads.map((h, i) => <i class:list={['read', { ink: i === 0 || h > END }]} data-at={i === 0 ? undefined : h} style={at(h)} />)}
+      </div>
+    </div>
+    <div class="row">
+      <div><h3>Unattended</h3><p>Nightly jobs on a device you name.</p></div>
+      <div class="line">{reads.map(h => <i class="read" style={at(h)} />)}</div>
+    </div>
+    <div class="row hours" aria-hidden="true">
+      <div></div>
+      <div class="line">{[8, 12, 16, 20].map(h => <span style={at(h)}>{h}:00</span>)}</div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { find } from '../scripts/motion'
+
+  // The session's tag on the desk sets when the session on this sheet ends.
+  const sheet = find('timesheet', HTMLElement)
+  const end = find('end', HTMLInputElement)
+  end.addEventListener('input', () => {
+    const hour = end.valueAsNumber
+    const { start, hours } = sheet.dataset
+    sheet.style.setProperty('--end', `${((hour - Number(start)) / Number(hours)) * 100}%`)
+    for (const read of sheet.querySelectorAll<HTMLElement>('[data-at]'))
+      read.classList.toggle('ink', Number(read.dataset.at) > hour)
+  })
+</script>
+
+<style>
+  section {
+    padding-bottom: 110px;
+  }
+  h2 {
+    font-size: 32px;
+  }
+  .sheet {
+    margin-top: 36px;
+    background: var(--paper);
+    padding: 12px 48px 24px 32px;
+    box-shadow: var(--lies);
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 250px 1fr;
+    gap: 40px;
+    align-items: center;
+    padding-block: 24px;
+    border-bottom: 1px solid var(--line);
+  }
+  h3 {
+    font-size: 24px;
+  }
+  p {
+    margin-top: 6px;
+    font-size: 15px;
+    line-height: 1.4;
+    color: var(--dim);
+  }
+  .line {
+    --print: 32px;
+    position: relative;
+    height: 32px;
+  }
+  .ink {
+    top: 50%;
+  }
+  .read:not(.ink) {
+    position: absolute;
+    top: 50%;
+    width: 7px;
+    height: 7px;
+    margin: -3.5px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+  .band {
+    position: absolute;
+    top: 50%;
+    height: 1px;
+    background: var(--ink);
+  }
+  /* The line starts at the edge of the seal. */
+  .band {
+    margin-left: 16px;
+  }
+  .band::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    top: -8px;
+    width: 1px;
+    height: 17px;
+    background: var(--ink);
+  }
+  .hours {
+    border: 0;
+    padding-block: 14px 0;
+  }
+  .hours span {
+    position: absolute;
+    translate: -50% 0;
+    font: 400 11px/1.6 var(--mono);
+    color: var(--dim);
+  }
+  @media (max-width: 959px) {
+    section {
+      padding-bottom: 80px;
+    }
+    .sheet {
+      padding: 8px 32px 12px;
+    }
+    .row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 20px;
+    }
+    .line {
+      --print: 20px;
+      height: 20px;
+    }
+    .band {
+      margin-left: 10px;
+    }
+    .hours > div:first-child {
+      display: none;
+    }
+  }
+</style>

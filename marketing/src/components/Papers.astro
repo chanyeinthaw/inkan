@@ -1,0 +1,101 @@
+---
+/** What happens inside one approval, as the three papers that it makes. Keep it in step with docs/format.md. */
+const papers = [
+  {
+    name: 'Request',
+    says: 'Your agent signs a request for aws/prod and sends a public key for the session.',
+    lock: 'Ed25519 + ML-DSA-65',
+  },
+  {
+    name: 'Approve',
+    says: 'Your phone locks the approved keys to that session. Your server passes them on and cannot open them.',
+    lock: 'X25519 + ML-KEM-768',
+  },
+  {
+    name: 'Deploy',
+    says: 'Inkan checks the session on each read, then hands the credentials to Terraform.',
+    lock: 'XChaCha20-Poly1305',
+  },
+]
+---
+
+<section class="papers">
+  <h2>One approval</h2>
+  <ol>
+    {
+      papers.map((p, i) => (
+        <li>
+          <h3>{p.name}</h3>
+          <div class="made" aria-hidden="true">
+            {i === 0 && <pre>{'Deploy Atlas\naws/prod\n~/atlas'}</pre>}
+            {i === 1 && <><pre>{'Deploy Atlas\naws/prod\n~/atlas'}</pre><i class="ink" /></>}
+            {i === 2 && <pre>{'terraform apply\nAWS_ACCESS_KEY_ID     ••••••\nAWS_SECRET_ACCESS_KEY ••••••'}</pre>}
+          </div>
+          <p>{p.says}</p>
+          <small>{p.lock}</small>
+        </li>
+      ))
+    }
+  </ol>
+  <a href="https://github.com/chanyeinthaw/inkan/blob/main/docs/format.md#operations">Vault format</a>
+</section>
+
+<style>
+  .papers {
+    padding-top: 60px;
+  }
+  h2 {
+    font-size: 32px;
+  }
+  ol {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: clamp(28px, 4vw, 56px);
+    margin-block: 36px 28px;
+  }
+  li {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--paper);
+    padding: 26px 26px 22px;
+    box-shadow: var(--lies);
+  }
+  h3 {
+    font-size: 24px;
+  }
+  .made {
+    position: relative;
+    margin-block: 24px;
+    padding-block: 20px;
+    border-block: 1px solid var(--line);
+  }
+  pre {
+    margin: 0;
+    font: 400 12px/1.9 var(--mono);
+    letter-spacing: -0.03em;
+    overflow: hidden;
+  }
+  .ink {
+    --print: 64px;
+    right: 0;
+    top: 50%;
+    margin-right: 0;
+  }
+  small {
+    margin-top: auto;
+    padding-top: 24px;
+    font: 400 11px/1.6 var(--mono);
+    color: var(--dim);
+  }
+  a {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  @media (max-width: 959px) {
+    ol {
+      grid-template-columns: minmax(0, 480px);
+      gap: 20px;
+    }
+  }
+</style>
