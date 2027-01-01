@@ -68,10 +68,15 @@ pub fn changed_fields(r: approval.Request) -> str {
     std.text.join(names, ", ")
 }
 
-/// What a request would write.
+/// What a request would write. When it changes several entries, each value says which.
 priv fn written_values(s: vault.State, keys: vault.Keys, r: approval.Request) -> Vec<Change> needs { crypto.Crypto } fails { vault.Problem } {
     let out: Vec<Change> = []
-    for w in r.writes { out.push(Change { name: w.field.clone(), value: r.new_text(s, keys, w)? }) }
+    let has_several = r.writes.any({ w => w.entry != r.writes[0].entry })
+    for w in r.writes {
+        let (label, value) = (field_label(w.field), r.new_text(s, keys, w)?)
+        let title = if s.entries.get_view(w.entry) is .Some(e) { e.open("title") } else { "Removed" }
+        out.push(if has_several { Change { name: title, value: "$label: $value" } } else { Change { name: label, value } })
+    }
     out
 }
 

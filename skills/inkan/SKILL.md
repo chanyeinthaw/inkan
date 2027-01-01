@@ -91,6 +91,17 @@ inkan insert atlas/postgres --env < .env       # several values of one secret, a
 - A new secret is saved at once. A change waits for approval: `inkan insert atlas/postgres:PGPASSWORD` changes or adds one value.
 - After you save a `.env` file, ask before you delete it.
 
+Names, titles, websites, tags and hints change without the value:
+
+```sh
+inkan edit stripe/key --title "Stripe" --hint "Live key of the shop"
+inkan edit stripe/key --rename stripe/live     # its variable is then STRIPE_LIVE
+echo '[{"name":"stripe/key","title":"Stripe"},{"name":"aws/prod","title":"AWS"}]' | inkan edit --json
+```
+
+- Change many entries with one `--json` list, because that is one approval. Each can have `name`, `rename`, `title`, `username`, `hint`, `urls` and `tags`. What you leave out stays.
+- Look for a name in scripts before you rename it.
+
 ## When it does not work
 
 | Message | What to do |

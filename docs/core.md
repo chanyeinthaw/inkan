@@ -122,7 +122,7 @@ Bytes are in base64url, as WebAuthn has them in JSON.
 | --- | --- | --- |
 | `requests` ⇅ | | `{ waiting: [Request], sessions: [Request], past: [Request] }` |
 | `request.open` ⇅ | `link` | `Request`, from a scanned or pasted link |
-| `request.values` ⇅ | `id`, `keys` | `{ values: [{ name, value }] }`, what a `write` request would write |
+| `request.values` ⇅ | `id`, `keys` | `{ values: [{ entry, name, value }] }`, what a `write` request would write |
 | `request.answer` ⇅ | `id`, `is_approved`, `hours`, `members?`, `keys?` | `{}`. Approving needs `keys`. Supply selected entry IDs for a partial session approval |
 | `request.revoke` ⇅ | `id` | `{}` |
 | `session.create` ⇅ | `title`, `device`, `members`, `hours`, `keys` | `{ id }` for the target CLI to claim |

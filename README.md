@@ -25,6 +25,7 @@ inkan env --collection Deploy STRIPE_SECRET=stripe/key -- ./deploy.sh    # all o
 inkan insert stripe/key --format "sk_live_ and 24 letters" < key
 inkan insert atlas/postgres --env < .env             # each line is a value of one secret
 inkan show atlas/postgres:PGUSER                     # one of its values
+inkan edit stripe/key --title "Stripe"               # names, titles and hints, without the value
 inkan help
 ```
 

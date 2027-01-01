@@ -62,7 +62,7 @@ priv fn known_commands() -> Vec<(str, Vec<str>)> {
         ("session", ["--collection", "--for"]),
         ("env", ["--collection", "--file", "--stdin", "--terminal"]), ("show", ["--env"]), ("otp", []), ("activity", ["--json"]),
         ("insert", ["--env", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
-        ("generate", ["--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("rm", []),
+        ("generate", ["--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("edit", ["--json", "--rename", "--title", "--username", "--url", "--hint", "--tag"]), ("rm", []),
         ("join", ["--name"]), ("sync", []), ("status", ["--json"]), ("devices", []), ("logs", ["--lines"]), ("leave", []),
         ("serve", ["--listen", "--url"]), ("tunnel", ["--port", "--domains", "--remove"]), ("service", []),
         ("import", ["--yes"]), ("export", []), ("backup", []), ("restore", []), ("update", ["--channel"]), ("completion", []), ("help", []),
@@ -102,7 +102,7 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
         "env" => refs_here(typed),
         "rm" => names_here(),
         "show" | "insert" | "generate" => if is_first { refs_here(typed) } else { [] },
-        "ls" | "info" | "otp" | "activity" => if is_first { names_here() } else { [] },
+        "ls" | "info" | "otp" | "activity" | "edit" => if is_first { names_here() } else { [] },
         _ => [],
     }
 }

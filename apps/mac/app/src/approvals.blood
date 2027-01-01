@@ -127,7 +127,7 @@ priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
                 line_end(mut v, "v", changed_fields(r), 13.0, SANS, k.dim)
                 if a.is_waiting(s.now) { icon_button(k, mut v, "eye", I_EYE, 16.0, if values.is_empty() { .ShowWrites } else { .HideWrites }) }
             }
-            for i in 0..values.len() { fact(k, mut v, "new$i", false, field_label(values[i].name), values[i].value, MONO) }
+            if is_pop && values.len() > MOST_MEMBERS { v.scroll("news", ui.Box { w: .Fill, h: px(values_height(values.len())) }) { mut v => values_draw(k, mut v, values) } } else { values_draw(k, mut v, values) }
         }
     }
     space(mut v, "s2", 1.0, 14.0)
@@ -177,6 +177,10 @@ priv fn members_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
     }
 }
 
+priv fn values_draw(k: Look, mut v: ui.View<Msg>, values: Vec<Change>) { for i in 0..values.len() { fact(k, mut v, "new$i", false, values[i].name, values[i].value, MONO) } }
+
+priv fn values_height(n: u64) -> f32 { if n > MOST_MEMBERS { MOST_MEMBERS.to_f64().to_f32() * ROW + ROW / 2.0 } else { n.to_f64().to_f32() * ROW } }
+
 priv fn members_height(a: Ask) -> f32 { if a.details.len() > MOST_MEMBERS { MOST_MEMBERS.to_f64().to_f32() * MEMBER + MEMBER / 2.0 } else { a.details.len().to_f64().to_f32() * MEMBER } }
 
 /// What a request would write, while that is open.
@@ -215,7 +219,7 @@ priv const ROW: f32 = 39.0
 /// The title of a request, and one of its secrets with the line over it.
 priv const HEAD: f32 = 38.0
 priv const MEMBER: f32 = 46.0
-/// With more secrets the popover scrolls them.
+/// With more secrets or new values the popover scrolls them.
 priv const MOST_MEMBERS: u64 = 6
 priv const HEADING: f32 = 28.0
 priv const MOST_ROWS: u64 = 4
@@ -240,10 +244,10 @@ priv fn pop_entries(s: App) -> Vec<Item> {
 /// How large the popover is for what it shows. The window has to know before it draws.
 pub fn pop_size(s: App) -> ui.Size {
     let inside = if ask_now(s) is .Some(a) {
-        let writes = if a.ticket.request.writes.is_empty() { 0u64 } else { 1 + writes_now(s, a).len() }
+        let writes = if a.ticket.request.writes.is_empty() { 0u64 } else { 1 }
         let facts = facts_of(s, a).len() + writes
         let foot = if !a.is_waiting(s.now) { if a.ticket.is_active(s.now) { 47.0 } else { 14.0 } } else if a.ticket.request.is_session() { 89.0 } else { 47.0 }
-        HEAD + 13.0 + members_height(a) + facts.to_f64().to_f32() * ROW + 1.0 + foot
+        HEAD + 13.0 + members_height(a) + values_height(writes_now(s, a).len()) + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
         let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
         34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(active_sessions(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0 + (if s.settings.serving.is_some() { 34.0 } else { 0.0 })

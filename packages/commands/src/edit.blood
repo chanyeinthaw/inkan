@@ -1,0 +1,69 @@
+/// Changing what anyone may see of entries: their names, titles, websites, tags and hints.
+namespace commands
+
+/// What to change of one entry. What is left out stays, and an empty text or list takes it away. `inkan ls --json`
+/// prints entries in the same shape.
+@derive(std.Json)
+priv struct Edit {
+    priv name: str
+    priv rename: Option<str> = .None
+    priv title: Option<str> = .None
+    priv username: Option<str> = .None
+    priv hint: Option<str> = .None
+    priv urls: Option<Vec<str>> = .None
+    priv tags: Option<Vec<str>> = .None
+}
+
+priv fn joined(lines: Option<Vec<str>>) -> Option<str> { if lines is .Some(l) { .Some(std.text.join(l, "\n")) } else { .None } }
+
+/// The fields that become another text.
+priv fn Edit.texts(x: Edit, e: vault.Entry) -> Vec<vault.Text> {
+    let out: Vec<vault.Text> = []
+    for f in [("key", x.rename.clone()), ("title", x.title.clone()), ("username", x.username.clone()), ("hint", x.hint.clone()), ("urls", joined(x.urls)), ("tags", joined(x.tags))] {
+        if f.1 is .Some(text) && text != e.open(f.0) { out.push(vault.Text { field: f.0.clone(), text: text.clone() }) }
+    }
+    out
+}
+
+priv fn Words.given(w: Words, option: str) -> Option<str> { if w.has(option) { .Some(w.one(option)) } else { .None } }
+
+/// One empty text means none at all.
+priv fn Words.listed(w: Words, option: str) -> Option<Vec<str>> { if w.has(option) { .Some([t.clone() for t in w.all(option) if !t.is_empty()]) } else { .None } }
+
+priv fn edit_of(w: Words) -> Edit fails { Failure } {
+    Edit { name: w.need(0, "a name")?, rename: w.given("--rename"), title: w.given("--title"), username: w.given("--username"), hint: w.given("--hint"), urls: w.listed("--url"), tags: w.listed("--tag") }
+}
+
+priv fn read_edits() -> Vec<Edit> needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let text = read_secret("JSON")?
+    std.json.decode<Vec<Edit>>(text) catch { std.json.Bad { .. } => fail failure("Give a list such as [{\"name\":\"stripe/key\",\"title\":\"Stripe\"}]") }
+}
+
+/// `inkan edit NAME` and `inkan edit --json`. However many entries change, the owner approves once.
+priv fn edit(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let edits: Vec<Edit> = if w.has("--json") { read_edits()? } else { [edit_of(w)?] }
+    let writes: Vec<approval.Write> = []
+    let changed: Vec<str> = []
+    let seen: Vec<str> = []
+    let taken: Vec<str> = []
+    for x in edits {
+        let e = need_entry(h.s, x.name)?
+        if seen.contains(e.id) { fail failure("${x.name} is there twice") }
+        seen.push(e.id.clone())
+        if x.title is .Some(t) && t.trim().is_empty() { fail failure("The title of ${x.name} is empty") }
+        if x.rename is .Some(to) && to != e.open("key") {
+            let r = read_ref(to)
+            if to.trim().is_empty() || r.name != to { fail failure("A name is not empty and has no = or :") }
+            if taken.contains(to) || listed(h.s).any({ other => name_of(other) == to }) { fail failure("$to is taken") }
+            taken.push(to.clone())
+        }
+        let texts = x.texts(e)
+        if texts.is_empty() { continue }
+        for c in approval.writes_of(h.s, e.id, texts)? { writes.push(c.clone()) }
+        changed.push(x.rename.clone() ?? name_of(e))
+    }
+    if writes.is_empty() { return note("Nothing to change") }
+    let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
+    let _ = sync.run(mut h.s, h.me)?
+    for name in changed { note("Changed $name") }
+}

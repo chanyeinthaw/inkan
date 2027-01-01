@@ -47,6 +47,7 @@ interface Replies {
   entries: { entries: ReadonlyArray<Entry> }
   'entry.save': { id: string }
   'entry.read': { values: ReadonlyArray<Value> }
+  'request.values': { values: ReadonlyArray<Value & { entry: string }> }
   'entry.history': {
     versions: ReadonlyArray<{ id: string; field: string; is_conflict: boolean }>
   }
@@ -567,6 +568,55 @@ try {
     assert.deepEqual(await kinds('One'), ['weak', 'no_code'])
     assert.deepEqual(await kinds('Two'), ['reused', 'no_code'])
     assert.deepEqual(await kinds('Example'), [])
+  })
+
+  await step('one approval renames several entries, and values stay', async () => {
+    for (const key of ['names/one', 'names/two']) {
+      assert.equal((await inkan('laptop', ['insert', key], { input: `of ${key}` })).code, 0)
+    }
+    const refuses = async (edits: object[], why: RegExp) =>
+      assert.match(
+        (await inkan('laptop', ['edit', '--json'], { input: JSON.stringify(edits) })).err,
+        why,
+      )
+    await refuses([{ name: 'names/one', rename: 'names/two' }], /taken/)
+    await refuses([{ name: 'names/one', rename: 'a:b' }], /has no = or :/)
+
+    const input = JSON.stringify([
+      { name: 'names/one', title: 'One Name', tags: ['a', 'b'] },
+      { name: 'names/two', rename: 'names/second', hint: 'The second' },
+    ])
+    const editing = inkan('laptop', ['edit', '--json'], { input })
+    const { id } = await waiting()
+    const { values } = await phone.call('request.values', { id, keys })
+    assert.deepEqual(
+      values.map(({ name, value }) => [name, value]),
+      [
+        ['title', 'One Name'],
+        ['tags', 'a\nb'],
+        ['key', 'names/second'],
+        ['hint', 'The second'],
+      ],
+    )
+    await approve(id)
+    assert.equal((await editing).code, 0)
+    const one = JSON.parse((await inkan('laptop', ['info', 'names/one', '--json'])).out)
+    assert.deepEqual([one.title, one.tags], ['One Name', ['a', 'b']])
+
+    const clearing = inkan('laptop', ['edit', 'names/second', '--hint', '', '--title', 'Two'])
+    await approve((await waiting()).id)
+    assert.equal((await clearing).code, 0)
+    const two = JSON.parse((await inkan('laptop', ['info', 'names/second', '--json'])).out)
+    assert.deepEqual([two.title, two.hint], ['Two', undefined])
+    const listed = (await inkan('laptop', ['ls', '--json'])).out
+    assert.match(
+      (await inkan('laptop', ['edit', '--json'], { input: listed })).err,
+      /Nothing to change/,
+    )
+
+    const reading = inkan('laptop', ['show', 'names/second'])
+    await approve((await waiting()).id)
+    assert.equal((await reading).out, 'of names/two\n')
   })
 
   await step('one approval puts several entries in the trash', async () => {

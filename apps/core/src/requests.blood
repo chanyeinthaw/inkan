@@ -86,17 +86,23 @@ priv fn find_ticket(mut s: vault.State, me: vault.Me, id: str) -> sync.Ticket ne
 @derive(std.Json)
 priv struct OpenWrites { priv id: str, priv keys: str }
 
+@derive(std.Json)
+priv struct NewValue { priv entry: str, priv name: str, priv value: str }
+
+@derive(std.Json)
+priv struct NewValues { priv values: Vec<NewValue> }
+
 /// What a request would write.
-priv fn request_values(q: OpenWrites) -> Values needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+priv fn request_values(q: OpenWrites) -> NewValues needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
     let r = find_ticket(mut s, me, q.id)?.request
     let keys = keys_of(s, me, q.keys)?
-    let values: Vec<vault.Plain> = []
+    let values: Vec<NewValue> = []
     for w in r.writes {
-        values.push(vault.Plain { name: w.field.clone(), value: r.new_text(s, keys, w)? })
+        values.push(NewValue { entry: w.entry.clone(), name: w.field.clone(), value: r.new_text(s, keys, w)? })
     }
-    Values { values }
+    NewValues { values }
 }
 
 @derive(std.Json)

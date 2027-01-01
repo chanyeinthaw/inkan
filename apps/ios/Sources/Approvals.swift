@@ -416,7 +416,11 @@ struct ApproveSheet: View {
         guard values == nil else { return values = nil }
         action.run {
             let keys = try await vault.keys.open("Show Changes")
-            values = try await vault.core.values(request.id, keys: keys).map { "\(fieldName($0.name)): \($0.value)" }.joined(separator: "\n")
+            let hasSeveral = (request.members ?? []).count > 1
+            values = try await vault.core.values(request.id, keys: keys).map {
+                let line = "\(fieldName($0.name)): \($0.value)"
+                return hasSeveral ? "\($0.entry.flatMap(vault.entry)?.title ?? "Removed")\n  \(line)" : line
+            }.joined(separator: "\n")
         }
     }
 

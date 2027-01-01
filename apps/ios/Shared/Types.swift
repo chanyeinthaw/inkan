@@ -139,6 +139,8 @@ nonisolated struct Value: Codable, Hashable {
     var value: String
     /// Of a field of one's own: `text`, `hidden`, `boolean` or `linked`.
     var kind: String? = nil
+    /// The entry that a request would change.
+    var entry: String? = nil
 }
 
 nonisolated struct Version: Codable, Identifiable, Hashable {
