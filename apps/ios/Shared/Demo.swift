@@ -183,6 +183,10 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             let hours = input["hours"] as? Int ?? 0
             request.state = input["is_approved"] as? Bool == true ? .approved : .denied
             request.answeredAt = .now
+            if let members = input["members"] as? [String] {
+                request.members = members
+                request.reads = request.reads?.filter { members.contains($0.entry) }
+            }
             if request.want == .write, request.state == .approved, let entry = request.entry {
                 set(Value(name: "value", value: "postgres://atlas:made-up-2@db.example.com/atlas"), in: try index(entry), device: request.device, at: .now)
             }
