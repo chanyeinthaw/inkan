@@ -205,10 +205,11 @@ struct EntryTile: View {
             case .login: Text(entry.title.prefix(1).uppercased()).fontWeight(.semibold).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
             case .card: Icon(name: "card").foregroundStyle(Color.link)
             case .note: Icon(name: "note").foregroundStyle(.green)
-            case .secret, .pair: Icon(name: "secrets").foregroundStyle(Color(red: 0.77, green: 0.54, blue: 0.1))
+            case .secret, .pair: Icon(name: "secrets", style: .color, side: 23)
             }
         }
-        .iconTile()
+        .frame(width: 38, height: 38)
+        .background(entry.kind == .secret || entry.kind == .pair ? Color.orange.opacity(0.12) : Color.fill.opacity(0.55), in: .rect(cornerRadius: 12))
         .accessibilityHidden(true)
         .task(id: entry.siteHost) {
             guard let host = entry.siteHost, let siteIcon, let file = await siteIcon(host) else { return picture = nil }
@@ -217,21 +218,31 @@ struct EntryTile: View {
     }
 }
 
-struct EntryRow: View {
+struct EntryRow<Detail: View>: View {
     let entry: Entry
+    let showsArrow: Bool
+    let detail: Detail
+
+    init(entry: Entry, showsArrow: Bool = false, @ViewBuilder detail: () -> Detail = { EmptyView() }) {
+        self.entry = entry
+        self.showsArrow = showsArrow
+        self.detail = detail()
+    }
 
     var body: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: 12) {
             EntryTile(entry: entry)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(entry.title).lineLimit(1)
-                Text(entry.about).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title).font(.body.weight(.semibold)).lineLimit(1)
+                if let about = entry.about { Text(about).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                detail
             }
             Spacer(minLength: 0)
             if entry.isUnsent { Image(systemName: "arrow.up").font(.footnote).foregroundStyle(.tertiary).accessibilityLabel("Not sent yet") }
             if !entry.conflicts.isEmpty { Circle().fill(Color.seal).frame(width: 9, height: 9).accessibilityLabel("Conflict") }
+            if showsArrow { Icon(name: "chev", side: 16).foregroundStyle(.tertiary) }
         }
-        .padding(.horizontal, 18).padding(.vertical, 8)
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 64)
         .contentShape(.rect)
     }
 }
@@ -259,7 +270,10 @@ extension EntryKind {
 
 extension Entry {
     /// What its row says under its title.
-    var about: String { [username, key, hint, fields.first { $0.name == "number" }?.open ?? ""].first { !$0.isEmpty } ?? kind.name }
+    var about: String? {
+        [username, key, hint, fields.first { $0.name == "number" }?.open ?? "", siteHost ?? ""]
+            .first { !$0.isEmpty && $0.localizedCaseInsensitiveCompare(title) != .orderedSame }
+    }
 
     func matches(_ search: String) -> Bool {
         search.isEmpty || ([title, username, key, hint] + urls + tags).contains { $0.localizedStandardContains(search) }

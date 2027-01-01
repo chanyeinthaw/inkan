@@ -38,30 +38,61 @@ struct MorePlace: View {
     }
 }
 
-/// What devices may read without asking.
+/// Each entry appears once, even when several devices have access.
 struct UnattendedPage: View {
     @Environment(Vault.self) private var vault
     @State private var opened: Entry?
-
-    private func entries(_ device: Device) -> [Entry] {
-        vault.entries.found("").filter { if case .unattended(let ids) = $0.agents { ids.contains(device.id) } else { false } }
-    }
+    @State private var selected: String?
+    @State private var search = ""
 
     var body: some View {
-        let devices = vault.devices.filter { !entries($0).isEmpty }
-        CardPage {
-            ForEach(devices) { device in
-                Card(title: device.name) {
-                    ForEach(entries(device)) { entry in
-                        Button { opened = entry } label: { Line(label: entry.title) { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
-                    }
+        let entries = vault.entries.filter { !$0.isTrashed && !$0.agents.allowed.isEmpty }
+        let allowed = Set(entries.flatMap { $0.agents.allowed })
+        let devices = vault.devices.computers.filter { $0.hasAccess(allowed) }
+        let filter = devices.first { $0.id == selected }
+        let results = entries.found(search).filter { filter?.hasAccess($0.agents.allowed) ?? true }
+
+        List(results) { entry in
+            Button { opened = entry } label: {
+                EntryRow(entry: entry, showsArrow: true) {
+                    access(entry.agents, devices)
                 }
             }
+            .buttonStyle(.plain)
+            .listRowInsets(.init()).listRowBackground(Color.raised)
         }
-        .overlay { if devices.isEmpty { Text("No Entries").foregroundStyle(.secondary) } }
-        .onPage()
+        .entryListStyle()
+        .overlay { if results.isEmpty { Text("No Entries").foregroundStyle(.secondary) } }
+        .refreshable { await vault.pull() }
+        .scrollDismissesKeyboard(.immediately)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !devices.isEmpty {
+                EntryFilters(selection: $selected, options: devices.map { ($0.id, $0.name) })
+                    .background { Color.page.ignoresSafeArea(edges: .top) }
+            }
+        }
+        .onChange(of: filter?.id) { _, id in selected = id }
+        .background(Color.page.ignoresSafeArea())
+        .dock { SearchField(text: $search) }
         .navigationTitle("Unattended")
         .sheet(item: $opened) { UnattendedSheet(entry: $0) }
+    }
+
+    private func access(_ agents: Agents, _ devices: [Device]) -> some View {
+        let names = agents.access(devices)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                ForEach(names, id: \.id) { device in
+                    HStack(spacing: 4) {
+                        if let icon = device.icon { Icon(name: icon, style: .color, side: 16) }
+                        Text(device.name)
+                    }
+                }
+            }.fixedSize()
+            Text(names.map(\.name).joined(separator: ", ")).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 }
 

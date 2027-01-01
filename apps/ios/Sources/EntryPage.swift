@@ -271,13 +271,36 @@ private struct CodeText: View {
 
 // MARK: Agents
 
+extension Device {
+    func hasAccess(_ ids: Set<String>) -> Bool {
+        ids.contains(id) || (twin.map(ids.contains) ?? false)
+    }
+
+    func accessName(_ ids: Set<String>) -> String {
+        guard let twin, ids.contains(id) != ids.contains(twin) else { return name }
+        return name + (ids.contains(id) ? " · App" : " · Server")
+    }
+}
+
 extension Agents {
+    var allowed: Set<String> {
+        if case .unattended(let ids) = self { return Set(ids) }
+        return []
+    }
+
+    func access(_ computers: [Device]) -> [(id: String?, name: String, icon: String?)] {
+        let ids = allowed
+        var names: [(String?, String, String?)] = computers.filter { $0.hasAccess(ids) }.map { ($0.id, $0.accessName(ids), $0.kind.icon) }
+        if ids.contains(where: { id in !computers.contains { $0.id == id || $0.twin == id } }) { names.append((nil, "Removed", nil)) }
+        return names
+    }
+
     /// Device names for the ids that it holds.
     func text(_ devices: [Device]) -> String {
         switch self {
         case .ask: "Ask"
         case .cache(let hours): "Ask, then cache \(hours) h"
-        case .unattended(let ids): "Unattended: \(ids.map { id in devices.first { $0.id == id }?.name ?? "Removed" }.joined(separator: ", "))"
+        case .unattended: "Unattended: \(access(devices.computers).map(\.name).joined(separator: ", "))"
         }
     }
 }
@@ -315,36 +338,101 @@ struct UnattendedSheet: View {
     let entry: Entry
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
-    @State private var chosen: Set<String> = []
+    @State private var chosen: Set<String>
+    @State private var expanded: Set<String> = []
     @State private var action = Action()
 
+    init(entry: Entry) {
+        self.entry = entry
+        _chosen = State(initialValue: entry.agents.allowed)
+    }
+
     var body: some View {
-        NavigationStack {
-            CardPage {
-                Card {
-                    ForEach(vault.devices.filter { !$0.isThis }) { device in
-                        Toggle(isOn: .init { chosen.contains(device.id) } set: { if $0 { chosen.insert(device.id) } else { chosen.remove(device.id) } }) { DeviceLabel(name: device.name, kind: device.kind) }
-                            .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
-                    }
-                }
+        FittedSheet {
+            HStack {
+                IconButton("Close", "x") { close() }.buttonStyle(.bordered).buttonBorderShape(.circle)
+                Spacer()
+                Text("Unattended").font(.headline)
+                Spacer()
+                IconButton("Save", "check", action: save).buttonStyle(.borderedProminent).buttonBorderShape(.circle)
             }
-            .acting(action)
-            .navigationTitle("Unattended").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { IconButton("Close", "x") { close() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    IconButton("Save", "check") {
-                        action.run {
-                            let agents: Agents = chosen.isEmpty ? .ask : .unattended(chosen.sorted())
-                            try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = agents } } _: { try await $0.setAgents(entry.id, agents, keys: $1) }
-                            close()
+            EntryRow(entry: entry)
+            Card {
+                ForEach(vault.devices.computers.filter { !$0.isThis }) { device in
+                    if let twin = device.twin {
+                        computer(device, twin)
+                        if expanded.contains(device.id) {
+                            choice(device.id, "Mac app")
+                            choice(twin, "Server")
                         }
+                    } else {
+                        choice(device.id, device.name, icon: device.kind.icon)
                     }
                 }
             }
+            Button("Ask every time") { chosen.removeAll() }
+                .font(.subheadline.weight(.semibold)).tint(.primary).frame(minHeight: 44)
+                .disabled(chosen.isEmpty)
         }
-        .presentationDetents([.medium, .large])
-        .onAppear { if case .unattended(let ids) = entry.agents { chosen = Set(ids) } }
+        .presentationDragIndicator(.visible)
+        .acting(action)
+    }
+
+    private func computer(_ device: Device, _ twin: String) -> some View {
+        let app = chosen.contains(device.id), server = chosen.contains(twin)
+        let open = expanded.contains(device.id)
+        return Button {
+            withAnimation(.snappy) {
+                if open { expanded.remove(device.id) } else { expanded.insert(device.id) }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Icon(name: device.kind.icon, style: .color, side: 25)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(device.name)
+                    Text(app ? (server ? "Mac app and server" : "Mac app only") : (server ? "Server only" : "No access"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                mark(app || server, partial: app != server)
+                Icon(name: "chev", side: 16).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+
+    private func choice(_ id: String, _ name: String, icon: String? = nil) -> some View {
+        let selected = chosen.contains(id)
+        return Button {
+            if selected { chosen.remove(id) } else { chosen.insert(id) }
+        } label: {
+            HStack(spacing: 12) {
+                if let icon { Icon(name: icon, style: .color, side: 25) }
+                Text(name).font(icon == nil ? .subheadline : .body)
+                Spacer()
+                mark(selected)
+            }
+            .padding(.leading, icon == nil ? 53 : 16).padding(.trailing, 16)
+            .frame(minHeight: icon == nil ? 46 : 56).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func mark(_ selected: Bool, partial: Bool = false) -> some View {
+        Image(systemName: partial ? "minus.circle.fill" : selected ? "checkmark.circle.fill" : "circle")
+            .font(.title2).foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.4))
+            .accessibilityHidden(true)
+    }
+
+    private func save() {
+        let agents: Agents = chosen.isEmpty ? .ask : .unattended(chosen.sorted())
+        action.run {
+            try await vault.act("Change Agents") { $0.entry(entry.id) { $0.agents = agents } } _: { try await $0.setAgents(entry.id, agents, keys: $1) }
+            close()
+        }
     }
 }
 

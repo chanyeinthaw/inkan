@@ -38,7 +38,7 @@ struct VaultPlace: View {
                             }
                             .buttonStyle(.plain).accessibilityHint("Tries again")
                         }
-                        KindTabs(kind: $kind)
+                        EntryFilters(selection: $kind, options: [EntryKind.login, .card, .secret, .note].map { ($0, "\($0.name)s") })
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
@@ -76,10 +76,10 @@ struct EntryList: View {
 
     var body: some View {
         List(entries) { entry in
-            NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry) }
+            NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry, showsArrow: true) }
                 .buttonStyle(.plain)
                 .navigationLinkIndicatorVisibility(.hidden)
-                .listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .listRowInsets(.init()).listRowBackground(Color.raised)
                 .swipeActions(edge: .leading) {
                     if vault.keys.isHere, let main = entry.main { button("Copy", "copy") { copy(entry, main) }.tint(Color.swipe).accessibilityLabel("Copy \(fieldName(main))") }
                     if let page = entry.page { button("Open", "globe") { openURL(page) }.tint(.gray).accessibilityLabel("Open Website") }
@@ -92,7 +92,7 @@ struct EntryList: View {
                 }
                 .contextMenu { menu(entry) }
         }
-        .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0)
+        .entryListStyle()
         .overlay(alignment: .top) { if entries.isEmpty { Text("No Entries").foregroundStyle(.secondary).padding(.top, 60) } }
         .sheet(item: $editing) { EntryForm(entry: $0.entry, values: $0.values) }
         .sensoryFeedback(.success, trigger: copies)
@@ -150,14 +150,23 @@ extension Entry {
     }
 }
 
-private struct KindTabs: View {
-    @Binding var kind: EntryKind?
+extension View {
+    func entryListStyle() -> some View {
+        listStyle(.insetGrouped).scrollContentBackground(.hidden)
+            .contentMargins(.top, 6, for: .scrollContent)
+            .contentMargins(.horizontal, 14, for: .scrollContent)
+    }
+}
+
+struct EntryFilters<Value: Hashable>: View {
+    @Binding var selection: Value?
+    let options: [(id: Value, name: String)]
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 tab(nil, "All")
-                ForEach([EntryKind.login, .card, .secret, .note]) { tab($0, "\($0.name)s") }
+                ForEach(options, id: \.id) { tab($0.id, $0.name) }
             }
             .padding(.horizontal, 10)
         }
@@ -165,19 +174,20 @@ private struct KindTabs: View {
         // It lies under the bar without scrolling there, and would stay blurred.
         .scrollEdgeEffectHidden(true, for: .all)
         .padding(.bottom, 6)
-        .sensoryFeedback(.selection, trigger: kind)
+        .sensoryFeedback(.selection, trigger: selection)
     }
 
-    private func tab(_ value: EntryKind?, _ label: String) -> some View {
-        Button { withAnimation(.snappy(duration: 0.2)) { kind = value } } label: {
-            Text(label).font(.callout.weight(.medium))
-                .foregroundStyle(kind == value ? .primary : .secondary)
-                .padding(.horizontal, 14).frame(height: 42)
-                .background(kind == value ? Color.fill : .clear, in: .capsule)
+    private func tab(_ value: Value?, _ label: String) -> some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { selection = value } } label: {
+            Text(label).font(.subheadline.weight(.medium))
+                .foregroundStyle(selection == value ? Color.page : .secondary)
+                .padding(.horizontal, 13).frame(minHeight: 34)
+                .background(selection == value ? Color.primary : .clear, in: .capsule)
+                .frame(minHeight: 44)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(kind == value ? .isSelected : [])
+        .accessibilityAddTraits(selection == value ? .isSelected : [])
     }
 }
 
