@@ -132,10 +132,10 @@ priv layer Held.Live: Held {
 }
 
 /// `inkan keeper`, which other commands start.
-priv fn keep(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn keep(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     provide { host.Local.Live, Held.Live } {
         host.Local.start(socket_path(dir)) catch { e => fail failure(e.message) }
-        race { serve_orders(), { watch_revokes(dir) } }
+        race { serve_orders(), { watch_revokes(dir) }, wait_for_end()? }
     }
 }
 
@@ -150,31 +150,36 @@ priv fn serve_orders() needs { host.Local, Held, std.sys.Clock } {
 /// How often it looks for keys whose time is over.
 priv const FORGET_MS: u64 = 60_000
 
-/// Drops keys whose approval the owner ended, and ends when nothing is kept. While the primary cannot be reached,
+/// Drops keys whose approval the owner ended, and all when this computer left the vault. Ends when nothing is kept, or
+/// when its socket was removed, because then nobody can ask it anything. While the primary cannot be reached,
 /// keys stay until their time is over.
 priv fn watch_revokes(dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, Held, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let news: u64 = 0
     loop {
         std.tasks.sleep(std.time.millis(3000)) catch { std.tasks.Cancelled { .. } => return }
+        if !(std.sys.Fs.exists(socket_path(dir)) ?? true) { return }
         let now = vault.now()
         let kept = Held.requests()
         if kept.is_empty() { if Held.expire(now) { return }; continue }
         let gone: Vec<str> = try {
             provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
-                let h = open_here()?
-                let ended: Vec<str> = []
-                for t in sync.tickets(mut h.s, h.me)? {
-                    if !kept.contains(t.request.id) { continue }
-                    if t.is_active(vault.now()) { let _ = Held.answer(.Refresh { request: t.request.id.clone(), until: t.until() }, now) }
-                    else { ended.push(t.request.id.clone()) }
+                if vault.Log.rows()?.is_empty() { kept.clone() } else {
+                    let h = open_here()?
+                    let ended: Vec<str> = []
+                    for t in sync.tickets(mut h.s, h.me)? {
+                        if !kept.contains(t.request.id) { continue }
+                        if t.is_active(vault.now()) { let _ = Held.answer(.Refresh { request: t.request.id.clone(), until: t.until() }, now) }
+                        else { ended.push(t.request.id.clone()) }
+                    }
+                    if ended.is_empty() { news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)? }
+                    ended
                 }
-                if ended.is_empty() { news = sync.wait_news(mut h.s, h.me, news, FORGET_MS)? }
-                ended
             }
         } catch {
             // A removed device may not keep anything.
             sync.Trouble { message: _, status } => if status == 403 { kept } else { [] },
             Failure { message } => { note(message); [] },
+            vault.Problem { message } => { note(message); [] },
             e => { note("The database does not work: $e"); [] },
         }
         for request in gone { let _ = Held.answer(.Drop { request: request.clone() }, now) }

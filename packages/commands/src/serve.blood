@@ -256,10 +256,14 @@ priv fn serve(c: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, host.Ffi,
     }
 }
 
-/// Until someone stops the program.
+/// Until someone stops the program, or what runs beside it ends. That does not wake a wait for a signal, so it looks
+/// twice a second.
 priv fn wait_for_end() needs { std.sys.Signals } fails { Failure } {
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
-    let _ = std.sys.Signals.wait(signals, .None) ?? .None
+    while !std.tasks.scope_cancelled() {
+        let signal = std.sys.Signals.wait(signals, .Some(500_000_000)) catch { std.sys.IoError { .. } => fail failure("Cannot watch for signals") }
+        if signal.is_some() { break }
+    }
     std.sys.Signals.close(move signals) ?? ()
 }
 
