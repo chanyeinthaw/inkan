@@ -1,0 +1,6 @@
+/// Where programs write what they did and what went wrong, for whoever looks for the reason of a problem.
+Package {
+    name: "logs"
+    src: "src"
+    caps: [.Clock, .Fs]
+}

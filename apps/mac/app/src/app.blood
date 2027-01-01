@@ -33,6 +33,7 @@ pub enum Wish {
     Paste
     OpenUrl { url: str }
     ShowFile { path: str }
+    ShowLog
     PickFile { entry: str }
     /// Bring the window to the front.
     Front
@@ -220,7 +221,7 @@ pub fn go(mut s: App, page: Page) {
     if page == .Devices { ask_for(mut s, .Servers) }
 }
 
-priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSys } {
     match move news {
         .Loaded { state, me, is_joining, is_let_in } => {
             let was_new = !(s.standing is .Opening | .Ready)
@@ -377,7 +378,7 @@ priv fn followed(mut s: App, url: str) {
     ask_for(mut s, .OpenRequest { link })
 }
 
-priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, ui.desktop.DesktopSys } {
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, logs.Log, ui.desktop.DesktopSys } {
     s.now = vault.now()
     // A press that chose nothing in the open menu closes it.
     if !s.menu.is_empty() && !(msg is .Bell | .Tick | .Ignore | .Menu { .. }) { s.menu = "" }

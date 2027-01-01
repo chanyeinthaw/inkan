@@ -123,21 +123,23 @@ pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
 pub fn database(home: str) -> str { "$home/inkan.db" }
 
 /// Does jobs until the app ends. `opened` is the folder for decrypted files.
-pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let place = place_of(job)
         do_job(d, opened, job) catch {
             sync.Trouble { message, status } => {
+                logs.Log.warn(message)
                 let t = sync.Trouble { message: message.clone(), status }
                 if t.is_removed() { tell(d, .Removed) } else {
                     if t.is_offline() { tell(d, .Online { is_online: false }) }
                     tell(d, .Failed { place, message })
                 }
             },
-            vault.Problem { message } => tell(d, .Failed { place, message }),
-            crypto.Failure { message } => tell(d, .Failed { place, message }),
-            updates.Failure { message } => tell(d, .Failed { place, message }),
+            vault.Problem { message } | crypto.Failure { message } | updates.Failure { message } => {
+                logs.Log.warn(message)
+                tell(d, .Failed { place, message })
+            },
         }
         tell(d, .Idle)
     }

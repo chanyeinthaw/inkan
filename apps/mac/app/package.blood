@@ -13,6 +13,7 @@ Package {
         Dep { name: "native", allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "svg" }
+        Dep { name: "logs", caps: [.Clock, .Fs] }
         Dep { name: "sync", caps: [.Clock] }
         Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", allow_ffi: true }

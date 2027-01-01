@@ -1,5 +1,6 @@
 /** The calls of docs/core.md, typed. */
 import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
+import { log } from './log.ts'
 import { type Input, makeRun } from './module.ts'
 
 /** `message` is for people. */
@@ -118,7 +119,9 @@ export class Core extends Context.Service<
             turn.withPermit,
             Effect.flatMap(reply =>
               reply.isRefused
-                ? Effect.fail(new CoreError({ message: reply.text }))
+                ? Effect.sync(() => log('WARN', `${name} failed: ${reply.text}`)).pipe(
+                    Effect.andThen(new CoreError({ message: reply.text })),
+                  )
                 : Schema.decodeEffect(Schema.fromJsonString(replies[name]))(reply.text).pipe(
                     Effect.mapError(
                       () => new CoreError({ message: 'The core has another version' }),

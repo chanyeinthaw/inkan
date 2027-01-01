@@ -2,6 +2,7 @@
  * Calls to a primary over one WebSocket for each address. The first call opens it, and the next one opens it again
  * after it broke. `native/src/socket.rs` does the same for native programs and describes the messages.
  */
+import { log } from './log.ts'
 
 /** How often the server hears from a browser, which cannot ping. It also keeps Chrome from ending the background. */
 const BEAT_MS = 20_000
@@ -67,12 +68,10 @@ const open = (url: string) =>
       if (!(data instanceof ArrayBuffer) || data.byteLength < 8) return
       const view = new DataView(data)
       const number = view.getUint32(0, true)
-      waiting
-        .get(number)
-        ?.resolve({
-          status: view.getUint32(4, true),
-          body: decoder.decode(new Uint8Array(data, 8)),
-        })
+      waiting.get(number)?.resolve({
+        status: view.getUint32(4, true),
+        body: decoder.decode(new Uint8Array(data, 8)),
+      })
       waiting.delete(number)
     })
     socket.addEventListener('open', () => {
@@ -98,7 +97,7 @@ async function linkTo(url: string): Promise<Link> {
   return opening
 }
 
-export async function callServer(
+async function send(
   url: string,
   name: string,
   token: string,
@@ -122,4 +121,18 @@ export async function callServer(
       reject(new Error('No answer came in time'))
     }, ms)
   })
+}
+
+/** A call and how it went, in the log. */
+export async function callServer(...call: Parameters<typeof send>): Promise<Answer> {
+  const [, name] = call
+  const started = Date.now()
+  try {
+    const answer = await send(...call)
+    log('INFO', `${name} ${answer.status} in ${Date.now() - started} ms`)
+    return answer
+  } catch (error) {
+    log('WARN', `${name} failed after ${Date.now() - started} ms: ${String(error)}`)
+    throw error
+  }
 }

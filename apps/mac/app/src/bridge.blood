@@ -64,11 +64,11 @@ priv fn read_message(input: std.os.Fd) -> str needs { std.os.Libc } {
 }
 
 /// Listens for the bridge while the app runs, and answers one request after the other, as there is one finger.
-pub fn bridge_task(path: str, home: str, news: std.sync.Channel<News>) needs { Enclave, Native, crypto.Crypto, host.Ffi, host.Local, sync.Wire, std.sys.Clock, std.sys.Stdio } {
-    host.Local.start(socket_of(home)) catch { host.Failure { message, .. } => return std.sys.Stdio.eprintln(message) }
+pub fn bridge_task(path: str, home: str, news: std.sync.Channel<News>) needs { Enclave, Native, crypto.Crypto, host.Ffi, host.Local, sync.Wire, std.sys.Clock, logs.Log } {
+    host.Local.start(socket_of(home)) catch { host.Failure { message, .. } => return logs.Log.error(message) }
     while host.Local.next() is .Some(q) {
         let reply = try { provide { host.Sqlite(path, false), db.Log } { reply_to(news, q.text) } } catch { e => {
-            std.sys.Stdio.eprintln("The vault does not open: $e")
+            logs.Log.error("The vault does not open: $e")
             Reply { error: "The vault does not open" }
         } }
         // The browser may have given up.
@@ -98,14 +98,14 @@ priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { E
 }
 
 /// The primary learns of the answer too, so that it shows on all devices and can be revoked there.
-priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Stdio } {
+priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, logs.Log } {
     try { provide { host.Sqlite(path, false), db.Log } {
         let s = vault.load()?
         let me = need_me()?
         let _ = sync.call<sync.Carried, sync.Empty>(mut s, me, "answer", sync.Carried { signed: signed.clone() })?
         tell_asks(news, mut s, me)?
     } } catch {
-        vault.Problem { message } | sync.Trouble { message, .. } => std.sys.Stdio.eprintln("The primary does not know of an approval: $message"),
-        _ => std.sys.Stdio.eprintln("The vault does not open"),
+        vault.Problem { message } | sync.Trouble { message, .. } => logs.Log.error("The primary does not know of an approval: $message"),
+        e => logs.Log.error("The vault does not open: $e"),
     }
 }

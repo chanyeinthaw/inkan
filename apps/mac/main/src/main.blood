@@ -16,7 +16,7 @@ pub fn main() -> u8 {
         let user = std.sys.Env.var("HOME") ?? ""
         let home = "$user/Library/Application Support/Inkan"
         app.introduce_bridge("$bundle/Contents/MacOS/inkan", user)
-        provide { native.Crypto, host.Http, host.Local.Live, app.Native, host.Socket, sync.Folder("$home/files"), app.Station.Live("$bundle/Contents/MacOS/inkan", user), app.Enclave.Live("$home/keys"), ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { logs.File(app.log_of(home)), native.Crypto, host.Http, host.Local.Live, app.Native, host.Socket, sync.Folder("$home/files"), app.Station.Live("$bundle/Contents/MacOS/inkan", user), app.Enclave.Live("$home/keys"), ui.WindowHost, ui.desktop.DesktopSys } {
             app.run(home, "$bundle/Contents/Resources/assets", is_hidden, app.Driver.of("", ""))
         }
     }

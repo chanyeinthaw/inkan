@@ -12,8 +12,11 @@ priv struct Place { priv dir: str }
 
 @export("inkan_call") pub fn inkan_call(name: [u8], input: [u8]) -> u64 {
     provide { std.sys.Host, host.Ffi, native.Ffi, Replies } {
-        provide { native.Crypto, host.Socket } {
-            let done: str = answer_here(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(input)) catch { e => {
+        let (call, body) = (std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(input))
+        let dir = match try read<Place>(body) { .Ok(at) => at.dir, .Err(_) => "" }
+        provide { logs.File(if dir.is_empty() { "" } else { "$dir/logs/app.ndjson" }), native.Crypto, host.Socket } {
+            let done: str = answer_here(call, body) catch { e => {
+                logs.Log.warn("$call failed: ${e.message}")
                 return Replies.put(1, std.bytes.of_str(e.message))
             } }
             Replies.put(0, std.bytes.of_str(done))

@@ -76,7 +76,12 @@ struct SettingsPage: View {
             if vault.keys.isHere {
                 Card { Button { isChanging = true } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain) }
             }
-            Card { Line("Version", Bundle.main.object(forInfoDictionaryKey: "InkanVersion") as? String ?? "") }
+            Card {
+                Line("Version", Bundle.main.object(forInfoDictionaryKey: "InkanVersion") as? String ?? "")
+                if FileManager.default.fileExists(atPath: vault.core.log.path) {
+                    ShareLink(item: vault.core.log) { Line(label: "Share Log") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                }
+            }
         }
         .onPage()
         .navigationTitle("Settings")

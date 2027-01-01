@@ -20,7 +20,7 @@ pub fn ask_now(s: App) -> Option<Ask> {
 }
 
 /// The requests as they are now. A new one that waits raises an alert, unless it shows already.
-pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
+pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { logs.Log, ui.desktop.DesktopSys } {
     for i in 0..all.len() {
         let a = all[i].clone()
         let old: Option<Ask> = .None

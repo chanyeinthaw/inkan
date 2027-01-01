@@ -1,3 +1,4 @@
+import { readLog } from '../core/log.ts'
 import { Effect, Option, Schema } from 'effect'
 import { Command } from 'effect/ui'
 import { type Filling, iconKey, type PageOrder, PopupAsk, View } from '../wire.ts'
@@ -58,9 +59,9 @@ export const Copy = Command.make(
   'popup/Copy',
   { args: { name: Schema.String, text: Schema.String } },
   ({ name, text }) =>
-    Effect.promise(() => navigator.clipboard.writeText(text)).pipe(
-      Effect.as(Message.Copied({ name })),
-    ),
+    Effect.promise(async () =>
+      navigator.clipboard.writeText(name === 'log' ? await readLog() : text),
+    ).pipe(Effect.as(Message.Copied({ name }))),
 )
 
 const decodeIcon = Schema.decodeUnknownOption(Schema.Struct({ icon: Schema.String }))

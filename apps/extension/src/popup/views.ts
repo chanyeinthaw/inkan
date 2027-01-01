@@ -160,7 +160,7 @@ const isFavourite = ({ fields }: Entry) =>
   fields.some(({ name, open: value }) => name === 'favourite' && value === '1')
 
 const row = (h: H, model: Model, entry: Entry, isMatch: boolean) => {
-  const icon = entry.kind === 'login' ? model.icons[siteOf(entry.urls) ?? ''] : undefined
+  const picture = entry.kind === 'login' ? model.icons[siteOf(entry.urls) ?? ''] : undefined
   return h.li
     .key(entry.id)
     .class('row')
@@ -174,9 +174,9 @@ const row = (h: H, model: Model, entry: Entry, isMatch: boolean) => {
             .attrs({ 'aria-hidden': 'true' })
             .class('tile')
             .children(
-              icon === undefined
+              picture === undefined
                 ? entry.title.slice(0, 1).toUpperCase()
-                : h.img.attrs({ src: icon, alt: '' }),
+                : h.img.attrs({ src: picture, alt: '' }),
             ),
           about(h, entry),
         ),
@@ -522,15 +522,18 @@ const settingsView = (h: H, model: Model, view: View) => {
               .children('Lock now')
           : null,
       ),
-      h.div
-        .class('card')
-        .children(
-          h.button
-            .attrs({ type: 'button' })
-            .class('line', 'warn')
-            .on('click', open('leave'))
-            .children('Leave the vault'),
-        ),
+      h.div.class('card').children(
+        h.button
+          .attrs({ type: 'button' })
+          .class('line')
+          .on('click', Message.Chose({ what: { id: '', name: 'log' } }))
+          .children(model.copied === 'log' ? 'Copied' : 'Copy log'),
+        h.button
+          .attrs({ type: 'button' })
+          .class('line', 'warn')
+          .on('click', open('leave'))
+          .children('Leave the vault'),
+      ),
     ),
   )
 }

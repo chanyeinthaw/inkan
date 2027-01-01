@@ -65,6 +65,7 @@ const entryOf = (model: Model, id: string) => model.view?.entries.find(entry => 
 function pursue(model: Model, { id, name }: Pending) {
   if (name === '') return Fill.make({ id, is_approval: model.isApproval })
   if (name === 'link') return Copy.make({ name, text: model.view?.joining?.link ?? '' })
+  if (name === 'log') return Copy.make({ name, text: '' })
   if (name === 'generated') return Copy.make({ name, text: model.generated })
   if (name === 'shown') return Copy.make({ name, text: model.shown?.password ?? '' })
   const entry = entryOf(model, id)

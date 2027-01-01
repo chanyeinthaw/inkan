@@ -33,6 +33,9 @@ nonisolated struct Core: Sendable {
 
     static let kind = DeviceKind.iphone
 
+    /// What the app did and what went wrong, without any secrets.
+    var log: URL { dir.appending(path: "logs/app.ndjson") }
+
     // MARK: Setup
 
     func status() async throws -> Status { try await call("status") }

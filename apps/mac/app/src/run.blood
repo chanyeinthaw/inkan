@@ -9,6 +9,9 @@ priv fn register_fonts(mut r: ui.app.Runner<Win, Msg>, assets: str) needs { ui.W
     r.font(ICONS, "$assets/icons.ttf")
 }
 
+/// The app's log. `main` gives the same path to the layer.
+pub fn log_of(home: str) -> str { "$home/logs/app.ndjson" }
+
 /// What this Mac is called: its name on the network without the domain.
 priv fn computer_name() -> str needs { std.sys.Process } {
     let out = std.sys.Process.run(std.sys.command("hostname")) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return "Mac" }
@@ -16,9 +19,9 @@ priv fn computer_name() -> str needs { std.sys.Process } {
 }
 
 /// Gives a window the picture in an SVG file.
-priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+priv fn upload(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, logs.Log, ui.WindowHost } {
     let p = svg.render(std.sys.Fs.read(path) ?? [], PICTURE, PICTURE) catch { e => {
-        std.sys.Stdio.eprintln("Cannot show $path: $e")
+        logs.Log.error("Cannot show $path: $e")
         return ui.ImageId.none()
     } }
     sh.upload_image(p.pixels, PICTURE, PICTURE)
@@ -42,7 +45,8 @@ priv fn qr_pixels(q: Qr) -> Vec<u8> {
 
 /// Runs the app until it is quit. `home` is its folder.
 /// With `is_hidden` it starts in the menu bar only.
-pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, host.Local, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, host.Local, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, logs.Log, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+    logs.Log.info("Starting Inkan $VERSION")
     let path = database(home)
     try {
         if !std.sys.Fs.exists(home)? {
@@ -51,9 +55,9 @@ pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 n
         }
         provide { host.Sqlite(path, false) } { db.prepare()? }
     } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Cannot use $home: $kind"); return 1 },
-        vault.Problem { message } => { std.sys.Stdio.eprintln(message); return 1 },
-        e => { std.sys.Stdio.eprintln("Cannot open the vault"); return 1 },
+        std.sys.IoError { kind, .. } => { logs.Log.error("Cannot use $home: $kind"); return 1 },
+        vault.Problem { message } => { logs.Log.error(message); return 1 },
+        e => { logs.Log.error("Cannot open the vault: $e"); return 1 },
     }
     let opened = opened_files()
     clear(opened)
@@ -77,7 +81,7 @@ pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 n
         let e: std.tasks.Task<(), std.tasks.NoError> = fork { icon_task(path, "$home/icons", sites, icons) }
         let is_replaced = show(home, assets, bell, jobs, news, sites, icons, words.lines(), is_hidden, move driver)
         // Nothing goes on unseen after the app was quit. An update is no end, and the new version goes on with the server.
-        if !is_replaced { Station.pause() catch { vault.Problem { message } => std.sys.Stdio.eprintln(message) } }
+        if !is_replaced { Station.pause() catch { vault.Problem { message } => logs.Log.error(message) } }
         clear(opened)
         // The tasks may wait for the network or for Touch ID, and none of them has to end well.
         std.os.exit(0)
@@ -93,19 +97,19 @@ pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 n
 
 // Each task opens the database for itself.
 
-priv fn job_task(path: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try { provide { host.Sqlite(path, false), db.Log } { do_jobs(jobs, news, opened) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+priv fn job_task(path: str, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, opened: str) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process, logs.Log } {
+    try { provide { host.Sqlite(path, false), db.Log } { do_jobs(jobs, news, opened) } } catch { e => logs.Log.error("Cannot open the vault: $e") }
 }
 
-priv fn follow_task(path: str, news: std.sync.Channel<News>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
-    try { provide { host.Sqlite(path, false), db.Log } { follow(news) } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+priv fn follow_task(path: str, news: std.sync.Channel<News>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, logs.Log, std.tasks.Tasks } {
+    try { provide { host.Sqlite(path, false), db.Log } { follow(news) } } catch { e => logs.Log.error("Cannot open the vault: $e") }
 }
 
 /// The icon of a website as a window wants it.
 pub struct SitePixels { pub site: str, pub pixels: Vec<u8> }
 
 /// Finds icons one after the other, apart from the jobs, so that nothing the owner does waits for them.
-priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Fs, logs.Log, std.tasks.Tasks } {
     try { provide { host.Sqlite(path, false), db.Log } {
         loop {
             let site = sites.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -125,7 +129,7 @@ priv fn icon_task(path: str, folder: str, sites: std.sync.Channel<str>, icons: s
                 break
             }
         }
-    } } catch { e => std.sys.Stdio.eprintln("Cannot open the vault: $e") }
+    } } catch { e => logs.Log.error("Cannot open the vault: $e") }
 }
 
 priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { sync.Trouble } {
@@ -136,7 +140,7 @@ priv fn icon_file(folder: str, site: str) -> str needs { crypto.Crypto, sync.Wir
 
 priv fn clear(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
 
-priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>, words: Vec<str>, is_hidden: bool, move driver: Driver) -> bool needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, ui.WindowHost, ui.desktop.DesktopSys } {
+priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, sites: std.sync.Channel<str>, icons: std.sync.Channel<SitePixels>, words: Vec<str>, is_hidden: bool, move driver: Driver) -> bool needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, logs.Log, ui.WindowHost, ui.desktop.DesktopSys } {
     let s = App { look: Look.of(Native.is_dark() == 1), state: vault.State.new(), name: computer_name(), now: vault.now(), words: words.clone(), has_window: !is_hidden }
     maker_make(mut s)
     // Every website is asked for once, and a window that opens again gets all icons again.
@@ -258,6 +262,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                 .Paste => { let _ = r.with_window(main_window(s)) { mut sh => typist.types(sh.clipboard_read() ?? "") } },
                 .OpenUrl { url } => open_url(url),
                 .ShowFile { path } => show_file(path),
+                .ShowLog => show_file(log_of(home)),
                 .PickFile { entry } => if pick_file() is .Some(path) { ask_for(mut s, .AddFile { id: entry.clone(), path }) },
                 .Front => Native.show(),
                 .Quit => r.request_quit(),
