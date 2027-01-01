@@ -1,62 +1,94 @@
-/// Editing a session snapshots the selection. A collection can also grant its members unattended access.
+/// Choosing secrets: for a session, or for a collection, whose members some computers may read without asking.
 namespace app
 
 pub struct Access {
-    pub groups: bool = false
+    /// Whether this is a collection, and the one that is there already.
     pub collection: bool = false
     pub existing: bool = false
     pub title: str = ""
     pub members: Vec<str> = []
     pub devices: Vec<str> = []
-    pub renewable: bool = false
-    pub snapshot: bool = false
+    /// What was there when it was opened. Members from then stay on top.
+    pub old_members: Vec<str> = []
+    pub old_devices: Vec<str> = []
+    pub search: str = ""
+    /// How long a session is. 0 leaves the end of one that goes on.
     pub hours: u64 = 1
     pub ticket: Option<sync.Ticket> = .None
 }
 
 pub enum AccessEdit {
-    New
+    /// A session with what is in a collection, or with nothing yet.
+    New { from: str }
     Edit
-    Groups
     Group { name: str }
     Include { name: str }
     Title { text: str }
+    Search { text: str }
     Member { id: str }
     Device { id: str }
-    Mode { on: bool }
     Hours { hours: u64 }
     Save
     Close
 }
 
+/// The durations that the owner chooses from.
+pub const HOURS: [u64; 5] = [1, 4, 24, 168, 720]
+pub const HOUR_NAMES: [str; 5] = ["1 h", "4 h", "1 day", "7 days", "30 days"]
+
 pub fn flip_id(mut ids: Vec<str>, id: str) {
     if ids.contains(id) { ids.retain { x => x != id } } else { ids.push(id.clone()) }
+}
+
+/// The collections that there are, by name.
+pub fn collection_names(s: App) -> Vec<str> {
+    let names: Vec<str> = []
+    for e in s.state.entries.values() { for c in e.collections() { if !names.contains(c.name) { names.push(c.name.clone()) } } }
+    names.sort()
+    names
+}
+
+/// The entries of a collection, without those in the trash.
+pub fn members_of(s: App, name: str) -> Vec<str> { [i.id.clone() for i in s.items if !i.is_trashed && i.collections.contains(name)] }
+
+priv fn devices_of(s: App, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.state.entries.values() { for c in e.collections() { if c.name == name { for d in c.devices {
+        if !out.contains(d) && s.state.devices.get_view(d) is .Some(x) && !x.is_removed { out.push(d.clone()) }
+    } } } }
+    out
+}
+
+/// What a collection is now. Members in the trash are its members too, so that saving it keeps them.
+pub fn access_group(s: App, name: str) -> Access {
+    let members = [i.id.clone() for i in s.items if i.collections.contains(name)]
+    let devices = devices_of(s, name)
+    Access { collection: true, existing: !name.is_empty(), title: name.clone(), old_members: members.clone(), members, old_devices: devices.clone(), devices }
 }
 
 pub fn access_update(mut s: App, edit: AccessEdit) {
     let f = s.access.clone() ?? Access {}
     match edit {
-        .New => f = Access {},
-        .Groups => f = Access { groups: true },
-        .Edit => if ask_now(s) is .Some(a) {
-            f = Access { title: a.title.clone(), ticket: .Some(a.ticket.clone()), renewable: a.ticket.request.want == "renewable", hours: 0 }
-            for x in a.ticket.request.reads { if !f.members.contains(x.entry) { f.members.push(x.entry.clone()) } }
+        .New { from } => {
+            go(mut s, .Approvals)
+            let members = if from.is_empty() { Vec.new<str>() } else { members_of(s, from) }
+            f = Access { title: from.clone(), old_members: members.clone(), members }
         },
-        .Group { name } | .Include { name } => {
-            let group = edit is .Group { .. }
-            if group { f = Access { collection: true, title: name.clone(), existing: !name.is_empty() } }
-            for e in s.state.entries.values() {
-                for c in e.collections() {
-                    if c.name != name { continue }
-                    if !f.members.contains(e.id) && (group || !e.is_trashed()) { f.members.push(e.id.clone()) }
-                    if group { for id in c.devices { if !f.devices.contains(id) { f.devices.push(id.clone()) } } }
-                }
-            }
+        .Edit => if ask_now(s) is .Some(a) {
+            f = Access { title: a.title.clone(), ticket: .Some(a.ticket.clone()), hours: 0 }
+            for x in a.ticket.request.reads { if !f.members.contains(x.entry) && s.state.entries.contains(x.entry) { f.members.push(x.entry.clone()) } }
+            f.old_members = f.members.clone()
+        },
+        .Group { name } => f = access_group(s, name),
+        .Include { name } => {
+            let all = members_of(s, name)
+            // Pressed again, a collection goes out.
+            if all.any({ id => !f.members.contains(id) }) { for id in all { if !f.members.contains(id) { f.members.push(id.clone()) } } } else { f.members.retain { id => !all.contains(id) } }
         },
         .Title { text } => f.title = text.clone(),
+        .Search { text } => f.search = text.clone(),
         .Member { id } => flip_id(mut f.members, id),
         .Device { id } => if f.collection { flip_id(mut f.devices, id) } else { f.devices = [id.clone()] },
-        .Mode { on } => if f.collection { f.snapshot = on } else { f.renewable = on; f.hours = if on { 168 } else { 1 } },
         .Hours { hours } => f.hours = hours,
         .Save => {
             ask_for(mut s, .SaveAccess { form: f.clone() })
@@ -67,68 +99,117 @@ pub fn access_update(mut s: App, edit: AccessEdit) {
     s.access = .Some(f)
 }
 
-priv fn pick(k: Look, mut v: ui.View<Msg>, key: str, name: str, on: bool, first: bool, edit: AccessEdit) {
-    row_button(k, mut v, key, first, .Access { edit: edit.clone() }) { mut v =>
-        line_fill(mut v, "name", name, 13.0, SANS, k.ink)
-        if on { icon(mut v, "yes", I_CHECK, 16.0, k.ink) }
-        else { icon(mut v, "add", if edit is .Group { .. } { I_CHEVRON } else { I_PLUS }, 14.0, k.dim) }
+priv fn is_valid(s: App, f: Access) -> bool {
+    if f.members.is_empty() { return false }
+    if f.ticket.is_some() { return f.hours > 0 || f.members != f.old_members }
+    if f.collection && f.existing { return f.members != f.old_members || f.devices != f.old_devices }
+    !f.title.trim().is_empty() && (if f.collection { !collection_names(s).contains(f.title.trim()) } else { !f.devices.is_empty() })
+}
+
+/// The list of collections, in the middle column.
+pub fn collection_list(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    v.row("top", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: pad(8.0, 0.0, 0.0, 0.0) }) { mut v =>
+        line_fill(mut v, "t", "Collections", 13.0, SEMIBOLD, k.ink)
+        list_add(k, mut v, .Access { edit: .Group { name: "" } })
     }
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+        let names = collection_names(s)
+        if names.is_empty() { nothing(k, mut v, "No collections") }
+        let open = if s.access is .Some(f) && f.existing { f.title.clone() } else { "" }
+        for i in 0..names.len() {
+            let n = members_of(s, names[i]).len()
+            let computers = [device_name(s, d) for d in devices_of(s, names[i])]
+            let note = if n == 1 { "1 secret" } else { "$n secrets" }
+            if !computers.is_empty() { note = "$note · ${std.text.join(computers, ", ")}" }
+            list_row(k, mut v, i, Face { icon: I_FILES }, names[i], note, names[i] == open, .Access { edit: .Group { name: names[i].clone() } })
+        }
+    }
+}
+
+priv fn device_picks(s: App, mut v: ui.View<Msg>, f: Access) {
+    let k = s.look
+    card(k, mut v, "computers") { mut v =>
+        let first = true
+        for d in s.state.devices.values() {
+            if d.is_removed || !f.old_devices.contains(d.id) && (d.is_approver || !f.collection && d.kind != "cli") { continue }
+            row_button(k, mut v, d.id, first, .Access { edit: .Device { id: d.id.clone() } }) { mut v =>
+                icon(mut v, "i", device_face(d.kind).icon, 16.0, k.dim)
+                line_fill(mut v, "name", d.name, 13.0, SANS, k.ink)
+                check(k, mut v, f.devices.contains(d.id))
+            }
+            first = false
+        }
+        if first { row(k, mut v, "none", true) { mut v => line(mut v, "t", "No computers", 13.0, SANS, k.dim) } }
+    }
+}
+
+/// Secrets to choose from: those that were chosen first, then the others.
+priv fn secret_picks(s: App, mut v: ui.View<Msg>, f: Access) {
+    let k = s.look
+    let words = std.text.ascii_lower_str(f.search.trim())
+    framed_field(k, mut v, "find", I_SEARCH, "Search", f.search, 30.0, |move text| .Access { edit: .Search { text } })
+    card(k, mut v, "entries") { mut v =>
+        let first = true
+        for part in 0..2u64 {
+            for item in s.items {
+                if item.is_trashed || !item.has_secret || !item.words.contains(words) || f.old_members.contains(item.id) != (part == 0) { continue }
+                row_button(k, mut v, item.id, first, .Access { edit: .Member { id: item.id.clone() } }) { mut v => secret_row(k, mut v, face_in(s, item.id), item.title, item.note, f.members.contains(item.id)) }
+                first = false
+            }
+        }
+        if first { row(k, mut v, "none", true) { mut v => line(mut v, "t", "Nothing found", 13.0, SANS, k.dim) } }
+    }
+}
+
+priv fn secret_row(k: Look, mut v: ui.View<Msg>, face: Face, title: str, note: str, on: bool) {
+    tile(k, mut v, face, 28.0)
+    titled(k, mut v, title, note)
+    check(k, mut v, on)
 }
 
 pub fn access_draw(s: App, mut v: ui.View<Msg>, f: Access) {
     let k = s.look
-    let names: Vec<str> = []
-    for e in s.state.entries.values() { for c in e.collections() { if !names.contains(c.name) { names.push(c.name.clone()) } } }
-    names.sort()
+    let is_new = !f.existing && f.ticket.is_none()
     page_body(mut v) { mut v =>
-        v.row("head", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
-            let label = if f.groups { "Collections" } else if f.existing || f.ticket.is_some() { f.title.clone() } else if f.collection { "New Collection" } else { "New Session" }
-            line_fill(mut v, "title", label, 16.0, SEMIBOLD, k.ink)
-            small_button(k, mut v, "close", "Cancel", .Access { edit: .Close })
-            if f.groups { list_add(k, mut v, .Access { edit: .Group { name: "" } }) } else {
-                let valid = !f.title.trim().is_empty() && (f.existing || !f.members.is_empty()) && (if f.collection { f.existing || !names.contains(f.title.trim()) } else { f.ticket.is_some() || !f.devices.is_empty() })
-                button(k, mut v, "save", if f.members.is_empty() && f.existing { "Delete" } else { "Save" }, I_FINGER, .Go, .Hug, valid && !is_busy(s), .Access { edit: .Save })
+        v.row("head", ui.Box { w: .Fill, h: px(34.0), align: .Center, gap: 8.0 }) { mut v =>
+            line_fill(mut v, "title", if f.ticket.is_some() || f.existing { f.title.clone() } else if f.collection { "New Collection" } else { "New Session" }, 17.0, SEMIBOLD, k.ink)
+            let valid = is_valid(s, f)
+            if f.collection && f.existing && !valid {
+                icon_button(k, mut v, "delete", I_TRASH, 17.0, .Ask { what: .DeleteCollection { name: f.title.clone() } })
+                button(k, mut v, "start", "Start Session", I_STAMP, .Go, .Hug, !f.members.is_empty(), .Access { edit: .New { from: f.title.clone() } })
+            } else {
+                button(k, mut v, "close", "Cancel", 0, .No, .Hug, true, .Access { edit: if f.existing { .Group { name: f.title.clone() } } else { .Close } })
+                button(k, mut v, "save", if is_new && !f.collection { "Start" } else { "Save" }, I_FINGER, .Go, .Hug, valid && !is_busy(s), .Access { edit: .Save })
             }
         }
-        if f.groups && names.is_empty() { line(mut v, "empty", "No collections", 13.0, SANS, k.dim) }
-        if (f.groups || !f.collection) && !names.is_empty() {
-            if !f.groups { line(mut v, "include", "Add Collection", 12.0, MEDIUM, k.dim) }
-            card(k, mut v, "groups") { mut v =>
-                for i in 0..names.len() { pick(k, mut v, "g$i", names[i], false, i == 0, if f.groups { .Group { name: names[i].clone() } } else { .Include { name: names[i].clone() } }) }
-            }
+        if is_new { framed_field(k, mut v, "name", 0, "Name", f.title, 33.0, |move text| .Access { edit: .Title { text } }) }
+        if f.ticket.is_none() {
+            line(mut v, "devices", if f.collection { "Reads without asking" } else { "Computer" }, 12.0, MEDIUM, k.dim)
+            device_picks(s, mut v, f)
         }
-        if !f.groups {
-            if !f.existing && f.ticket.is_none() { framed_field(k, mut v, "name", 0, "Name", f.title, 32.0, |move text| .Access { edit: .Title { text } }) }
-            if f.ticket.is_none() {
-                line(mut v, "devices", if f.collection { "Unattended" } else { "Computer" }, 12.0, MEDIUM, k.dim)
-                card(k, mut v, "computers") { mut v =>
-                    let first = true
-                    for d in s.state.devices.values() {
-                        if d.is_removed || d.id == s.me || (!f.collection && d.kind != "cli") { continue }
-                        let label = if s.state.twin(d.id).is_some() { "${d.name} · ${if d.kind == "cli" { "Server" } else { "Mac app" }}" } else { d.name.clone() }
-                        pick(k, mut v, d.id, label, f.devices.contains(d.id), first, .Device { id: d.id.clone() })
-                        first = false
+        if !f.collection {
+            let at: u64 = HOURS.len()
+            for i in 0..HOURS.len() { if HOURS[i] == f.hours { at = i } }
+            line(mut v, "length", if f.ticket.is_some() { "From now" } else { "Duration" }, 12.0, MEDIUM, k.dim)
+            segments(k, mut v, "hours", HOUR_NAMES, at, |i| .Access { edit: .Hours { hours: HOURS[i] } })
+            let names = collection_names(s)
+            if !names.is_empty() {
+                line(mut v, "groups", "Collections", 12.0, MEDIUM, k.dim)
+                card(k, mut v, "group-card") { mut v =>
+                    for i in 0..names.len() {
+                        let all = members_of(s, names[i])
+                        row_button(k, mut v, "g$i", i == 0, .Access { edit: .Include { name: names[i].clone() } }) { mut v =>
+                            icon(mut v, "i", I_FILES, 16.0, k.dim)
+                            line_fill(mut v, "n", names[i], 13.0, SANS, k.ink)
+                            check(k, mut v, !all.is_empty() && !all.any({ id => !f.members.contains(id) }))
+                        }
                     }
                 }
-                segments(k, mut v, "mode", if f.collection { ["Live", "Snapshot"] } else { ["One run", "Renewable"] }, if f.snapshot || f.renewable { 1 } else { 0 }, |i| .Access { edit: .Mode { on: i == 1 } })
-            }
-            if !f.collection && (f.ticket.is_none() || f.renewable) {
-                let choices: [u64; 4] = if f.renewable { [0, 24, 168, 720] } else { [0, 1, 4, 8] }
-                let at: u64 = 0
-                for i in 0..4u64 { if choices[i] == f.hours { at = i } }
-                let labels: [str; 4] = if f.renewable { ["Keep end", "1 d", "7 d", "30 d"] } else { ["Keep end", "1 h", "4 h", "8 h"] }
-                if f.ticket.is_some() { segments(k, mut v, "hours", labels, at, |i| .Access { edit: .Hours { hours: choices[i] } }) }
-                else { segments(k, mut v, "hours", labels[1..4], at - 1, |i| .Access { edit: .Hours { hours: choices[i + 1] } }) }
-            }
-            line(mut v, "selected", "Secrets · ${f.members.len()}", 12.0, MEDIUM, k.dim)
-            card(k, mut v, "entries") { mut v =>
-                let first = true
-                for item in s.items {
-                    if item.is_trashed && !f.members.contains(item.id) { continue }
-                    pick(k, mut v, item.id, if item.note.is_empty() { item.title.clone() } else { "${item.title} · ${item.note}" }, f.members.contains(item.id), first, .Member { id: item.id.clone() })
-                    first = false
-                }
             }
         }
+        let n = f.members.len()
+        line(mut v, "selected", if n == 1 { "1 secret" } else { "$n secrets" }, 12.0, MEDIUM, k.dim)
+        secret_picks(s, mut v, f)
     }
 }

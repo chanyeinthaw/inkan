@@ -22,7 +22,7 @@
 - `State.check` says who may write what. Agents may only `add`. A change to it needs a rule in `packages/simulation/src/devices`.
 - `sync` has a device's side (`client`, `enroll`, `requests`) and the primary's (`host`). The primary is not trusted: a device checks everything it sends, and forgets an item only for a reason that it can check itself.
 - A machine has one log for both its commands and its server. The server takes in what commands on the same machine wrote.
-- `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it asks for the vault's secret, which only an extension may.
+- `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it asks for the vault's secret, which only an extension may. A session is a read that stays allowed: the owner's answer names what is in it and until when, and a command checks it with the primary on every read. A collection is written on its entries, and only the owner changes it.
 - Devices call the primary over one WebSocket for each address: `native/src/socket.rs` for native programs, `apps/extension/src/core/socket.ts` for the browser, `packages/host/src/connection.blood` on the server.
 - `logs` writes `.ndjson` files for debugging: `server`, `cli` and `keeper` in `~/.inkan/data/logs`, `app` in the apps' folders. Nothing secret goes in, see `logs.blood`.
 - `commands` is the whole program, for `apps/cli` and the Mac app. The keeper (`keeper.blood`) is the process that holds approved keys in memory.
@@ -32,5 +32,5 @@
 ## Interface
 
 - `icons` holds the icons that all apps share, taken from blob-1. `icons/app` has the app's own icon and its one-colour glyph.
-- `docs/mockups` holds the agreed designs of the iPhone app, Mac app and extension. `python3 docs/mockups/setup.py` draws them again.
+- `docs/mockups` holds the agreed designs of the iPhone app, Mac app and extension. `python3 docs/mockups/setup.py` and `approvals.py` beside it draw them again.
 - Red is only for the seal and what waits for the owner.

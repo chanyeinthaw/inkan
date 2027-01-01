@@ -193,6 +193,7 @@ extension Entry {
 /// An entry's picture: the icon of its website, a login's first letter, or what kind of entry it is.
 struct EntryTile: View {
     let entry: Entry
+    var side: CGFloat = 38
     @Environment(\.siteIcon) private var siteIcon
     @State private var picture: UIImage?
 
@@ -201,15 +202,15 @@ struct EntryTile: View {
     var body: some View {
         Group {
             switch entry.kind {
-            case .login where picture != nil: Image(uiImage: picture!).resizable().scaledToFit().clipShape(.rect(cornerRadius: 8)).padding(7)
-            case .login: Text(entry.title.prefix(1).uppercased()).fontWeight(.semibold).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
-            case .card: Icon(name: "card").foregroundStyle(Color.link)
-            case .note: Icon(name: "note").foregroundStyle(.green)
-            case .secret, .pair: Icon(name: "secrets", style: .color, side: 23)
+            case .login where picture != nil: Image(uiImage: picture!).resizable().scaledToFit().clipShape(.rect(cornerRadius: side * 0.2)).padding(side * 0.18)
+            case .login: Text(entry.title.prefix(1).uppercased()).font(.system(size: side * 0.44, weight: .semibold)).foregroundStyle(Self.colors[entry.title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.colors.count])
+            case .card: Icon(name: "card", side: side * 0.58).foregroundStyle(Color.link)
+            case .note: Icon(name: "note", side: side * 0.58).foregroundStyle(.green)
+            case .secret, .pair: Icon(name: "secrets", style: .color, side: side * 0.6)
             }
         }
-        .frame(width: 38, height: 38)
-        .background(entry.kind == .secret || entry.kind == .pair ? Color.orange.opacity(0.12) : Color.fill.opacity(0.55), in: .rect(cornerRadius: 12))
+        .frame(width: side, height: side)
+        .background(entry.kind == .secret || entry.kind == .pair ? Color.orange.opacity(0.12) : Color.fill.opacity(0.55), in: .rect(cornerRadius: side * 0.3))
         .accessibilityHidden(true)
         .task(id: entry.siteHost) {
             guard let host = entry.siteHost, let siteIcon, let file = await siteIcon(host) else { return picture = nil }

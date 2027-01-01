@@ -12,7 +12,7 @@ pub const VERSION: str = "0.0.0"
 pub enum Win { Setup, Main, Pop }
 
 @derive(Copy, Eq)
-pub enum Page { All, Logins, Cards, Notes, Secrets, Approvals, Devices, Generator, Trash, Settings }
+pub enum Page { All, Logins, Cards, Notes, Secrets, Collections, Approvals, Devices, Generator, Trash, Settings }
 
 /// Where this Mac stands.
 @derive(Copy, Eq)
@@ -22,7 +22,7 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, RemoveDevice { id: str }, ClearMade, Forget }
+pub enum Confirm { Erase { id: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -159,6 +159,8 @@ pub enum Msg {
     CopyField { field: str }
     Agents { agents: str }
     History { on: bool }
+    /// Puts the entry that shows into a collection, or takes it out.
+    InCollection { name: str }
     Restore { field: str, version: str }
     AddFile
     OpenFile { file: str, name: str }
@@ -236,6 +238,7 @@ pub fn go(mut s: App, page: Page) {
     leave(mut s)
     s.page = page
     s.selected = ""
+    if page == .Approvals && ask_now(s).is_none() { s.asking = next_ask(s, "") }
     if page == .Generator { ask_for(mut s, .PastMade) }
     if page == .Settings {
         ask_for(mut s, .Serving)
@@ -324,7 +327,10 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             settle(mut s)
             if outcome != .Revoked && s.asking == id { s.asking = next_ask(s, id) }
         },
-        .AccessSaved => s.access = .None,
+        .AccessSaved { name } => {
+            s.access = .None
+            if s.page == .Collections && collection_names(s).contains(name) { s.access = .Some(access_group(s, name)) }
+        },
         .Answered { id } => s.settling.retain { x => x.id != id },
         .Unsettled { ask } => {
             s.settling.retain { x => x.id != ask.id() }
@@ -455,6 +461,11 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .CopyField { field } => if !is_busy(s) { ask_for(mut s, .CopyField { entry: s.selected.clone(), title: title_now(s), field: field.clone() }) },
         .Agents { agents } => ask_for(mut s, .SetAgents { id: s.selected.clone(), title: title_now(s), agents: agents.clone() }),
         .History { on } => s.in_history = on,
+        .InCollection { name } => if !is_busy(s) {
+            let form = access_group(s, name)
+            flip_id(mut form.members, s.selected)
+            ask_for(mut s, .SaveAccess { form })
+        },
         .Restore { field, version } => ask_for(mut s, .Restore { id: s.selected.clone(), field: field.clone(), version: version.clone() }),
         .AddFile => s.wishes.push(.PickFile { entry: s.selected.clone() }),
         .OpenFile { file, name } => if !is_busy(s) { ask_for(mut s, .OpenFile { id: s.selected.clone(), file: file.clone(), name: name.clone() }) },
@@ -539,6 +550,7 @@ priv fn confirmed(mut s: App) {
             ask_for(mut s, .Erase { id: id.clone() })
             s.selected = ""
         },
+        .Some(.DeleteCollection { name }) => ask_for(mut s, .SaveAccess { form: Access { members: [], ..access_group(s, name) } }),
         .Some(.ClearMade) => ask_for(mut s, .ClearMade),
         .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
         .Some(.Forget) => ask_for(mut s, .Forget),
@@ -600,6 +612,7 @@ priv fn close_on_press(mut v: ui.View<Msg>) {
 priv fn detail(s: App, mut v: ui.View<Msg>) {
     match s.page {
         .Approvals => ask_detail(s, mut v),
+        .Collections => if s.access is .Some(f) { access_draw(s, mut v, f) },
         .Devices => device_detail(s, mut v),
         .Generator => maker_draw(s, mut v),
         .Settings => settings_draw(s, mut v),
@@ -626,6 +639,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
     let (title, yes) = match what {
         .ClearMade => ("Clear the history?", "Clear"),
         .Erase { id } => ("Delete ${entry_title(s.state, id)} for good?", "Delete"),
+        .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
         .Forget => ("Forget this vault on this Mac?", "Forget"),
     }

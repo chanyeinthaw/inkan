@@ -10,6 +10,7 @@ pub const ICONS: u8 = 20u8
 
 // Code points of `apps/mac/icons.ttf`, as `scripts/icon-font.py` prints them.
 pub const I_DEVICES: u32 = 0xf103
+pub const I_FILES: u32 = 0xf105
 pub const I_LAPTOP: u32 = 0xf108
 pub const I_SEARCH: u32 = 0xf10e
 pub const I_SECRETS: u32 = 0xf10f
@@ -215,6 +216,20 @@ pub fn fact(k: Look, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, v
         line(mut v, "n", name, 13.0, SANS, k.ink)
         line_end(mut v, "v", value, if face == MONO { 12.0 } else { 13.0 }, face, k.dim)
     }
+}
+
+/// Two lines that take the room there is: what something is, and under it what else to know.
+pub fn titled(k: Look, mut v: ui.View<Msg>, title: str, note: str) {
+    v.col("titled", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+        line_fill(mut v, "t", title, 13.0, MEDIUM, k.ink)
+        if !note.is_empty() { line_fill(mut v, "n", note, 12.0, SANS, k.dim) }
+    }
+}
+
+/// Whether something is chosen.
+pub fn check(k: Look, mut v: ui.View<Msg>, on: bool) {
+    let st = v.style(ui.Style { radius: 9.5, bg: if on { .Some(k.button) } else { .None }, border: .Some(if on { k.button } else { k.edge }), border_w: 1.5 })
+    v.row("check", ui.Box { style: st, w: px(19.0), h: px(19.0), align: .Center, justify: .Center }) { mut v => if on { icon(mut v, "i", I_CHECK, 12.0, k.button_ink) } }
 }
 
 /// The words over a card.

@@ -169,16 +169,16 @@ nonisolated struct Core: Sendable {
         try await run("request.answer", ["id": id, "is_approved": true, "hours": hours, "members": members, "keys": keys])
     }
 
-    func createSession(title: String, device: String, members: [String], renewable: Bool, hours: Int, keys: String) async throws {
-        try await run("session.create", ["title": title, "device": device, "members": members, "renewable": renewable, "hours": hours, "keys": keys])
+    func createSession(title: String, device: String, members: [String], hours: Int, keys: String) async throws {
+        try await run("session.create", ["title": title, "device": device, "members": members, "hours": hours, "keys": keys])
     }
 
     func editSession(_ request: Request, members: [String], hours: Int, keys: String) async throws {
         try await run("session.edit", ["id": request.id, "revision": request.answeredAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }, "members": members, "hours": hours, "keys": keys])
     }
 
-    func setCollection(_ name: String, members: [String], devices: [String], snapshot: Bool, keys: String) async throws {
-        try await run("collection.set", ["name": name, "members": members, "devices": devices, "snapshot": snapshot, "keys": keys])
+    func setCollection(_ name: String, members: [String], devices: [String], keys: String) async throws {
+        try await run("collection.set", ["name": name, "members": members, "devices": devices, "keys": keys])
     }
 
     func deny(_ id: String) async throws { try await run("request.answer", ["id": id, "is_approved": false, "hours": 0]) }

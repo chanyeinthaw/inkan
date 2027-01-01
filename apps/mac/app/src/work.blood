@@ -117,7 +117,7 @@ pub enum News {
     /// The owner said yes, so an answer shows before the primary has it.
     Settled { id: str, outcome: sync.Outcome, hours: u64 }
     /// The primary has the answer, or it did not work and `ask` still waits.
-    AccessSaved
+    AccessSaved { name: str }
     Answered { id: str }
     Unsettled { ask: Ask }
     /// What is left of the job goes on behind the owner's back.
@@ -353,20 +353,25 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .SaveAccess { form } => {
             let (s, me) = (vault.load()?, need_me()?)
-            let reason = if form.collection && !form.devices.is_empty() { "grant unattended access to ${form.members.len()} entries on ${form.devices.len()} devices" } else { "save ${form.title}" }
+            let n = form.members.len()
+            let secrets = if n == 1 { "1 secret" } else { "$n secrets" }
+            let computers = std.text.join([x.name.clone() for id in form.devices if s.devices.get_view(id) is .Some(x)], ", ")
+            let reason = if form.collection { if n == 0 { "delete ${form.title}" } else if form.devices.is_empty() { "save ${form.title}" } else { "let $computers read $secrets without asking" } }
+                else if form.ticket.is_some() { if form.hours == 0 { "change ${form.title} to $secrets" } else { "change ${form.title} to $secrets for ${length_of(form.hours)}" } }
+                else { "give $computers $secrets for ${length_of(form.hours)}" }
             let keys = keys_for(s, me, reason)?
             if form.collection {
-                s.set_collection(me, keys, vault.Collection { name: form.title.trim(), devices: form.devices.clone() }, form.members, form.snapshot)?
+                s.set_collection(me, keys, vault.Collection { name: form.title.trim(), devices: form.devices.clone() }, form.members)?
                 wrote(d, s)?
             } else if form.ticket is .Some(t) {
                 sync.edit_session(mut s, me, keys, t, approval.session_reads(s, form.members, t.request.reads)?, form.hours)?
             } else {
                 let .Some(device) = form.devices.get_cloned(0) else { fail vault.problem("Choose a computer") }
-                let p = approval.invite(s, me, device, form.title.trim(), approval.session_reads(s, form.members, [])?, form.renewable)?
+                let p = approval.invite(s, me, device, form.title.trim(), approval.session_reads(s, form.members, [])?, form.hours)?
                 let _ = sync.send_request(mut s, me, p)?
                 sync.approve_request(mut s, me, keys, p.request, form.hours)?
             }
-            tell(d, .AccessSaved)
+            tell(d, .AccessSaved { name: form.title.trim() })
             tell_asks(d, mut s, me)?
         },
         .SetAgents { id, title, agents } => {
@@ -419,8 +424,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             if r.is_session() || r.want == "expand" { r.reads.retain { x => !ask.omitted.contains(x.entry) } }
             let keys: Option<vault.Keys> = .None
             if hours.is_some() {
-                let reason = if r.want == "write" { "let ${ask.device} change ${ask.title}" } else { "give ${ask.title} to ${ask.device}" }
-                keys = .Some(keys_for(s, me, reason)?)
+                keys = .Some(keys_for(s, me, reason_of(ask, hours ?? 0))?)
             }
             tell(d, .Settled { id: r.id.clone(), outcome: if hours.is_some() { .Approved } else { .Denied }, hours: hours ?? 0 })
             tell(d, .Freed)

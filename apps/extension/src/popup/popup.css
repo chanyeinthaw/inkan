@@ -915,12 +915,6 @@ button.line:hover {
 
 /* ---- Entries in full ---- */
 
-.long {
-  padding: 0 16px 14px;
-  overflow-wrap: anywhere;
-  user-select: text;
-  white-space: pre-wrap;
-}
 
 .v.mono {
   color: var(--ink);
@@ -1032,4 +1026,21 @@ body.page main {
   max-width: 560px;
   height: 100vh;
   margin: 0 auto;
+}
+
+.line > span.named,
+.named {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+  padding: 5px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+a:has(> .named) {
+  color: var(--ink);
+  text-decoration: none;
 }

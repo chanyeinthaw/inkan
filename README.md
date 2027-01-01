@@ -40,13 +40,13 @@ inkan session end
 unset INKAN_SESSION
 ```
 
-Start and add wait for approval. You can name individual entries instead of a collection. The owner can approve a subset, change membership or end the session in the app. Adding secrets keeps the original deadline. Collection changes and new field versions need a separate approval. Each session read checks with the primary. A command outside the selected scope fails.
+Start and add wait for approval. You can name entries instead of a collection. If the command is stopped while it waits, run it again within an hour: it takes the answer that came meanwhile. The owner can approve a part of the request, change the secrets later or end the session in an app. Adding secrets keeps the deadline. When a value has changed since the approval, the next read asks for the new one. Each read checks with the primary. In a session, a command can read what is in it and what is unattended for that computer, and nothing else.
 
-Start prints only the path of a private file. Pass that path in `INKAN_SESSION` to chosen subagents on the same device. Any process that can read the file and use that device’s Inkan account can use the session. Keep it out of source control and chat.
+Start prints only the path of a private file. Pass that path in `INKAN_SESSION` to chosen subagents on the same device. Any process that can read the file and use that device's Inkan account can use the session. Keep it out of source control and chat.
 
-An ephemeral session ends at expiry or when the local keeper stops. Use `--renewable` for work that spans restarts. The owner can renew it before expiry. To prepare a machine in advance, create a session for that computer in the app, run `inkan session list` there and use `inkan session claim ID` to get its file path.
+A session is an hour long unless you ask for more with `--for`, such as `--for 8h` or `--for 7d`, up to 30 days. The owner decides, and can make it longer later. One of a day or more survives a restart: its key is in the file. That of a shorter one is only in memory. To prepare a computer in advance, start a session for it in the app, run `inkan session list` there and use `inkan session claim ID` to get its file.
 
-**Unattended** lets a service read without asking. A live grant follows collection membership. A snapshot grants direct access to the current entries, which you can remove individually. Administrators on that computer can read unattended secrets. Ending access cannot retract values or keys already copied. Rotate secrets if needed.
+**Unattended** lets a service read without asking, either one entry or a whole collection. What you add to a collection later can be read too, and what you take out cannot. Administrators on that computer can read unattended secrets. Ending access cannot take back values or keys that were copied already. Change those secrets if needed.
 
 If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase.
 

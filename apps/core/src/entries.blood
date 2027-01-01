@@ -211,11 +211,11 @@ priv fn match_page(q: Page) -> Matches needs { vault.Log } fails { vault.Problem
 }
 
 @derive(std.Json)
-priv struct SetCollection { priv name: str, priv members: Vec<str>, priv devices: Vec<str>, priv snapshot: bool, priv keys: str }
+priv struct SetCollection { priv name: str, priv members: Vec<str>, priv devices: Vec<str>, priv keys: str }
 
 priv fn set_collection(q: SetCollection) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    s.set_collection(me, keys_of(s, me, q.keys)?, vault.Collection { name: q.name.clone(), devices: q.devices.clone() }, q.members, q.snapshot)?
+    s.set_collection(me, keys_of(s, me, q.keys)?, vault.Collection { name: q.name.clone(), devices: q.devices.clone() }, q.members)?
     Nothing {}
 }

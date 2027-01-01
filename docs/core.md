@@ -57,7 +57,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
 | `entry.trash`, `entry.untrash`, `entry.erase` | `id` | `{}` |
-| `collection.set` | `name`, `members`, `devices`, `snapshot`, `keys` | `{}` replaces collection membership and live access. Snapshot copies grants to each member directly |
+| `collection.set` | `name`, `members`, `devices`, `keys` | `{}`. Replaces what is in a collection and which devices may read all of it by themselves. Devices that were removed are left out. Without `members` it is gone |
 | `entry.agents` | `id`, `agents`, `keys` | `{}` |
 | `entry.history` | `id` | `{ versions: [{ id, field, at, device, open?, is_current, is_conflict }] }`, the latest first |
 | `entry.rollback` | `id`, `field`, `version` | `{}`. Also settles a conflict |
@@ -106,8 +106,8 @@ Entry = {
 | `request.values` ⇅ | `id`, `keys` | `{ values: [{ name, value }] }`, what a `write` request would write |
 | `request.answer` ⇅ | `id`, `is_approved`, `hours`, `members?`, `keys?` | `{}`. Approving needs `keys`. Supply selected entry IDs for a partial session approval |
 | `request.revoke` ⇅ | `id` | `{}` |
-| `session.create` ⇅ | `title`, `device`, `members`, `renewable`, `hours`, `keys` | `{ id }` for the target CLI to claim |
-| `session.edit` ⇅ | `id`, `revision`, `members`, `hours`, `keys` | `{}`. Pass the last `answered_at` as revision. Zero hours keeps the deadline. Positive hours renew a renewable session |
+| `session.create` ⇅ | `title`, `device`, `members`, `hours`, `keys` | `{ id }` for the target CLI to claim |
+| `session.edit` ⇅ | `id`, `revision`, `members`, `hours`, `keys` | `{}`. Pass the last `answered_at` as revision. Fields of `members` are taken as they are now. 0 hours keeps the deadline, and others count from now |
 | `session.manage` | `end` | Signed extension request for the Mac bridge. Empty lists sessions, otherwise supply the ID to end |
 
 ```
@@ -118,7 +118,7 @@ Request = {
 }
 ```
 
-For `session` and `renewable`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
+For `session`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
 
 ### Devices
 

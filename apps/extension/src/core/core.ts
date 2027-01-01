@@ -71,7 +71,7 @@ export const Request = Schema.Struct({
   device: Schema.String,
   at: Schema.Finite,
   command: Schema.String,
-  want: Schema.Literals(['read', 'write', 'vault', 'session', 'renewable', 'expand']),
+  want: Schema.Literals(['read', 'write', 'vault', 'session', 'expand']),
   titles: Schema.Array(Schema.String),
   state: Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired']),
   until: Schema.optional(Schema.Finite),

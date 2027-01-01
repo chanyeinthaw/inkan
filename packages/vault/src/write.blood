@@ -232,6 +232,7 @@ priv fn State.grant_devices(mut s: State, me: Me, keys: Keys, e: Entry, devices:
     let entry = e.id
     for device in devices {
         let .Some(d) = s.devices.get_cloned(device) else { fail problem("This device is not in the vault") }
+        if d.is_removed { continue }
         for name in e.fields.keys() {
             let .Some(f) = e.fields.get_view(name) else { continue }
             let .Some(v) = f.current() else { continue }
@@ -243,25 +244,21 @@ priv fn State.grant_devices(mut s: State, me: Me, keys: Keys, e: Entry, devices:
     }
 }
 
-pub fn State.set_collection(mut s: State, me: Me, keys: Keys, c: Collection, members: Vec<str>, snapshot: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+/// Says what is in a collection and which devices may read all of it by themselves. Without members it is gone.
+pub fn State.set_collection(mut s: State, me: Me, keys: Keys, c: Collection, members: Vec<str>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     if c.name.trim().is_empty() { fail problem("Choose a collection name") }
     for id in members { if !s.entries.contains(id) { fail problem("An entry was removed") } }
+    // A device that was removed since does not come back with it.
+    let kept = Collection { name: c.name.clone(), devices: [d.clone() for d in c.devices if s.devices.get_view(d) is .Some(x) && !x.is_removed] }
     for id in s.entries.keys() {
         let .Some(e) = s.entries.get_cloned(id) else { continue }
         let list = e.collections()
         let included = members.contains(id)
-        if !included && !list.any({ x => x.name == c.name }) { continue }
-        list.retain { x => x.name != c.name }
+        if !included && !list.any({ x => x.name == kept.name }) { continue }
+        list.retain { x => x.name != kept.name }
         if included {
-            if snapshot {
-                let direct = unattended(e.open("agents"))
-                for d in c.devices { if !direct.contains(d) { direct.push(d.clone()) } }
-                if !direct.is_empty() { s.set_agents(me, keys, id, "unattended:${std.text.join(direct, ",")}")? }
-                list.push(Collection { name: c.name.clone() })
-            } else {
-                s.grant_devices(me, keys, e, c.devices)?
-                list.push(c.clone())
-            }
+            s.grant_devices(me, keys, e, kept.devices)?
+            list.push(kept.clone())
         }
         let text = std.json.encode(list)
         if text != e.open("collections") { s.set(me, id, Text { field: "collections", text })? }

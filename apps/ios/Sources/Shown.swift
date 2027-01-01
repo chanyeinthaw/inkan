@@ -18,10 +18,14 @@ struct Shown {
     }
 
     /// Moves a request from those that wait to where it belongs once it is answered.
-    mutating func answer(_ id: String, _ state: Request.State, hours: Int = 0) {
+    mutating func answer(_ id: String, _ state: Request.State, hours: Int = 0, members: [String]? = nil) {
         guard let at = requests.waiting.firstIndex(where: { $0.id == id }) else { return }
         var request = requests.waiting.remove(at: at)
         (request.state, request.answeredAt, request.hours) = (state, .now, hours)
+        if let members {
+            request.members = members
+            request.reads = request.reads?.filter { members.contains($0.entry) }
+        }
         if state == .approved, hours > 0 {
             request.until = .now.addingTimeInterval(Double(hours) * 3600)
             requests.sessions.insert(request, at: 0)

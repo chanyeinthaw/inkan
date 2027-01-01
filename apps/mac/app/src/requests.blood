@@ -1,6 +1,8 @@
 /// Requests, as this Mac shows them.
 namespace app
 
+pub struct Detail { pub entry: str, pub title: str, pub fields: Vec<str> }
+
 /// A request, whose device is verified. `command`, `folder` and `site` are what that device says.
 pub struct Ask {
     pub ticket: sync.Ticket
@@ -9,7 +11,8 @@ pub struct Ask {
     pub device: str
     pub kind: str
     pub omitted: Vec<str> = []
-    pub details: Vec<(str, str)> = []
+    /// What it would read: each entry, its title, and the names of the fields.
+    pub details: Vec<Detail> = []
     pub hours: u64
 }
 
@@ -22,20 +25,37 @@ pub fn ask_of(s: vault.State, ticket: sync.Ticket) -> Ask {
     let entries: Vec<str> = [x.entry.clone() for x in r.reads]
     for w in r.writes { entries.push(w.entry.clone()) }
     let titles: Vec<str> = []
-    let hours: u64 = if r.want == "renewable" { 168 } else if r.is_session() { 1 } else { 0 }
+    let hours: u64 = if r.is_session() { std.num.max(r.hours, 1) } else { 0 }
     for id in entries {
         let .Some(e) = s.entries.get_view(id) else { continue }
         let title = e.open("title")
         if !titles.contains(title) { titles.push(title) }
     }
-    let details: Vec<(str, str)> = []
+    let details: Vec<Detail> = []
     for x in r.reads {
-        let name = if s.entries.get_view(x.entry) is .Some(e) { e.open("title") } else { "Removed" }
-        details.push((x.entry.clone(), "$name · ${field_label(x.field)}"))
+        let is_there = false
+        for d in mut details { if d.entry == x.entry { d.fields.push(field_label(x.field)); is_there = true } }
+        if !is_there { details.push(Detail { entry: x.entry.clone(), title: if s.entries.get_view(x.entry) is .Some(e) { e.open("title") } else { "Removed" }, fields: [field_label(x.field)] }) }
     }
     let title = if r.is_session() || r.want == "expand" { r.command.clone() } else if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else if titles.len() > 3 { "${titles.len()} entries" } else { std.text.join(titles, ", ") }
     let (device, kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
     Ask { ticket: ticket.clone(), title, device, kind, hours, details }
+}
+
+/// What approving does, for Touch ID. A session's name is what the agent calls it, so what it gives comes first.
+pub fn reason_of(a: Ask, hours: u64) -> str {
+    let r = a.ticket.request
+    let n = a.details.len() - a.omitted.len()
+    let secrets = if n == 1 { "1 secret" } else { "$n secrets" }
+    if r.want == "expand" { return "add $secrets to ${a.title} on ${a.device}" }
+    if r.is_session() { return "give ${a.device} $secrets for ${length_of(hours)}, for ${a.title}" }
+    if r.want == "write" { "let ${a.device} change ${a.title}" } else { "give ${a.title} to ${a.device}" }
+}
+
+/// Hours as the owner reads them.
+pub fn length_of(hours: u64) -> str {
+    if hours % 24 != 0 { return if hours == 1 { "1 hour" } else { "$hours hours" } }
+    if hours == 24 { "1 day" } else { "${hours / 24} days" }
 }
 
 /// The names of the fields that a request wants to change.

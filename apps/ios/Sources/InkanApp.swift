@@ -4,7 +4,7 @@ import SwiftUI
 @Observable
 final class Navigator {
     enum Place { case vault, approvals, more }
-    enum Page: Hashable { case entry(String), history(String), devices, generator, unattended, generatorHistory, trash, settings, backup, importing }
+    enum Page: Hashable { case entry(String), history(String), session(String), collection(String), devices, generator, unattended, generatorHistory, trash, settings, backup, importing }
 
     var place = Place.vault
     var paths: [Place: [Page]] = [:]

@@ -9,7 +9,7 @@ priv enum Order {
     Unlock { token: str }
     Refresh { request: str, until: i64 }
     Keep { request: str, until: i64, token: str, secret: str }
-    Pending { reads: Vec<approval.Read>, writes: Vec<str> }
+    Pending { like: approval.Request }
     Hold { pending: approval.Pending, link: str }
     Drop { request: str }
 }
@@ -28,12 +28,23 @@ priv const IDLE_MS: i64 = 600_000
 
 priv fn socket_path(dir: str) -> str { "$dir/keeper.sock" }
 
-/// What a write asks for, to know the same request again. Its encrypted values differ every time.
-priv fn write_marks(r: approval.Request) -> Vec<str> { [ "${w.entry}|${w.field}" for w in r.writes ] }
+/// How long an answer to a request for a session stays useful, so that an agent whose command was stopped can run it
+/// again. An answer to a single read is not kept for longer than the question.
+priv const LATE_MS: i64 = 3_600_000
+
+priv fn Waiting.is_due(w: Waiting, now: i64) -> bool {
+    let r = w.pending.request
+    r.at + (if r.want == "read" { approval.WAIT_MS } else { LATE_MS }) > now
+}
+
+/// Whether two requests ask for the same. A session is also known by its name and folder.
+priv fn is_again(a: approval.Request, b: approval.Request) -> bool {
+    a.want == b.want && a.parent == b.parent && a.reads == b.reads && (a.want == "read" || (a.command == b.command && a.folder == b.folder))
+}
 
 priv fn Memory.answer(mut m: Memory, order: Order, now: i64) -> KeeperReply {
     m.used_at = now
-    m.waiting.retain { w => w.pending.request.at + approval.WAIT_MS > now }
+    m.waiting.retain { w => w.is_due(now) }
     let out = KeeperReply {}
     match order {
         .Unlock { token } => for k in m.kept { if !token.is_empty() && k.token == token && k.until > now { out.secret = k.secret.clone() } },
@@ -42,8 +53,8 @@ priv fn Memory.answer(mut m: Memory, order: Order, now: i64) -> KeeperReply {
             m.kept.retain { k => k.request != request }
             m.kept.push(Kept { request: request.clone(), until, token: token.clone(), secret: secret.clone() })
         },
-        .Pending { reads, writes } => for w in m.waiting {
-            if w.pending.request.reads == reads && write_marks(w.pending.request) == writes {
+        .Pending { like } => for w in m.waiting {
+            if is_again(w.pending.request, like) {
                 out.pending = .Some(w.pending.clone())
                 out.link = w.link.clone()
             }
@@ -113,7 +124,7 @@ priv layer Held.Live: Held {
     }
     fn expire(now: i64) -> bool {
         memory.with { m =>
-            m.waiting.retain { w => w.pending.request.at + approval.WAIT_MS > now }
+            m.waiting.retain { w => w.is_due(now) }
             m.kept.retain { k => k.until > now }
             m.kept.is_empty() && m.waiting.is_empty() && m.used_at + IDLE_MS < now
         }

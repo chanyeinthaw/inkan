@@ -353,6 +353,15 @@ const listView = (h: H, model: Model, view: View) => {
   )
 }
 
+/** A field's name over its value, which has the whole width and wraps. */
+const named = (h: H, label: string, value: string, isMono = false) =>
+  h.span
+    .class('named')
+    .children(h.span.class('s').children(label), h.span.class(isMono && 'mono').children(value))
+
+const field = (h: H, label: string, value: string) =>
+  h.li.key(label).class('line').children(named(h, label, value))
+
 const copyLine = (h: H, model: Model, id: string, name: string, label: string, text: string) =>
   h.li.key(name).children(
     h.button
@@ -360,8 +369,7 @@ const copyLine = (h: H, model: Model, id: string, name: string, label: string, t
       .class('line')
       .on('click', Message.Chose({ what: { id, name, is_show: false } }))
       .children(
-        h.span.children(label),
-        h.span.class('v', 't').children(text),
+        named(h, label, text),
         icon(h, model.copied === name ? 'check' : 'copy'),
       ),
   )
@@ -411,10 +419,6 @@ const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string
   const [code = '', left = ''] = model.code.split(' ')
   const shown =
     name === 'otp' && value !== undefined ? `${code.slice(0, 3)} ${code.slice(3)}` : value
-  const isLong =
-    shown !== undefined &&
-    name !== 'otp' &&
-    (shown.length + labelOf(name).length > 30 || shown.includes('\n'))
   return h.li
     .key(name)
     .class('sealed')
@@ -422,12 +426,7 @@ const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string
       h.div
         .class('line')
         .children(
-          h.span.children(labelOf(name)),
-          h.span
-            .class('v', 't', shown !== undefined && 'mono')
-            .children(
-              isLong ? '' : (shown ?? hint ?? (labelOf(name).length > 16 ? '•••' : '••••••••')),
-            ),
+          named(h, labelOf(name), shown ?? hint ?? '••••••••••', shown !== undefined),
           name === 'otp' && value !== undefined ? h.span.class('left').children(left) : null,
           iconButton(
             h,
@@ -444,7 +443,6 @@ const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string
             Message.Chose({ what: { id: entry.id, name, is_show: false } }),
           ),
         ),
-      isLong ? h.p.class('long', 'mono').children(shown) : null,
     )
 }
 
@@ -460,7 +458,9 @@ const agentsOf = ({ agents, collections }: Entry, view: View) => {
     : []
   const ids = [...new Set([...direct, ...collections.flatMap(group => group.devices)])]
   if (!ids.length) return 'Ask'
-  return `Unattended: ${ids.map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed').join(', ')}`
+  return ids
+    .map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed')
+    .join(', ')
 }
 
 const entryView = (h: H, model: Model, view: View, entry: Entry) => {
@@ -502,11 +502,11 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
           entry.username === ''
             ? null
             : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
-          brand === '' ? null : fact(h, 'Brand', brand),
+          brand === '' ? null : field(h, 'Brand', brand),
           ...[...known, ...others].map(({ name, open: hint }) =>
             sealedLine(h, model, entry, name, name.startsWith('x:') ? undefined : hint),
           ),
-          ...said.map(([label, value]) => fact(h, label, value)),
+          ...said.map(([label, value]) => field(h, label, value)),
         ),
       hasMore
         ? h.ul.class('card').children(
@@ -517,16 +517,15 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
                 .key(url)
                 .class('line')
                 .children(
-                  h.span.children('Website'),
                   /^https?:/.test(href)
                     ? h.a
                         .attrs({ href, target: '_blank', rel: 'noreferrer' })
-                        .class('v', 't')
-                        .children(address.replace(/^https?:\/\//, ''))
-                    : h.span.class('v', 't').children(address),
+                        .class('grow')
+                        .children(named(h, 'Website', address.replace(/^https?:\/\//, '')))
+                    : named(h, 'Website', address),
                 )
             }),
-            entry.tags.length === 0 ? null : fact(h, 'Tags', entry.tags.join(', ')),
+            entry.tags.length === 0 ? null : field(h, 'Tags', entry.tags.join(', ')),
             ...entry.files.map(file => fileLine(h, model, entry.id, file)),
           )
         : null,
@@ -536,6 +535,9 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
           entry.hint === '' ? null : fact(h, 'Hint', entry.hint),
           entry.added_by === undefined ? null : fact(h, 'Added by', entry.added_by),
           fact(h, 'Agents', agentsOf(entry, view)),
+          entry.collections.length === 0
+            ? null
+            : fact(h, 'Collections', entry.collections.map(({ name }) => name).join(', ')),
           fact(h, 'Changed', WHEN.format(entry.changed_at)),
         ),
       h.div.class('card').children(
@@ -793,7 +795,7 @@ const approvalsView = (h: H, model: Model, view: View) => {
     h.div.class('scroll', 'pad').children(
       view.requests.length === 0 ? h.p.class('empty').children('No requests') : null,
       group(
-        'Waiting',
+        'Requests',
         view.requests.filter(r => r.state === 'waiting'),
       ),
       group(
@@ -1161,7 +1163,7 @@ const askingView = (h: H, view: View, asking: NonNullable<View['asking']>) =>
             asking.want === 'read'
               ? h.div
                   .class('line')
-                  .children(h.span.children('Cache'), h.span.class('v').children('Once'))
+                  .children(h.span.children('Access'), h.span.class('v').children('Once'))
               : null,
           ),
       ),

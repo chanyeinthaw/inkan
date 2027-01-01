@@ -19,13 +19,20 @@ func fieldName(_ name: String) -> String {
 
 struct EntryPage: View {
     private enum Sheet: Identifiable {
-        case edit([String: String]), devices
-        var id: Bool { if case .edit = self { true } else { false } }
+        case edit([String: String]), devices, session
+        var id: Int {
+            switch self {
+            case .edit: 0
+            case .devices: 1
+            case .session: 2
+            }
+        }
     }
 
     let id: String
     @Environment(Vault.self) private var vault
     @Environment(Navigator.self) private var navigator
+    @Environment(\.openURL) private var openURL
     @State private var action = Action()
     @State private var sheet: Sheet?
     @State private var isImporting = false
@@ -42,6 +49,12 @@ struct EntryPage: View {
 
     private func page(_ entry: Entry) -> some View {
         CardPage {
+            VStack(spacing: 6) {
+                EntryTile(entry: entry, side: 72).padding(.bottom, 6)
+                Text(entry.title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                if let about = entry.siteHost ?? (entry.key.isEmpty ? nil : entry.key) { Text(about).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            quick(entry)
             if !entry.conflicts.isEmpty {
                 Card { ForEach(entry.conflicts, id: \.self) { field in link(entry, "Conflict", fieldName(field), dot: true) } }
             }
@@ -51,7 +64,7 @@ struct EntryPage: View {
                 if let brand = entry.fields.first(where: { $0.name == "brand" })?.open, !brand.isEmpty { open("Brand", brand) }
                 ForEach(sealed(entry), id: \.self) { field in
                     SealedLine(entry: entry, field: field)
-                    if !entry.format(field).isEmpty { Line("Format", entry.format(field)) }
+                    if !entry.format(field).isEmpty { Stacked(label: "Format", value: entry.format(field)) {} }
                 }
             }
             // Fields of one's own that have nothing to hide.
@@ -61,32 +74,36 @@ struct EntryPage: View {
                     ForEach(own, id: \.name) { field in
                         let open = field.open ?? ""
                         let value = String(open.drop { $0 != ":" }.dropFirst())
-                        Line(fieldName(field.name), open.hasPrefix("boolean:") ? (value == "true" ? "Yes" : "No") : "Linked to \(value.capitalized)")
+                        Stacked(label: fieldName(field.name), value: open.hasPrefix("boolean:") ? (value == "true" ? "Yes" : "No") : "Linked to \(value.capitalized)") {}
                     }
                 }
             }
             if !entry.urls.isEmpty || !entry.files.isEmpty || !entry.tags.isEmpty {
                 Card {
                     ForEach(entry.urls, id: \.self) { url in
-                        Line(label: "Website") { if let page = URL(string: url.contains("://") ? url : "https://\(url)") { Link(url, destination: page).tint(.secondary) } else { Text(url) } }
+                        if let page = URL(string: url.contains("://") ? url : "https://\(url)") { Link(destination: page) { Stacked(label: "Website", value: url) { Icon(name: "globe", side: 19).foregroundStyle(.secondary).frame(width: 32) } }.buttonStyle(.plain) } else { Stacked(label: "Website", value: url) {} }
                     }
-                    if !entry.tags.isEmpty { Line("Tags", entry.tags.joined(separator: ", ")) }
+                    if !entry.tags.isEmpty { Stacked(label: "Tags", value: entry.tags.joined(separator: ", ")) {} }
                     ForEach(entry.files) { fileRow(entry, $0) }
                 }
             }
             Card {
-                if let device = entry.addedBy { Line("Added by", device) }
                 AgentsLine(entry: entry, action: action) { sheet = .devices }
-                link(entry, "History", entry.versions.formatted())
+                if entry.hasSecret, !vault.entries.collectionNames.isEmpty { CollectionsLine(entry: entry, action: action) }
+                link(entry, "History", entry.versions.formatted(), icon: "schedules")
             }
+            if let device = entry.addedBy { Text("Added by \(device)").font(.footnote).foregroundStyle(.secondary) }
         }
         .acting(action)
         .navigationTitle(entry.title)
+        // The page has it in large.
+        .toolbar(removing: .title)
         .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { Menu { menu(entry) } label: { IconLabel(name: "Actions", icon: "dots") } } } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .edit(let values): EntryForm(entry: entry, values: values)
             case .devices: UnattendedSheet(entry: entry)
+            case .session: SecretPicker(.newSession(name: "", members: [entry.id]))
             }
         }
         .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item]) { picked in
@@ -111,15 +128,32 @@ struct EntryPage: View {
     }
 
     private func open(_ label: String, _ value: String) -> some View {
-        Line(label: label) {
-            Text(value).textSelection(.enabled)
-            CopyButton(label: label) { value }
+        Stacked(label: label, value: value) { CopyButton(label: label) { value } }
+    }
+
+    /// What people do most with it, in reach at once.
+    private func quick(_ entry: Entry) -> some View {
+        HStack(spacing: 10) {
+            if vault.keys.isHere, !entry.isTrashed {
+                ForEach(entry.copied.filter { !$0.hasPrefix("part:") }.prefix(2), id: \.self) { field in
+                    QuickButton(label: fieldName(field), icon: "copy") {
+                        let value = try await vault.read(entry.id, [field], reason: "Copy \(fieldName(field))")[field] ?? ""
+                        copyText(field == "otp" ? try await vault.core.code(value).code : value)
+                        return true
+                    }
+                }
+            }
+            if !entry.key.isEmpty { QuickButton(label: "Key", icon: "copy") { copyText(entry.key); return true } } else if !entry.username.isEmpty, !entry.copied.contains("otp") {
+                QuickButton(label: "Username", icon: "copy") { copyText(entry.username); return true }
+            }
+            if let page = entry.page { QuickButton(label: "Open", icon: "globe") { openURL(page); return false } }
+            if entry.kind == .secret || entry.kind == .pair, vault.keys.isHere, !entry.isTrashed { QuickButton(label: "Session", icon: "stamp") { sheet = .session; return false } }
         }
     }
 
-    private func link(_ entry: Entry, _ label: String, _ value: String, dot: Bool = false) -> some View {
+    private func link(_ entry: Entry, _ label: String, _ value: String, icon: String? = nil, dot: Bool = false) -> some View {
         NavigationLink(value: Navigator.Page.history(entry.id)) {
-            Line(label: label) {
+            Line(label: label, icon: icon) {
                 if dot { Circle().fill(Color.seal).frame(width: 9, height: 9) }
                 Text(value)
                 Icon(name: "chev", side: 17)
@@ -162,6 +196,56 @@ extension Core {
     }
 }
 
+/// A field: its name over its value, which has the whole width and wraps, and what to do with it beside them.
+struct Stacked<End: View>: View {
+    let label: String
+    let value: String
+    var isMono = false
+    @ViewBuilder let end: End
+
+    var body: some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.footnote).foregroundStyle(.secondary)
+                Text(value).font(isMono ? .callout.monospaced() : .body).multilineTextAlignment(.leading).textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            end
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 60)
+        .contentShape(.rect)
+    }
+}
+
+/// A large button over an entry's fields. Its work says whether it copied, which shows as a check for a moment.
+private struct QuickButton: View {
+    let label: String
+    let icon: String
+    let work: () async throws -> Bool
+    @State private var action = Action()
+    @State private var copies = 0
+    @State private var isDone = false
+
+    var body: some View {
+        Button { action.run { if try await work() { (isDone, copies) = (true, copies + 1) } } } label: {
+            VStack(spacing: 5) {
+                Icon(name: isDone ? "check" : icon, side: 23)
+                Text(label).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity).frame(height: 66)
+            .background(Color.fill, in: .rect(cornerRadius: 18)).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .acting(action)
+        .sensoryFeedback(.success, trigger: copies)
+        .task(id: copies) {
+            guard copies > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { isDone = false }
+        }
+    }
+}
+
 /// Shows a check for a moment after it copied.
 struct CopyButton: View {
     let label: String
@@ -198,18 +282,21 @@ struct SealedLine: View {
     private var label: String { fieldName(field) }
     /// What anyone may see of the value, such as a card's last digits. Of a field of one's own that is only its kind.
     private var hint: String? { field.hasPrefix("x:") ? nil : entry.fields.first { $0.name == field }?.open }
-    private var isLong: Bool { value.map { $0.count + label.count > 24 || $0.contains("\n") } == true && field != "otp" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Line(label: label) {
-                if field == "otp", let value { CodeText(address: value) } else if !isLong {
-                    if let value { Text(value).font(.callout.monospaced()).foregroundStyle(.primary) } else { Text(hint ?? (label.count > 16 ? "•••" : "•••••••••")).accessibilityLabel("Hidden") }
+        Group {
+            if field == "otp", let value {
+                HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(label).font(.footnote).foregroundStyle(.secondary)
+                        HStack { CodeText(address: value) }
+                    }
+                    Spacer(minLength: 8)
+                    if vault.keys.isHere { controls }
                 }
-                if vault.keys.isHere { controls }
-            }
-            if isLong, let value {
-                Text(value).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 14)
+                .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 60)
+            } else {
+                Stacked(label: label, value: value ?? hint ?? "••••••••••", isMono: value != nil) { if vault.keys.isHere { controls } }
             }
         }
         .acting(action)
@@ -306,7 +393,7 @@ extension Agents {
     func text(_ devices: [Device]) -> String {
         switch self {
         case .ask: "Ask"
-        case .unattended: "Unattended: \(access(devices.computers).map(\.name).joined(separator: ", "))"
+        case .unattended: access(devices.computers).map(\.name).joined(separator: ", ")
         }
     }
 }
@@ -330,9 +417,40 @@ private struct AgentsLine: View {
     }
 
     private func line(icon: Bool) -> some View {
-        Line(label: "Agents") {
+        Line(label: "Agents", icon: "stamp") {
             Text(entry.effectiveAccess.text(vault.devices))
             if icon { Icon(name: "sort", side: 17) }
+        }
+    }
+}
+
+/// The collections that an entry is in, and a menu to change that.
+private struct CollectionsLine: View {
+    let entry: Entry
+    let action: Action
+    @Environment(Vault.self) private var vault
+
+    var body: some View {
+        let names = (entry.collections ?? []).map(\.name).sorted()
+        Menu {
+            ForEach(vault.entries.collectionNames, id: \.self) { name in
+                Button { flip(name) } label: { if names.contains(name) { Label(name, systemImage: "checkmark") } else { Text(name) } }
+            }
+        } label: {
+            Line(label: "Collections", icon: "files") {
+                Text(names.isEmpty ? "None" : names.joined(separator: ", "))
+                if vault.keys.isHere { Icon(name: "sort", side: 17) }
+            }
+        }
+        .buttonStyle(.plain).disabled(!vault.keys.isHere)
+    }
+
+    private func flip(_ name: String) {
+        let members = vault.entries.members(of: name).map(\.id), devices = vault.entries.devices(of: name)
+        let isIn = members.contains(entry.id)
+        action.run {
+            try await vault.setCollection(name, members: isIn ? members.filter { $0 != entry.id } : members + [entry.id], devices: devices,
+                                          reason: isIn ? "Take \(entry.title) out of \(name)" : "Add \(entry.title) to \(name)")
         }
     }
 }

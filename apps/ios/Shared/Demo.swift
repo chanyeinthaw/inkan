@@ -152,16 +152,10 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             let group = text("name")
             let members = input["members"] as? [String] ?? []
             let targets = input["devices"] as? [String] ?? []
-            let snapshot = input["snapshot"] as? Bool == true
             for i in stored.indices {
                 var list = (stored[i].entry.collections ?? []).filter { $0.name != group }
                 if members.contains(stored[i].entry.id) {
-                    list.append(SecretCollection(name: group, devices: snapshot ? [] : targets))
-                    if snapshot && !targets.isEmpty {
-                        var ids = targets
-                        if case .unattended(let old) = stored[i].entry.agents { ids += old }
-                        stored[i].entry.agents = .unattended(Array(Set(ids)))
-                    }
+                    list.append(SecretCollection(name: group, devices: targets))
                 }
                 stored[i].entry.collections = list
             }
@@ -171,8 +165,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             let hours = input["hours"] as? Int ?? 0
             if name == "session.create" {
                 let device = devices.first { $0.id == text("device") }?.name ?? ""
-                let want: Request.Want = input["renewable"] as? Bool == true ? .renewable : .session
-                requests.sessions.insert(Request(id: Self.id(), device: device, deviceKind: .cli, at: .now, want: want, members: members, titles: titles, fields: [], command: text("title"), folder: "", site: "", hours: hours, state: .approved, until: .now.addingTimeInterval(Double(hours) * 3600), answeredAt: .now), at: 0)
+                requests.sessions.insert(Request(id: Self.id(), device: device, deviceKind: .cli, at: .now, want: .session, members: members, titles: titles, fields: [], command: text("title"), folder: "", site: "", hours: hours, state: .approved, until: .now.addingTimeInterval(Double(hours) * 3600), answeredAt: .now), at: 0)
             } else if let i = requests.sessions.firstIndex(where: { $0.id == id }) {
                 requests.sessions[i].members = members
                 requests.sessions[i].titles = titles
@@ -331,15 +324,21 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         files[file.id] = codes
         stored[0].entry.files = [file]
 
-        func request(_ title: String, _ device: String, _ kind: DeviceKind, want: Request.Want = .read, minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
-            Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, members: stored.filter { $0.entry.title == title }.map { $0.entry.id }, titles: [title], entry: stored.first { $0.entry.title == title }?.entry.id, fields: kind == .extension ? ["password"] : ["value"],
-                    command: kind == .cli ? "wrangler deploy" : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
+        for (name, titles, devices) in [("Deploy", ["Cloudflare API token", "AWS"], ["d2"]), ("Local", ["Postgres"], [])] {
+            for at in stored.indices where titles.contains(stored[at].entry.title) { stored[at].entry.collections = (stored[at].entry.collections ?? []) + [SecretCollection(name: name, devices: devices)] }
+        }
+        func request(_ titles: [String], _ device: String, _ kind: DeviceKind, want: Request.Want = .read, name: String = "wrangler deploy", minutes: Double, hours: Int = 0, state: Request.State = .approved, left: Double? = nil) -> Request {
+            let members = titles.compactMap { title in stored.first { $0.entry.title == title }?.entry }
+            let reads = members.flatMap { entry in entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("x:") }.map { Request.Read(entry: entry.id, field: $0.name) } }
+            return Request(id: Self.id(), device: device, deviceKind: kind, at: .now.addingTimeInterval(-minutes * 60), want: want, reads: want == .write ? [] : reads, members: members.map(\.id), titles: titles, entry: members.count == 1 ? members[0].id : nil, fields: kind == .extension ? ["password"] : ["value"],
+                    command: kind == .cli ? name : "", folder: kind == .cli ? "~/Projects/atlas" : "", site: kind == .extension ? "github.com" : "", hours: hours, state: state,
                     until: left.map { .now.addingTimeInterval($0 * 60) }, answeredAt: state == .waiting ? nil : .now.addingTimeInterval(-minutes * 60))
         }
         requests = Requests(
-            waiting: [request("Cloudflare API token", "silicon", .cli, want: .session, minutes: 0, hours: 1, state: .waiting), request("Postgres", "silicon", .cli, want: .write, minutes: 2, state: .waiting)],
-            sessions: [request("Postgres", "silicon", .cli, want: .renewable, minutes: 180, hours: 8, left: 300), request("GitHub", "silicon", .cli, want: .session, minutes: 20, hours: 1, left: 40)],
-            past: [request("Figma", "Chrome", .extension, minutes: 1), request("Postgres", "silicon", .cli, minutes: 2), request("Visa", "Chrome", .extension, minutes: 3, state: .denied)])
+            waiting: [request(["Cloudflare API token", "AWS", "GitHub"], "silicon", .cli, want: .session, name: "Deploy Atlas", minutes: 0, hours: 1, state: .waiting), request(["Cloudflare"], "Chrome", .extension, minutes: 1, state: .waiting), request(["Postgres"], "silicon", .cli, want: .write, name: "inkan insert services/postgres", minutes: 2, state: .waiting)],
+            sessions: [request(["Postgres", "GitHub"], "silicon", .cli, want: .session, name: "Fix checkout", minutes: 20, hours: 1, left: 40), request(["Cloudflare API token", "AWS", "Postgres"], "oxygen", .cli, want: .session, name: "Fleet", minutes: 1500, hours: 168, left: 8600)],
+            past: [request(["Figma"], "Chrome", .extension, minutes: 1), request(["Postgres"], "silicon", .cli, name: "psql", minutes: 2), request(["Visa"], "Chrome", .extension, minutes: 3, state: .denied), request(["AWS"], "silicon", .cli, want: .session, name: "Release", minutes: 1600, hours: 1, state: .revoked)])
+        requests.sessions[0].usage = [.init(entry: requests.sessions[0].members![0], at: .now.addingTimeInterval(-130))]
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true, isPrimary: false),
             Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, isPrimary: true, url: url),

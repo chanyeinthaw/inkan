@@ -17,7 +17,7 @@ pub struct Request {
     pub vault: str
     pub device: str
     pub at: i64
-    /// A single read or write, session, renewable session, expansion, or extension PIN.
+    /// `read`, `write`, `session`, `expand` for more in a session, or `vault` for the secret that an extension's PIN needs.
     pub want: str
     pub reads: Vec<Read>
     pub writes: Vec<Write>
@@ -28,9 +28,11 @@ pub struct Request {
     @std.Json(omit_empty) pub parent: str = ""
     @std.Json(omit_empty) pub issuer: str = ""
     @std.Json(omit_empty) pub delivery: str = ""
+    /// How long a session would like to be. The owner decides.
+    pub hours: u64 = 0
 }
 
-pub fn Request.is_session(r: Request) -> bool { r.want == "session" || r.want == "renewable" }
+pub fn Request.is_session(r: Request) -> bool { r.want == "session" }
 
 /// Whether this device has all the entries that a request is about.
 pub fn Request.is_known(r: Request, s: vault.State) -> bool {
@@ -56,6 +58,8 @@ pub struct Revoke { pub request: str, pub device: str }
 pub const WAIT_MS: i64 = 600_000
 /// The longest session duration.
 pub const MAX_HOURS: u64 = 720
+/// A session that is this long or longer survives a restart of its computer.
+pub const LASTING_HOURS: u64 = 24
 priv const VAULT: str = "vault"
 
 /// A request that this device made, with the secret that opens the answer.
@@ -99,11 +103,12 @@ pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, writes: Vec<Write>, c
     Pending { request, signed, secret: vault.base64(secret) }
 }
 
-pub fn invite(s: vault.State, me: vault.Me, device: str, title: str, reads: Vec<Read>, renewable: bool) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+pub fn invite(s: vault.State, me: vault.Me, device: str, title: str, reads: Vec<Read>, hours: u64) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
     let .Some(d) = s.devices.get_view(device) else { fail vault.problem("Unknown device") }
     if d.is_removed || d.kind != "cli" || reads.is_empty() { fail vault.problem("Choose a command line device and secrets") }
     let p = ask(s, me, reads, [], title, "", "")?
-    p.request.want = if renewable { "renewable" } else { "session" }
+    p.request.want = "session"
+    p.request.hours = hours
     p.request.issuer = me.device.clone()
     p.request.device = device.clone()
     let context = std.bytes.of_str("session|${s.id}|${p.request.id}|$device")
@@ -129,13 +134,13 @@ pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { cry
 /// or it is an extension's for its PIN. How agents may read an entry is never theirs to change.
 priv fn Request.is_plain(r: Request, kind: str) -> bool {
     let is_whole = match r.want {
-        "session" | "renewable" | "expand" => !r.reads.is_empty() && r.writes.is_empty() && !r.command.is_empty() && (if r.want == "expand" { vault.is_id(r.parent) } else { r.parent.is_empty() }),
+        "session" | "expand" => !r.reads.is_empty() && r.writes.is_empty() && !r.command.is_empty() && (if r.want == "expand" { vault.is_id(r.parent) } else { r.parent.is_empty() }),
         "read" => !r.reads.is_empty() && r.writes.is_empty(),
         "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "collections" || w.field == "kind" }),
         "vault" => r.reads.is_empty() && r.writes.is_empty() && kind == "extension",
         _ => false,
     }
-    is_whole && vault.is_time(r.at) && vault.is_id(r.id) && is_line(r.command) && is_line(r.folder) && is_line(r.site)
+    is_whole && r.hours <= MAX_HOURS && vault.is_time(r.at) && vault.is_id(r.id) && is_line(r.command) && is_line(r.folder) && is_line(r.site)
 }
 
 /// Text that shows as one line, without anything that could move or hide other text.
@@ -280,17 +285,23 @@ pub fn Key.open(k: Key, s: vault.State) -> str needs { crypto.Crypto } fails { v
     s.open(k.read.entry, k.read.field, v, vault.unbase64(k.key)?)?
 }
 
-/// Preserve existing field selections and versions. Only newly selected entries grant all non-file fields.
+/// What a session of `members` reads. An entry that was in it keeps its choice of fields, as they are now, and a new one
+/// brings all its secret fields but files.
 pub fn session_reads(s: vault.State, members: Vec<str>, before: Vec<Read>) -> Vec<Read> fails { vault.Problem } {
-    let reads = [x.clone() for x in before if members.contains(x.entry)]
+    let reads: Vec<Read> = []
     for id in members {
-        if !reads.any({ x => x.entry == id }) {
-            let add = reads_of(s, id, [])?
-            if add.is_empty() { fail vault.problem("This entry has no secret fields") }
-            for x in add { reads.push(x.clone()) }
-        }
+        let add = reads_of(s, id, [x.field.clone() for x in before if x.entry == id])?
+        if add.is_empty() { fail vault.problem("This entry has no secret fields") }
+        for x in add { reads.push(x.clone()) }
     }
     reads
+}
+
+/// `reads` and `more`, which replaces older versions of the same fields.
+pub fn joined_reads(reads: Vec<Read>, more: Vec<Read>) -> Vec<Read> {
+    let out = [x.clone() for x in reads if !more.any({ m => m.entry == x.entry && m.field == x.field })]
+    for m in more { out.push(m.clone()) }
+    out
 }
 
 /// A browser on the Mac can list active sessions or ask the Mac to end one with Touch ID.

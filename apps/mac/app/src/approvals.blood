@@ -60,9 +60,8 @@ pub fn ask_list(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     v.row("top", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
         link_field(s, mut v, 30.0)
-        list_add(k, mut v, .Access { edit: .New })
+        list_add(k, mut v, .Access { edit: .New { from: "" } })
     }
-    small_button(k, mut v, "collections", "Collections", .Access { edit: .Groups })
     v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
         let n: u64 = 0
         for part in 0..3u64 {
@@ -70,16 +69,27 @@ pub fn ask_list(s: App, mut v: ui.View<Msg>) {
             for a in s.asks {
                 let of: u64 = if a.is_waiting(s.now) { 0 } else if a.ticket.is_active(s.now) { 1 } else { 2 }
                 if of != part { continue }
-                if is_first { v.row_ix(1000 + part, ui.Box { w: .Fill, pad: pad(8.0, 6.0, 8.0, 4.0) }) { mut v => line(mut v, "t", match part { 0 => "Waiting", 1 => "Sessions", _ => "History" }, 12.0, MEDIUM, k.dim) } }
+                if is_first { v.row_ix(1000 + part, ui.Box { w: .Fill, pad: pad(8.0, 6.0, 8.0, 4.0) }) { mut v => line(mut v, "t", match part { 0 => "Requests", 1 => "Sessions", _ => "History" }, 12.0, MEDIUM, k.dim) } }
                 is_first = false
-                let when = if part == 1 { left(s, a.ticket.until()) } else { moment(s, a.ticket.at) }
-                list_row(k, mut v, n, device_face(a.kind), a.title, "${a.device} · $when", a.id() == s.asking, .ShowAsk { id: a.id() })
+                let note = match part { 0 => "${a.device} · ${access_name(a)}", 1 => "${a.device} · ${left(s, a.ticket.until())} left", _ => "${fate_name(s, a)} · ${moment(s, a.ticket.at)}" }
+                list_row(k, mut v, n, face_of_ask(s, a, s.pictures), a.title, note, a.id() == s.asking && s.access.is_none(), .ShowAsk { id: a.id() })
                 n += 1
             }
         }
         if n == 0 { nothing(k, mut v, "Nothing asked yet") }
+        space(mut v, "end", 1.0, 8.0)
     }
 }
+
+/// A request about one entry has that entry's square, and any other its device's.
+priv fn face_of_ask(s: App, a: Ask, pictures: Map<str, ui.ImageId>) -> Face {
+    let id = if is_grant(a) { "" } else if a.details.len() == 1 { a.details[0].entry.clone() } else if !a.ticket.request.writes.is_empty() { a.ticket.request.writes[0].entry.clone() } else { "" }
+    if id.is_empty() || !s.state.entries.contains(id) { device_face(a.kind) } else { face_with(s, id, pictures) }
+}
+
+priv fn is_grant(a: Ask) -> bool { a.ticket.request.is_session() || a.ticket.request.want == "expand" }
+
+priv fn access_name(a: Ask) -> str { match a.ticket.request.want { "session" => "Session", "expand" => "Add to session", "write" => "Change", "vault" => "PIN", _ => "Once" } }
 
 pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
     if s.access is .Some(f) { access_draw(s, mut v, f); return }
@@ -90,85 +100,108 @@ pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
 /// A request with its answer, or what became of it. It is `ask_height` tall in the popover.
 priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
     let k = s.look
-    v.row("head", ui.Box { w: .Fill, h: px(34.0), gap: 11.0, align: .Center }) { mut v =>
-        mark(k, mut v, 34.0, if is_pop { s.marks.pop } else { s.marks.main })
-        line_fill(mut v, "t", a.title, 14.5, SEMIBOLD, k.ink)
+    let r = a.ticket.request
+    v.row("head", ui.Box { w: .Fill, h: px(HEAD), gap: 11.0, align: .Center }) { mut v =>
+        tile(k, mut v, face_of_ask(s, a, if is_pop { s.pop_pictures } else { s.pictures }), 36.0)
+        v.col("t", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+            line_fill(mut v, "title", a.title, if is_pop { 14.5 } else { 17.0 }, SEMIBOLD, k.ink)
+            line_fill(mut v, "note", if r.folder.is_empty() { a.device.clone() } else { "${a.device} · ${r.folder}" }, 12.0, SANS, k.dim)
+        }
         if is_pop { icon_button(k, mut v, "x", I_X, 14.0, .ShowAsk { id: "" }) }
     }
     space(mut v, "s1", 1.0, 13.0)
     card(k, mut v, "facts") { mut v =>
-        let r = a.ticket.request
-        let facts = facts_of(a)
-        for i in 0..facts.len() { fact(k, mut v, facts[i].0, i == 0, facts[i].0, facts[i].1, if facts[i].0 == "Command" { MONO } else { SANS }) }
-        if r.is_session() || r.want == "expand" {
-            for i in 0..a.details.len() {
-                let (id, label) = a.details[i]
-                if a.is_waiting(s.now) {
-                    row_button(k, mut v, "member$i", false, .Omit { id: id.clone() }) { mut v =>
-                        line_fill(mut v, "name", label, 13.0, SANS, k.ink)
-                        if !a.omitted.contains(id) { icon(mut v, "yes", I_CHECK, 16.0, k.ink) }
-                    }
-                } else {
-                    let used = if a.ticket.is_active(s.now) { "Unused" } else { "" }
-                    for x in a.ticket.usage { if x.entry == id { used = moment(s, x.at) } }
-                    fact(k, mut v, "member$i", false, label, used, SANS)
-                }
-            }
+        let is_first = true
+        if is_pop && a.details.len() > MOST_MEMBERS { v.scroll("members", ui.Box { w: .Fill, h: px(members_height(a)) }) { mut v => members_draw(s, mut v, a, is_pop) } } else { members_draw(s, mut v, a, is_pop) }
+        is_first = a.details.is_empty()
+        for f in facts_of(s, a) {
+            fact(k, mut v, f.0, is_first, f.0, f.1, if f.0 == "Command" { MONO } else { SANS })
+            is_first = false
         }
         if !r.writes.is_empty() {
             let values = writes_now(s, a)
-            row(k, mut v, "changes", false) { mut v =>
+            row(k, mut v, "changes", is_first) { mut v =>
                 line(mut v, "n", "Changes", 13.0, SANS, k.ink)
                 line_end(mut v, "v", changed_fields(r), 13.0, SANS, k.dim)
                 if a.is_waiting(s.now) { icon_button(k, mut v, "eye", I_EYE, 16.0, if values.is_empty() { .ShowWrites } else { .HideWrites }) }
             }
             for i in 0..values.len() { fact(k, mut v, "new$i", false, field_label(values[i].name), values[i].value, MONO) }
         }
-        if !a.is_waiting(s.now) { fact(k, mut v, "Answer", false, "Answer", fate_text(s, a), SANS) }
     }
     space(mut v, "s2", 1.0, 14.0)
     if a.is_waiting(s.now) {
-        let renewable = a.ticket.request.want == "renewable"
-        let choices: [u64; 4] = if renewable { [24, 72, 168, 720] } else { [1, 4, 8, 24] }
-        let at: u64 = 4
-        for i in 0..4u64 { if choices[i] == a.hours { at = i } }
-        if a.ticket.request.is_session() {
-            segments(k, mut v, "hours", if renewable { ["1 d", "3 d", "7 d", "30 d"] } else { ["1 h", "4 h", "8 h", "24 h"] }, at, |i| .Hours { hours: choices[i] })
+        if r.is_session() {
+            let at: u64 = HOURS.len()
+            for i in 0..HOURS.len() { if HOURS[i] == a.hours { at = i } }
+            segments(k, mut v, "hours", HOUR_NAMES, at, |i| .Hours { hours: HOURS[i] })
             space(mut v, "s3", 1.0, 12.0)
         }
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            let n = a.details.len() - a.omitted.len()
             button(k, mut v, "no", "Deny", 0, .No, px(100.0), !is_busy(s), .Answer { is_approved: false })
-            button(k, mut v, "yes", if a.ticket.request.want == "expand" { "Add" } else { "Approve" }, I_FINGER, .Go, .Fill, !is_busy(s) && (a.details.is_empty() || a.details.any({ x => !a.omitted.contains(x.0) })), .Answer { is_approved: true })
+            button(k, mut v, "yes", if r.want == "expand" { "Add" } else if r.want == "read" { "Allow Once" } else if a.omitted.is_empty() { "Approve" } else { "Approve $n" }, I_FINGER, .Go, .Fill, !is_busy(s) && (!is_grant(a) || n > 0), .Answer { is_approved: true })
         }
     } else if a.ticket.is_active(s.now) {
-        v.row("acts", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-            if !is_pop { button(k, mut v, "edit", "Edit Session", 0, .No, .Hug, !is_busy(s), .Access { edit: .Edit }) }
-            button(k, mut v, "end", "End Session", 0, .No, .Hug, !is_busy(s), .Revoke { id: a.id() })
+        v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            if !is_pop { button(k, mut v, "edit", "Edit", 0, .No, .Fill, !is_busy(s), .Access { edit: .Edit }) }
+            button(k, mut v, "end", "End Session", 0, .No, .Fill, !is_busy(s), .Revoke { id: a.id() })
         }
     }
 }
+
+/// The secrets of a request, which the owner can leave out while it waits.
+priv fn members_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
+    let k = s.look
+    let is_first = true
+    for i in 0..a.details.len() {
+        let d = a.details[i]
+        let fields = std.text.join(d.fields, ", ")
+        let face = face_with(s, d.entry, if is_pop { s.pop_pictures } else { s.pictures })
+        let can_choose = is_grant(a) && a.is_waiting(s.now)
+        v.col("member$i", ui.Box { w: .Fill, h: px(MEMBER) }) { mut v =>
+            if can_choose { row_button(k, mut v, "r", is_first, .Omit { id: d.entry.clone() }) { mut v => secret_row(k, mut v, face, d.title, fields, !a.omitted.contains(d.entry)) } } else {
+                row(k, mut v, "r", is_first) { mut v =>
+                    tile(k, mut v, face, 28.0)
+                    titled(k, mut v, d.title, fields)
+                    if a.ticket.is_active(s.now) {
+                        let used = "Not used"
+                        for x in a.ticket.usage { if x.entry == d.entry { used = moment(s, x.at) } }
+                        line(mut v, "used", used, 12.0, SANS, k.dim)
+                    }
+                }
+            }
+        }
+        is_first = false
+    }
+}
+
+priv fn members_height(a: Ask) -> f32 { if a.details.len() > MOST_MEMBERS { MOST_MEMBERS.to_f64().to_f32() * MEMBER + MEMBER / 2.0 } else { a.details.len().to_f64().to_f32() * MEMBER } }
 
 /// What a request would write, while that is open.
 priv fn writes_now(s: App, a: Ask) -> Vec<Change> { match s.writes { .Some(w) => if w.entry == a.id() { w.values.clone() } else { [] }, .None => [] } }
 
-/// What a request says of itself.
-priv fn facts_of(a: Ask) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = [("Device", a.device.clone())]
+/// What else a request says of itself, and what became of it.
+priv fn facts_of(s: App, a: Ask) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
     let r = a.ticket.request
-    out.push(("Access", match r.want { "session" => "Session", "renewable" => "Renewable session", "expand" => "Add to session", "write" => "Change", "vault" => "PIN", _ => "Read once" }))
-    if !r.is_session() && r.want != "expand" && !a.ticket.request.command.is_empty() { out.push(("Command", a.ticket.request.command.clone())) }
-    if !a.ticket.request.folder.is_empty() { out.push(("Folder", a.ticket.request.folder.clone())) }
-    if !a.ticket.request.site.is_empty() { out.push(("Site", a.ticket.request.site.clone())) }
+    if !is_grant(a) {
+        out.push(("Access", access_name(a)))
+        if !r.command.is_empty() { out.push(("Command", r.command.clone())) }
+    }
+    if !r.site.is_empty() { out.push(("Site", r.site.clone())) }
+    if a.ticket.is_active(s.now) { out.push(("Time left", left(s, a.ticket.until()))) } else if !a.is_waiting(s.now) {
+        let at = if a.ticket.answered_at > 0 { a.ticket.answered_at } else { a.ticket.at }
+        out.push((fate_name(s, a), moment(s, at)))
+    }
     out
 }
 
-priv fn fate_text(s: App, a: Ask) -> str {
+priv fn fate_name(s: App, a: Ask) -> str {
     match a.ticket.outcome {
-        .Waiting => "Not answered",
-        .Denied => "Denied · ${moment(s, a.ticket.answered_at)}",
-        .Revoked => "Revoked",
-        .Expired => "Expired",
-        .Approved => if a.ticket.is_active(s.now) { "Approved · ${left(s, a.ticket.until())} left" } else { "Approved · ${moment(s, a.ticket.answered_at)}" },
+        .Waiting | .Expired => "Not answered",
+        .Denied => "Denied",
+        .Revoked => "Ended",
+        .Approved => if a.ticket.request.is_session() && !a.ticket.is_active(s.now) { "Ended" } else { "Approved" },
     }
 }
 
@@ -177,6 +210,11 @@ priv fn fate_text(s: App, a: Ask) -> str {
 priv const POP_WIDTH: f32 = 320.0
 /// A row of a card with the line over it.
 priv const ROW: f32 = 39.0
+/// The title of a request, and one of its secrets with the line over it.
+priv const HEAD: f32 = 38.0
+priv const MEMBER: f32 = 46.0
+/// With more secrets the popover scrolls them.
+priv const MOST_MEMBERS: u64 = 6
 priv const HEADING: f32 = 28.0
 priv const MOST_ROWS: u64 = 4
 /// The entries under them: how many, and how tall each is.
@@ -201,9 +239,9 @@ priv fn pop_entries(s: App) -> Vec<Item> {
 pub fn pop_size(s: App) -> ui.Size {
     let inside = if ask_now(s) is .Some(a) {
         let writes = if a.ticket.request.writes.is_empty() { 0u64 } else { 1 + writes_now(s, a).len() }
-        let facts = facts_of(a).len() + (if a.ticket.request.is_session() || a.ticket.request.want == "expand" { a.details.len() } else { 0 }) + writes + (if a.is_waiting(s.now) { 0u64 } else { 1u64 })
+        let facts = facts_of(s, a).len() + writes
         let foot = if !a.is_waiting(s.now) { if a.ticket.is_active(s.now) { 47.0 } else { 14.0 } } else if a.ticket.request.is_session() { 89.0 } else { 47.0 }
-        47.0 + facts.to_f64().to_f32() * ROW + 1.0 + foot
+        HEAD + 13.0 + members_height(a) + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
         let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
         34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(active_sessions(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0 + (if s.settings.serving.is_some() { 34.0 } else { 0.0 })
@@ -222,7 +260,7 @@ pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
                 if !s.link_error.is_empty() { paragraph(mut v, "wrong", s.link_error, 12.0, SANS, k.seal) }
             }
             if s.pop_search.is_empty() {
-                ask_rows(s, mut v, "Waiting", waiting_of(s), false)
+                ask_rows(s, mut v, "Requests", waiting_of(s), false)
                 ask_rows(s, mut v, "Sessions", active_sessions(s), true)
             }
             space(mut v, "gap", 1.0, 8.0)

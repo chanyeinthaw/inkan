@@ -110,7 +110,7 @@ nonisolated struct Version: Codable, Identifiable, Hashable {
 }
 
 nonisolated struct Request: Codable, Identifiable, Hashable {
-    enum Want: String, Codable { case read, write, vault, session, renewable, expand }
+    enum Want: String, Codable { case read, write, vault, session, expand }
     enum State: String, Codable { case waiting, approved, denied, revoked, expired }
 
     var id: String

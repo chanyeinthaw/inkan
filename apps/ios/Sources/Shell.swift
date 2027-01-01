@@ -43,6 +43,8 @@ struct Pages<First: View>: View {
                     switch page {
                     case .entry(let id): EntryPage(id: id)
                     case .history(let id): HistoryPage(id: id)
+                    case .session(let id): SessionPage(id: id)
+                    case .collection(let name): CollectionPage(name: name)
                     case .devices: DevicesPage()
                     case .generator: GeneratorPage()
                     case .generatorHistory: GeneratorHistoryPage()

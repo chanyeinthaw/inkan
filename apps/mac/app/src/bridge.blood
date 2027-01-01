@@ -139,7 +139,7 @@ priv fn manage_sessions(news: std.sync.Channel<News>, signed: vault.Signed) -> R
     for t in sync.tickets(mut s, me)? {
         if t.request.is_session() && t.is_active(vault.now()) {
             let a = ask_of(s, t)
-            rows.push(SessionRow { id: a.id(), command: a.title.clone(), device: a.device.clone(), at: t.at, until: t.until(), want: t.request.want.clone(), titles: [x.1.clone() for x in a.details] })
+            rows.push(SessionRow { id: a.id(), command: a.title.clone(), device: a.device.clone(), at: t.at, until: t.until(), want: t.request.want.clone(), titles: [x.title.clone() for x in a.details] })
         }
     }
     Reply { sessions: .Some(rows) }

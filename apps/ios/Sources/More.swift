@@ -68,7 +68,7 @@ struct UnattendedPage: View {
         .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !devices.isEmpty {
-                EntryFilters(selection: $selected, options: devices.map { ($0.id, $0.name) })
+                PillTabs(selection: $selected, options: [(nil, "All")] + devices.map { ($0.id, $0.name) })
                     .background { Color.page.ignoresSafeArea(edges: .top) }
             }
         }

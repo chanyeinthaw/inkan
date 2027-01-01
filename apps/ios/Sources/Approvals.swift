@@ -1,116 +1,279 @@
 import SwiftUI
 
 extension Request {
-    var isSession: Bool { want == .session || want == .renewable }
-    var isGrant: Bool { isSession || want == .expand }
-    var operation: String {
+    /// Whether the owner chooses which of its secrets to give.
+    var isGrant: Bool { want == .session || want == .expand }
+    /// What kind of answer it wants.
+    var access: String {
         switch want {
-        case .session: "Session"
-        case .renewable: "Renewable session"
-        case .expand: "Add to session"
+        case .session: length(hours)
+        case .expand: "Add to Session"
         case .write: "Change"
-        case .vault: "Turn On PIN"
-        case .read: "Read once"
+        case .vault: "PIN"
+        case .read: "Once"
         }
     }
     var title: String { isGrant ? command : want == .vault ? "Turn On PIN" : titles.count > 3 ? "\(titles.count) Entries" : titles.joined(separator: ", ") }
+    /// Who asks and from where.
+    var origin: String { [device, folder.isEmpty ? site : folder].filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    func isActive(_ now: Date) -> Bool { want == .session && state == .approved && (until ?? .distantPast) > now }
+
+    /// How an answered request ended.
+    var fate: String {
+        switch state {
+        case .waiting, .expired: "Not answered"
+        case .denied: "Denied"
+        case .revoked: "Ended"
+        case .approved: want == .session ? "Ended" : want == .read ? "Once" : "Approved"
+        }
+    }
+
+    /// The fields of one entry that it is about.
+    func fields(of entry: String) -> String {
+        let names = want == .write ? fields : (reads ?? []).filter { $0.entry == entry }.map(\.field)
+        return names.map(fieldName).joined(separator: ", ")
+    }
 }
 
-/// A request with the seal beside it, as it waits.
-struct RequestRow: View {
-    let request: Request
+/// Hours in words, such as `1 hour` or `7 days`.
+func length(_ hours: Int) -> String { hours % 24 == 0 ? hours == 24 ? "1 day" : "\(hours / 24) days" : hours == 1 ? "1 hour" : "\(hours) hours" }
+
+func secrets(_ count: Int) -> String { count == 1 ? "1 secret" : "\(count) secrets" }
+
+extension Vault {
+    /// Gives a request what it asks for, or only `members` of it, after Face ID. What it gives comes before its name,
+    /// which the agent chose.
+    func approve(_ request: Request, hours: Int, members: [String]? = nil) async throws {
+        let count = secrets((members ?? request.members ?? []).count)
+        let reason = switch request.want {
+        case .session: "Give \(request.device) \(count) for \(length(hours))"
+        case .expand: "Add \(count) to \(request.title)"
+        default: "Approve \(request.title)"
+        }
+        let hours = request.want == .session ? hours : 0
+        try await act(reason) { $0.answer(request.id, .approved, hours: hours, members: members) } _: { try await $0.approve(request.id, hours: hours, members: members, keys: $1) }
+    }
+
+    func deny(_ request: Request) { act { $0.answer(request.id, .denied) } _: { try await $0.deny(request.id) } }
+    func end(_ session: Request) { act { $0.revoke(session.id) } _: { try await $0.revoke(session.id) } }
+
+    /// The entries that a request is about and that are still there.
+    func members(_ request: Request) -> [Entry] { (request.members ?? []).compactMap(entry) }
+}
+
+/// The squares of a few entries, one over the other.
+struct TileStack: View {
+    let entries: [Entry]
+    var side: CGFloat = 28
+
+    var body: some View {
+        HStack(spacing: -side * 0.3) {
+            ForEach(entries.prefix(3)) { entry in
+                EntryTile(entry: entry, side: side)
+                    .background(Color.raised, in: .rect(cornerRadius: side * 0.3))
+                    .overlay { RoundedRectangle(cornerRadius: side * 0.3).stroke(Color.raised, lineWidth: 2) }
+            }
+        }
+    }
+}
+
+/// What a request or session is, with a picture in front.
+struct RequestRow<Picture: View>: View {
+    let title: String
     let note: String
-    var isStrong = false
+    @ViewBuilder let picture: Picture
 
     var body: some View {
         HStack(spacing: 12) {
-            Icon(name: request.deviceKind.icon, style: .color, side: 24).iconTile(38)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(request.title).fontWeight(isStrong ? .semibold : .regular)
-                Text(note).font(.footnote).foregroundStyle(.secondary)
+            picture.frame(width: 38, height: 38)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.semibold))
+                Text(note).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
             }
             .lineLimit(1)
             Spacer(minLength: 0)
-            if request.state == .waiting { Seal(side: 19) }
-            Icon(name: "chev", side: 16).foregroundStyle(.secondary)
+            Icon(name: "chev", side: 16).foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 64)
         .contentShape(.rect)
     }
 }
 
-struct ApprovalsPlace: View {
+/// A request that waits, with its answers.
+private struct RequestCard: View {
+    let request: Request
+    let open: () -> Void
     @Environment(Vault.self) private var vault
-    @State private var isScanning = false
-
-    @State private var tab = "Waiting"
-    @State private var creating = false
-    @State private var collections = false
+    @State private var action = Action()
 
     var body: some View {
-        Pages(place: .approvals) {
-            TimelineView(.everyMinute) { clock in
-                let requests = vault.requests
-                let active = requests.sessions.filter { ($0.until ?? .distantPast) > clock.date }
-                CardPage {
-                    if tab == "Waiting" {
-                        rows(requests.waiting, now: clock.date)
-                        if !active.isEmpty { rows(active, now: clock.date, title: "Active sessions") }
-                        if requests.waiting.isEmpty && active.isEmpty { Text("No requests").foregroundStyle(.secondary) }
-                    } else if tab == "Sessions" {
-                        if active.isEmpty { Text("No active sessions").foregroundStyle(.secondary) }
-                        rows(active, now: clock.date)
-                    } else {
-                        let past = requests.sessions.filter { ($0.until ?? .distantPast) <= clock.date } + requests.past
-                        if past.isEmpty { Text("No history").foregroundStyle(.secondary) }
-                        rows(past, now: clock.date)
+        let members = vault.members(request)
+        VStack(alignment: .leading, spacing: 14) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Seal(side: 38)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(request.title).font(.body.weight(.semibold))
+                            Text(request.origin).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(request.access).font(.footnote.weight(.medium)).foregroundStyle(.secondary).fixedSize()
                     }
-                    if tab != "History" && vault.keys.isHere {
-                        Button("Collections") { collections = true }.fontWeight(.medium).tint(.primary)
+                    if request.isGrant {
+                        HStack(spacing: 10) {
+                            TileStack(entries: members)
+                            Text(request.titles.joined(separator: ", ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                        }
+                    } else if !request.command.isEmpty {
+                        Text(request.command).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if vault.keys.isHere {
+                HStack(spacing: 10) {
+                    WideButton("Deny", look: .quiet) { vault.deny(request) }
+                    // What would change is on the sheet.
+                    if request.want == .write { WideButton("Review", action: open) } else {
+                        WideButton(request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve", icon: "face") { action.run { try await vault.approve(request, hours: request.hours) } }
                     }
                 }
             }
-            .safeAreaInset(edge: .top) { Picker("Approvals", selection: $tab) {
-                Text("Waiting \(vault.requests.waiting.count)").tag("Waiting")
-                Text("Sessions").tag("Sessions")
-                Text("History").tag("History")
-            }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 6).background(Color.page) }
+        }
+        .padding(14)
+        .outlined(24)
+        .acting(action)
+    }
+}
+
+/// How much of a session is left.
+struct TimeRing: View {
+    let session: Request
+    let now: Date
+    var side: CGFloat = 34
+
+    private var share: Double { min(1, max(0.02, (session.until ?? now).timeIntervalSince(now) / (Double(max(session.hours, 1)) * 3600))) }
+
+    var body: some View {
+        let width = side * 0.1
+        Circle().stroke(Color.fill, lineWidth: width)
+            .overlay { Circle().trim(from: 0, to: share).stroke(.primary, style: .init(lineWidth: width, lineCap: .round)).rotationEffect(.degrees(-90)) }
+            .padding(width / 2).frame(width: side, height: side).accessibilityHidden(true)
+    }
+}
+
+/// The time to come, as a number and its unit.
+func left(_ until: Date, from now: Date) -> (Int, String) {
+    let minutes = max(1, Int(until.timeIntervalSince(now) / 60))
+    if minutes < 90 { return (minutes, "min") }
+    return minutes < 48 * 60 ? ((minutes + 30) / 60, "h") : ((minutes + 720) / 1440, "days")
+}
+
+struct ApprovalsPlace: View {
+    private enum Part { case requests, sessions, history }
+
+    @Environment(Vault.self) private var vault
+    @Environment(Navigator.self) private var navigator
+    @State private var part: Part?
+    @State private var isScanning = false
+    @State private var isCreating = false
+
+    var body: some View {
+        let part = part ?? best
+        Pages(place: .approvals) {
+            VStack(spacing: 0) {
+                tabs(part)
+                TimelineView(.everyMinute) { clock in
+                    let waiting = vault.requests.waiting, active = active(clock.date)
+                    switch part {
+                    case .requests:
+                        CardPage { ForEach(waiting) { request in RequestCard(request: request) { vault.asked = .request(request) } } }
+                            .overlay { if waiting.isEmpty { empty("No Requests") } }
+                    case .sessions:
+                        CardPage { if !active.isEmpty { Card { ForEach(active) { row($0, clock.date) } } } }
+                            .overlay { if active.isEmpty { empty("No Sessions") } }
+                    case .history: HistoryList(requests: vault.requests.sessions.filter { !$0.isActive(clock.date) } + vault.requests.past)
+                    }
+                }
+                .scrollEdgeEffectHidden(true, for: .top)
+            }
             .refreshable { await vault.pull() }
             .onPage()
             .navigationTitle("Approvals")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { IconButton("Scan", "scan") { isScanning = true } }
-                if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("New Session", "plus") { creating = true } } }
+                if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("New Session", "plus") { isCreating = true } } }
             }
             .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
-            .sheet(isPresented: $creating) { AccessEditor(.new) }
-            .sheet(isPresented: $collections) { CollectionsPage() }
+            .sheet(isPresented: $isCreating) { SecretPicker(.newSession(name: "", members: [])) }
         }
+        // It opens where there is something to see, and then only a tap changes that.
+        .onAppear { if self.part == nil { self.part = best } }
+        .onChange(of: navigator.place) { _, place in if place == .approvals { self.part = best } }
     }
 
-    @ViewBuilder private func rows(_ requests: [Request], now: Date, title: String? = nil) -> some View {
-        if !requests.isEmpty {
-            Card(title: title) {
-                ForEach(requests) { request in
-                    Button { vault.asked = .request(request) } label: {
-                        RequestRow(request: request, note: subtitle(request, now), isStrong: true)
-                    }.buttonStyle(.plain)
+    private func tabs(_ part: Part) -> some View {
+        let waiting = vault.requests.waiting.count, active = active(.now).count
+        return PillTabs(selection: .init { part } set: { self.part = $0 }, options: [
+            (.requests, waiting == 0 ? "Requests" : "Requests \(waiting)"),
+            (.sessions, active == 0 ? "Sessions" : "Sessions \(active)"),
+            (.history, "History"),
+        ], dotted: waiting == 0 ? nil : .requests)
+    }
+
+    private var best: Part { !vault.requests.waiting.isEmpty ? .requests : !active(.now).isEmpty ? .sessions : .history }
+
+    private func active(_ now: Date) -> [Request] { vault.requests.sessions.filter { $0.isActive(now) } }
+
+    private func empty(_ text: String) -> some View { Text(text).foregroundStyle(.secondary) }
+
+    private func row(_ session: Request, _ now: Date) -> some View {
+        let (number, unit) = left(session.until ?? now, from: now)
+        return NavigationLink(value: Navigator.Page.session(session.id)) {
+            HStack(spacing: 0) {
+                RequestRow(title: session.title, note: "\(session.device) · \(number) \(unit) left") { TimeRing(session: session, now: now) }
+                    .overlay(alignment: .trailing) { TileStack(entries: vault.members(session), side: 24).padding(.trailing, 42) }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { if vault.keys.isHere { Button("End Session", role: .destructive) { vault.end(session) } } }
+    }
+}
+
+/// What was answered, by day.
+private struct HistoryList: View {
+    let requests: [Request]
+    @Environment(Vault.self) private var vault
+
+    private func at(_ request: Request) -> Date { request.answeredAt ?? request.at }
+
+    var body: some View {
+        let days = Dictionary(grouping: requests) { Calendar.current.startOfDay(for: at($0)) }
+        List {
+            ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                Section(Calendar.current.isDateInToday(day) ? "Today" : Calendar.current.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month().day())) {
+                    ForEach((days[day] ?? []).sorted { at($0) > at($1) }) { request in
+                        Button { vault.asked = .request(request) } label: {
+                            RequestRow(title: request.title, note: "\(request.device) · \(request.fate) · \(at(request).formatted(date: .omitted, time: .shortened))") { picture(request) }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(.init()).listRowBackground(Color.raised)
+                    }
                 }
             }
         }
+        .entryListStyle()
+        .overlay { if requests.isEmpty { Text("No History").foregroundStyle(.secondary) } }
     }
 
-    private func subtitle(_ request: Request, _ now: Date) -> String {
-        let detail: String
-        if request.state == .waiting { detail = request.operation }
-        else if let until = request.until { detail = until > now ? left(until, from: now) : "Ended" }
-        else { detail = request.state.rawValue.capitalized + " · " + (request.answeredAt ?? request.at).formatted(.dateTime.month().day().hour().minute()) }
-        return "\(request.device) · \(detail)"
-    }
-
-    private func left(_ until: Date, from now: Date) -> String {
-        let minutes = max(1, Int(until.timeIntervalSince(now) / 60))
-        return minutes < 60 ? "\(minutes) min left" : "\((minutes + 30) / 60) h left"
+    @ViewBuilder private func picture(_ request: Request) -> some View {
+        if !request.isGrant, let entry = vault.members(request).first { EntryTile(entry: entry) } else {
+            Icon(name: request.deviceKind.icon, style: .color, side: 24).frame(width: 38, height: 38).background(Color.fill.opacity(0.55), in: .rect(cornerRadius: 11.4))
+        }
     }
 }
 
@@ -131,13 +294,56 @@ struct FittedSheet<Content: View>: View {
     }
 }
 
+/// Whether something is chosen.
+struct CheckMark: View {
+    let isOn: Bool
+
+    var body: some View {
+        Image(systemName: isOn ? "checkmark.circle.fill" : "circle").font(.title2)
+            .foregroundStyle(isOn ? Color.primary : Color.secondary.opacity(0.4)).accessibilityHidden(true)
+    }
+}
+
+struct DurationPicker: View {
+    static let choices = [1, 4, 24, 168, 720]
+    @Binding var hours: Int
+
+    var body: some View {
+        Picker("Duration", selection: $hours) {
+            // What an agent asked for may be another one.
+            ForEach(Set(Self.choices + [hours]).sorted(), id: \.self) { Text($0 < 24 ? "\($0) h" : $0 % 24 == 0 ? $0 == 24 ? "1 day" : "\($0 / 24) days" : "\($0) h") }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+/// One secret of a request or session: what it is and which of its fields.
+struct MemberRow<End: View>: View {
+    let entry: Entry?
+    let fields: String
+    @ViewBuilder let end: End
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let entry { EntryTile(entry: entry) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry?.title ?? "Removed").font(.body.weight(.semibold))
+                if !fields.isEmpty { Text(fields).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            end
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).contentShape(.rect)
+    }
+}
+
 struct ApproveSheet: View {
     let request: Request
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var hours: Int
     @State private var selected: Set<String>
-    @State private var editing = false
     @State private var action = Action()
     /// The new values of a `write`, once shown.
     @State private var values: String?
@@ -148,105 +354,79 @@ struct ApproveSheet: View {
         selected = Set(request.members ?? [])
     }
 
+    private var isWaiting: Bool { request.state == .waiting }
+
     var body: some View {
         FittedSheet {
-            VStack(spacing: 10) {
-                Text(request.operation).font(.subheadline).foregroundStyle(.secondary)
+            VStack(spacing: 6) {
+                Icon(name: request.deviceKind.icon, style: .color, side: 46).padding(.bottom, 4)
                 Text(request.title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                Text(request.origin).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            Card {
-                Line(request.deviceKind == .extension ? "Browser" : "Device", request.device, icon: request.deviceKind.icon, style: .color)
-                if !request.isGrant && !request.command.isEmpty { detail("Command", request.command, "terminal", isMono: true) }
-                if !request.folder.isEmpty { detail("Folder", request.folder, "files") }
-                if !request.site.isEmpty { detail("Site", request.site, "browser") }
-                if request.want == .read, !request.fields.isEmpty {
-                    // What it would open of the entry, in full, because it is what the owner decides on.
-                    detail("Reads", request.fields.map(fieldName).joined(separator: ", "), "secrets")
-                }
-                if request.want == .write {
-                    HStack(spacing: 12) {
-                        Text("Changes")
-                        Spacer(minLength: 0)
-                        Text(request.fields.map(fieldName).joined(separator: ", ")).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                        if vault.keys.isHere, request.state == .waiting {
-                            RowButton(values == nil ? "Show Changes" : "Hide Changes", "eye") {
-                                guard values == nil else { return values = nil }
-                                action.run {
-                                    let keys = try await vault.keys.open("Show Changes")
-                                    values = try await vault.core.values(request.id, keys: keys).map { "\(fieldName($0.name)): \($0.value)" }.joined(separator: "\n")
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 50)
-                }
-                if request.state != .waiting {
-                    Line(request.state.rawValue.capitalized, (request.answeredAt ?? request.at).formatted(date: .abbreviated, time: .shortened), icon: request.state == .approved ? "check" : "x")
-                    if let until = request.until, until > .now { Line("Ends", until.formatted(date: .abbreviated, time: .shortened), icon: "schedules") }
+            if let members = request.members, !members.isEmpty {
+                Card { ForEach(members, id: \.self, content: member) }
+            }
+            if !request.isGrant || !isWaiting || !request.site.isEmpty && !request.folder.isEmpty { Card {
+                if !request.isGrant { Line("Access", request.access) }
+                if !request.isGrant, !request.command.isEmpty { detail("Command", request.command, isMono: true) }
+                if !request.site.isEmpty, !request.folder.isEmpty { detail("Site", request.site) }
+                if request.want == .write, isWaiting, vault.keys.isHere {
+                    Line(label: "New values") { RowButton(values == nil ? "Show Changes" : "Hide Changes", "eye", action: showValues) }
                 }
                 if let values { Text(values).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
-            }
-            if request.isGrant {
-                Card(title: request.isSession && request.state == .approved ? "Last used" : "Read access") {
-                    ForEach(request.members ?? [], id: \.self) { id in
-                        Button {
-                            if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(vault.entry(id)?.title ?? "Removed").fontWeight(.medium)
-                                    Text((request.reads ?? []).filter { $0.entry == id }.map { fieldName($0.field) }.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if request.state == .waiting {
-                                    Image(systemName: selected.contains(id) ? "checkmark.circle.fill" : "circle")
-                                } else if request.isSession && request.state == .approved {
-                                    if let used = request.usage?.first(where: { $0.entry == id }) {
-                                        Text(used.at, style: .relative).font(.caption).foregroundStyle(.secondary)
-                                    } else { Text("Unused").font(.caption).foregroundStyle(.secondary) }
-                                }
-                            }.padding(14).contentShape(.rect)
-                        }.buttonStyle(.plain).disabled(request.state != .waiting)
-                    }
-                }
-            }
-            if request.state != .waiting {
-                if request.isSession, let until = request.until, until > .now, vault.keys.isHere {
-                    WideButton("Edit Session") { editing = true }
-                    WideButton("End Session", look: .quiet) {
-                        vault.act { $0.revoke(request.id) } _: { try await $0.revoke(request.id) }
-                        close()
-                    }
-                }
-            } else if vault.keys.isHere {
-                if request.isSession { DurationPicker(renewable: request.want == .renewable, hours: $hours) }
-                HStack(spacing: 10) {
-                    WideButton("Deny", look: .quiet) {
-                        vault.act { $0.answer(request.id, .denied) } _: { try await $0.deny(request.id) }
-                        close()
-                    }
-                    WideButton(request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve", icon: "face") {
-                        action.run {
-                            let hours = request.isSession ? hours : 0
-                            let members = request.isGrant ? Array(selected) : nil
-                            try await vault.act("Approve \(request.title)") { $0.answer(request.id, .approved, hours: hours) } _: { try await $0.approve(request.id, hours: hours, members: members, keys: $1) }
-                            close()
-                        }
-                    }.disabled(request.isGrant && selected.isEmpty)
-                }
-            } else {
-                Text("This iPhone cannot approve").foregroundStyle(.secondary)
-            }
+                if !isWaiting { Line(request.fate, (request.answeredAt ?? request.at).formatted(date: .abbreviated, time: .shortened)) }
+            } }
+            if isWaiting { answers }
         }
         .acting(action)
-        .sheet(isPresented: $editing) { AccessEditor(.edit(request), saved: { close() }) }
         .hiding($values)
     }
 
+    @ViewBuilder private func member(_ id: String) -> some View {
+        let entry = vault.entry(id)
+        if request.isGrant, isWaiting {
+            Button { if selected.contains(id) { selected.remove(id) } else { selected.insert(id) } } label: {
+                MemberRow(entry: entry, fields: request.fields(of: id)) { CheckMark(isOn: selected.contains(id)) }
+            }
+            .buttonStyle(.plain).accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+        } else { MemberRow(entry: entry, fields: request.fields(of: id)) {} }
+    }
+
+    @ViewBuilder private var answers: some View {
+        if vault.keys.isHere {
+            if request.want == .session { DurationPicker(hours: $hours) }
+            HStack(spacing: 10) {
+                WideButton("Deny", look: .quiet) {
+                    vault.deny(request)
+                    close()
+                }
+                WideButton(verb, icon: "face") {
+                    action.run {
+                        try await vault.approve(request, hours: hours, members: request.isGrant ? selected.sorted() : nil)
+                        close()
+                    }
+                }
+                .disabled(request.isGrant && selected.isEmpty)
+            }
+        } else { Text("This iPhone cannot approve").foregroundStyle(.secondary) }
+    }
+
+    private var verb: String {
+        let isPart = request.isGrant && selected.count < (request.members ?? []).count && !selected.isEmpty
+        return (request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve") + (isPart ? " \(selected.count)" : "")
+    }
+
+    private func showValues() {
+        guard values == nil else { return values = nil }
+        action.run {
+            let keys = try await vault.keys.open("Show Changes")
+            values = try await vault.core.values(request.id, keys: keys).map { "\(fieldName($0.name)): \($0.value)" }.joined(separator: "\n")
+        }
+    }
+
     /// Shown in full, because it is what the owner decides on.
-    private func detail(_ label: String, _ value: String, _ icon: String, isMono: Bool = false) -> some View {
+    private func detail(_ label: String, _ value: String, isMono: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Icon(name: icon, style: .color, side: 25).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
             Text(label)
             Spacer(minLength: 0)
             Text(value).font(isMono ? .footnote.monospaced() : .body).foregroundStyle(.secondary).multilineTextAlignment(.trailing)

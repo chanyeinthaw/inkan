@@ -12,6 +12,8 @@ const revoke = find('revoke', HTMLButtonElement)
 const answer = find('answer', HTMLElement)
 const answered = find('answered', HTMLElement)
 const verdict = find('verdict', HTMLElement)
+const lengthOf = (hours: number) =>
+  hours < 24 ? `${hours} h` : hours === 24 ? '1 day' : `${hours / 24} days`
 const hours = find('hours', HTMLFieldSetElement)
 
 const secrets = [...document.querySelectorAll<HTMLElement>('.env dd')].map(el => ({
@@ -85,10 +87,10 @@ async function seal(spot: Spot, ms: number) {
   impression.hidden = false
   const picked = hours.querySelector<HTMLInputElement>('input:checked')
   sessionHours = Number(picked?.value ?? 0)
-  show('approved', sessionHours ? `Session · ${sessionHours} h` : 'Approved once')
+  show('approved', sessionHours ? `Session · ${lengthOf(sessionHours)}` : 'Approved once')
   rest()
   await pause(350)
-  say(`Session approved for ${sessionHours} h`, 'yes')
+  say(`Session approved for ${lengthOf(sessionHours)}`, 'yes')
   say('export INKAN_SESSION', 'cmd')
   await run()
 }

@@ -66,9 +66,12 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
     page_body(mut v) { mut v =>
         // In a column of its own, a menu takes no gap.
         v.col("top", ui.Box { w: .Fill }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: px(38.0), gap: 11.0, align: .Center }) { mut v =>
-                tile(k, mut v, face_in(s, s.selected), 36.0)
-                line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
+            v.row("head", ui.Box { w: .Fill, h: px(46.0), gap: 13.0, align: .Center }) { mut v =>
+                tile(k, mut v, face_in(s, s.selected), 44.0)
+                v.col("names", ui.Box { w: .Fill, justify: .Center }) { mut v =>
+                    line_fill(mut v, "t", title, 17.0, SEMIBOLD, k.ink)
+                    line_fill(mut v, "kind", if kind == "login" && !e.open("urls").is_empty() { host_of(e.open("urls").lines()[0].trim()) } else { kind_name(kind) }, 12.0, SANS, k.dim)
+                }
                 icon_button(k, mut v, "more", I_DOTS, 18.0, .Menu { name: "more" })
             }
             if s.menu == "more" { menu(k, mut v, 160.0, actions(e.is_trashed(), s.selected)) }
@@ -81,7 +84,7 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
                 for i in 0..names.len() {
                     field_draw(s, mut v, e, names[i], i == 0, values)
                     let format = "${vault.FORMAT}${names[i]}"
-                    if is_there(e, format) { fact(k, mut v, format, false, "Format", e.open(format), SANS) }
+                    if is_there(e, format) { stacked(k, mut v, format, false, "Format", e.open(format), SANS) { mut v => space(mut v, "none", 1.0, 1.0) } }
                 }
             }
         }
@@ -94,12 +97,21 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
                     line_end(mut v, "v", agents_text(s, "unattended:${std.text.join(e.allowed_devices(), ",")}"), 13.0, SANS, k.dim)
                     icon(mut v, "i", I_SORT, 14.0, k.dim)
                 }
+                if !collection_names(s).is_empty() && !(approval.reads_of(s.state, e.id, []) ?? []).is_empty() {
+                    row_button(k, mut v, "collections", false, .Menu { name: "collections" }) { mut v =>
+                        let names = [c.name.clone() for c in e.collections()]
+                        line(mut v, "n", "Collections", 13.0, SANS, k.ink)
+                        line_end(mut v, "v", if names.is_empty() { "None" } else { std.text.join(names, ", ") }, 13.0, SANS, k.dim)
+                        icon(mut v, "i", I_SORT, 14.0, k.dim)
+                    }
+                }
                 row_button(k, mut v, "history", false, .History { on: true }) { mut v =>
                     line(mut v, "n", "History", 13.0, SANS, k.ink)
                     line_end(mut v, "v", "${changes_of(e).len()}", 13.0, SANS, k.dim)
                     icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
                 }
             }
+            if s.menu == "collections" { menu(k, mut v, 240.0, [(n.clone(), e.collections().any({ c => c.name == n }), .InCollection { name: n.clone() }) for n in collection_names(s)]) }
             if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e)) }
         }
         files_draw(s, mut v, e)
@@ -123,47 +135,63 @@ priv fn is_sealed(e: vault.Entry, name: str) -> bool {
     f.current() is .Some(v) && !v.value.sealed.is_empty()
 }
 
+/// A field: its name over its value, which has all the width there is and wraps, and what to do with it beside them.
+@inline
+priv fn stacked(k: Look, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, value: str, face: u8, ends: |mut ui.View<Msg>| -> ()) {
+    row(k, mut v, key, is_first) { mut v =>
+        v.col("t", ui.Box { w: .Fill, gap: 1.0, pad: pad_xy(0.0, 3.0) }) { mut v =>
+            line_fill(mut v, "n", name, 11.5, SANS, k.dim)
+            paragraph(mut v, "v", value, 13.0, face, k.ink)
+        }
+        ends(mut v)
+    }
+}
+
+priv const HIDDEN: str = "•••••••••••"
+
 priv fn field_draw(s: App, mut v: ui.View<Msg>, e: vault.Entry, name: str, is_first: bool, values: Vec<Change>) {
     let k = s.look
     let open = e.open(name)
-    row(k, mut v, name, is_first) { mut v =>
-        line(mut v, "n", field_label(name), 13.0, SANS, k.ink)
-        if !is_sealed(e, name) {
-            if name == "urls" { return sites_draw(k, mut v, open) }
-            if name.starts_with("x:") && (open.starts_with("boolean:") || open.starts_with("linked:")) {
-                let (kind, value) = extra_of(open, .None)
-                return line_end(mut v, "v", if kind == "boolean" { if value == "true" { "Yes" } else { "No" } } else { "Linked to ${if value == "password" { "Password" } else { "Username" }}" }, 13.0, SANS, k.dim)
-            }
-            line_end(mut v, "v", open, 13.0, SANS, k.dim)
-            return icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: open.clone() })
+    let label = field_label(name)
+    if !is_sealed(e, name) {
+        if name == "urls" {
+            return row(k, mut v, name, is_first) { mut v => v.col("t", ui.Box { w: .Fill, gap: 1.0, pad: pad_xy(0.0, 3.0) }) { mut v =>
+                line_fill(mut v, "n", label, 11.5, SANS, k.dim)
+                sites_draw(k, mut v, open)
+            } }
         }
-        let found = value_of(values, name)
-        if found.is_none() {
-            line_end(mut v, "v", if open.is_empty() || name.starts_with("x:") { "•••••••••••" } else { open }, 13.0, SANS, k.dim)
+        if name.starts_with("x:") && (open.starts_with("boolean:") || open.starts_with("linked:")) {
+            let (kind, value) = extra_of(open, .None)
+            return stacked(k, mut v, name, is_first, label, if kind == "boolean" { if value == "true" { "Yes" } else { "No" } } else { "Linked to ${if value == "password" { "Password" } else { "Username" }}" }, SANS) { mut v => space(mut v, "none", 1.0, 1.0) }
+        }
+        return stacked(k, mut v, name, is_first, label, open, SANS) { mut v => icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: open.clone() }) }
+    }
+    let found = value_of(values, name)
+    if found.is_none() {
+        return stacked(k, mut v, name, is_first, label, if open.is_empty() || name.starts_with("x:") { HIDDEN } else { open }, SANS) { mut v =>
             icon_button(k, mut v, "eye", I_EYE, 16.0, .Show)
-            return icon_button(k, mut v, "copy", I_COPY, 15.0, .CopyField { field: name.clone() })
+            icon_button(k, mut v, "copy", I_COPY, 15.0, .CopyField { field: name.clone() })
         }
-        let value = found ?? ""
-        let (code, left) = if name == "otp" { code_at(value, s.now) } else { ("", 0u64) }
-        if name == "otp" {
-            let half = code.len() / 2
-            line_end(mut v, "v", if code.is_empty() { "Not a code" } else { "${code[0..half]} ${code[half..]}" }, 13.0, MONO, k.ink)
-            v.row("left", ui.Box { w: px(17.0), justify: .End }) { mut v => line(mut v, "t", "$left", 13.0, SANS, k.ink) }
-        } else { line_end(mut v, "v", value, 13.0, MONO, k.ink) }
-        let text = if name == "otp" { code } else { value }
+    }
+    let value = found ?? ""
+    let (code, left) = if name == "otp" { code_at(value, s.now) } else { ("", 0u64) }
+    let half = code.len() / 2
+    let shown = if name != "otp" { value.clone() } else if code.is_empty() { "Not a code" } else { "${code[0..half]} ${code[half..]}" }
+    stacked(k, mut v, name, is_first, label, shown, MONO) { mut v =>
+        if !code.is_empty() { line(mut v, "left", "$left", 13.0, SANS, k.dim) }
         icon_button(k, mut v, "eye", I_EYE, 16.0, .Hide)
-        icon_button(k, mut v, "copy", I_COPY, 15.0, .CopySecret { text: text.clone() })
+        icon_button(k, mut v, "copy", I_COPY, 15.0, .CopySecret { text: if name == "otp" { code.clone() } else { value.clone() } })
     }
 }
 
 priv fn sites_draw(k: Look, mut v: ui.View<Msg>, urls: str) {
-    v.col("sites", ui.Box { w: .Fill, align: .End }) { mut v =>
+    v.col("sites", ui.Box { w: .Fill }) { mut v =>
         let lines = urls.lines()
         for i in 0..lines.len() {
             let url = lines[i].trim().clone()
             v.row_ix(i, ui.Box { w: .Hug, h: px(22.0), align: .Center }) { mut v =>
                 v.on_click(.OpenUrl { url: if url.contains("://") { url.clone() } else { "https://$url" } })
-                line(mut v, "t", host_of(url), 13.0, SANS, k.dim)
+                line(mut v, "t", host_of(url), 13.0, SANS, k.ink)
             }
         }
     }

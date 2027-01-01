@@ -67,10 +67,11 @@ priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: V
     s.add(me, texts)?
 }
 
-/// Has the machine `it` ask for something, and answers the request. `hours` approves it.
+/// Has the machine `it` ask for something, and answers the request. `hours` approves it. With more than one secret it is
+/// a session.
 priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let p = approval.ask(s, it, reads, writes, command, "~/Projects/atlas", "")?
-    if hours.is_some() {
+    if hours.is_some() || reads.len() > 1 {
         p.request.want = "session"
         p.signed = vault.sign(vault.unbase64(it.sign)?, "request", p.request)?
     }
@@ -100,16 +101,23 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     s = vault.load()?
     let _ = entry(mut s, me, "note", "Router", [("note", "Admin page: 192.168.1.1\nThe password is under the box.")])?
     let postgres = entry(mut s, me, "secret", "Postgres", [("key", "services/postgres"), ("value", "x")])?
-    let _ = entry(mut s, me, "pair", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
+    let aws = entry(mut s, me, "pair", "AWS", [("key", "aws/deploy"), ("part:AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"), ("format:part:AWS_ACCESS_KEY_ID", "AKIA and 16 letters"), ("part:AWS_SECRET_ACCESS_KEY", "x")])?
     let old = entry(mut s, me, "login", "Old forum", [("username", "mika"), ("password", "x")])?
     s.set_trashed(me, old, true)?
     let _ = sync.add_file(mut s, me, github, "recovery-codes.txt", std.bytes.of_str("1234-5678\n"))?
     let _ = sync.run(mut s, me)?
-    ask(mut s, me, keys, it, approval.reads_of(s, github, ["password"])?, [], "gh auth login", .Some(1))?
-    ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .Some(5))?
+    let of_all = approval.reads_of(s, token, [])?
+    for id in [aws.clone(), github.clone()] { for r in approval.reads_of(s, id, [])? { of_all.push(r.clone()) } }
+    s.set_collection(me, keys, vault.Collection { name: "Deploy", devices: [it.device.clone()] }, [token.clone(), aws.clone()])?
+    s.set_collection(me, keys, vault.Collection { name: "Local" }, [postgres.clone(), token.clone()])?
+    ask(mut s, me, keys, it, of_all, [], "Fleet", .Some(168))?
+    ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "Fix checkout", .Some(1))?
     if (std.sys.Env.var("INKAN_STAGE") ?? "") == "write" {
         ask(mut s, me, keys, it, [], approval.writes_of(s, github, [vault.Text { field: "password", text: "newer-password" }, vault.Text { field: "urls", text: "github.example" }])?, "inkan set github", .None)?
-    } else { ask(mut s, me, keys, it, approval.reads_of(s, token, [])?, [], "wrangler deploy", .None)? }
+    } else {
+        ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .None)?
+        ask(mut s, me, keys, it, of_all, [], "Deploy Atlas", .None)?
+    }
 }
 
 pub fn main() -> u8 {

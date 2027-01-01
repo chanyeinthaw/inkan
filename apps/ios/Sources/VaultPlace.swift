@@ -1,17 +1,22 @@
 import SwiftUI
 
 struct VaultPlace: View {
+    private enum Filter: Hashable { case all, kind(EntryKind), collections }
+
     @Environment(Vault.self) private var vault
-    @State private var kind: EntryKind?
+    @State private var filter = Filter.all
     @State private var search = ""
     @State private var new: EntryKind?
+    @State private var isCollecting = false
     /// Whether entries are under the kinds, which then have a line below them.
     @State private var isScrolled = false
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         Pages(place: .vault) {
-            EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair })
+            Group {
+                if filter == .collections { CollectionList(names: vault.entries.collectionNames.filter { search.isEmpty || $0.localizedStandardContains(search) }) } else { EntryList(entries: vault.entries.found(search).filter(fits)) }
+            }
                 .refreshable { await vault.pull() }
                 // What is on top is solid, with a line under it.
                 .scrollEdgeEffectHidden(true, for: .top)
@@ -38,7 +43,7 @@ struct VaultPlace: View {
                             }
                             .buttonStyle(.plain).accessibilityHint("Tries again")
                         }
-                        EntryFilters(selection: $kind, options: [EntryKind.login, .card, .secret, .note].map { ($0, "\($0.name)s") })
+                        PillTabs(selection: $filter, options: [(.all, "All"), (.kind(.login), "Logins"), (.kind(.secret), "Secrets"), (.collections, "Collections"), (.kind(.card), "Cards"), (.kind(.note), "Notes")])
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
@@ -53,11 +58,18 @@ struct VaultPlace: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             ForEach(EntryKind.allCases, id: \.self) { kind in Button(kind.name, image: ImageResource(name: "line-\(kind.icon)", bundle: .main)) { new = kind } }
+                            if vault.keys.isHere { Section { Button("Collection", image: ImageResource(name: "line-files", bundle: .main)) { isCollecting = true } } }
                         } label: { IconLabel(name: "New", icon: "plus") }
                     }
                 }
                 .sheet(item: $new) { EntryForm(kind: $0) }
+                .sheet(isPresented: $isCollecting) { SecretPicker(.newCollection) }
         }
+    }
+
+    private func fits(_ entry: Entry) -> Bool {
+        guard case .kind(let kind) = filter else { return true }
+        return entry.kind == kind || kind == .secret && entry.kind == .pair
     }
 }
 
@@ -158,33 +170,39 @@ extension View {
     }
 }
 
-struct EntryFilters<Value: Hashable>: View {
-    @Binding var selection: Value?
+/// Words to choose from over a page. A dot marks one that wants to be seen.
+struct PillTabs<Value: Hashable>: View {
+    @Binding var selection: Value
     let options: [(id: Value, name: String)]
+    var dotted: Value?
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                tab(nil, "All")
-                ForEach(options, id: \.id) { tab($0.id, $0.name) }
-            }
-            .padding(.horizontal, 10)
+        // A strip that scrolls stays empty when its tab of the app opens for the first time, so only a long one does.
+        ViewThatFits(in: .horizontal) {
+            words
+            ScrollView(.horizontal) { words }
+                .scrollIndicators(.hidden)
+                // It lies under the bar without scrolling there, and would stay blurred.
+                .scrollEdgeEffectHidden(true, for: .all)
         }
-        .scrollIndicators(.hidden)
-        // It lies under the bar without scrolling there, and would stay blurred.
-        .scrollEdgeEffectHidden(true, for: .all)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 6)
         .sensoryFeedback(.selection, trigger: selection)
     }
 
-    private func tab(_ value: Value?, _ label: String) -> some View {
+    private var words: some View { HStack(spacing: 0) { ForEach(options, id: \.id) { tab($0.id, $0.name) } }.padding(.horizontal, 10) }
+
+    private func tab(_ value: Value, _ label: String) -> some View {
         Button { withAnimation(.snappy(duration: 0.2)) { selection = value } } label: {
-            Text(label).font(.subheadline.weight(.medium))
-                .foregroundStyle(selection == value ? Color.page : .secondary)
-                .padding(.horizontal, 13).frame(minHeight: 34)
-                .background(selection == value ? Color.primary : .clear, in: .capsule)
-                .frame(minHeight: 44)
-                .contentShape(.capsule)
+            HStack(spacing: 6) {
+                Text(label).font(.subheadline.weight(.medium)).monospacedDigit()
+                if value == dotted, value != selection { Circle().fill(Color.seal).frame(width: 7, height: 7) }
+            }
+            .foregroundStyle(selection == value ? Color.page : .secondary)
+            .padding(.horizontal, 13).frame(minHeight: 34)
+            .background(selection == value ? Color.primary : .clear, in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selection == value ? .isSelected : [])
@@ -198,7 +216,7 @@ private struct WaitingCard: View {
     var body: some View {
         if let request = vault.requests.waiting.first {
             Button { vault.asked = .request(request) } label: {
-                RequestRow(request: request, note: "\(request.device) · \(request.at.formatted(.relative(presentation: .named)))", isStrong: true).outlined(22)
+                RequestRow(title: request.title, note: "\(request.device) · \(request.at.formatted(.relative(presentation: .named)))") { Seal(side: 38) }.outlined(22)
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 16).padding(.bottom, 10)

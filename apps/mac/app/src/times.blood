@@ -32,5 +32,5 @@ priv fn date(days: i64) -> (i64, u64, i64) {
 /// How much is left of a time to come: `5 h` or `40 min`.
 pub fn left(s: App, until: i64) -> str {
     let minutes = std.num.max((until - s.now + 59_999) / 60_000, 1)
-    if minutes < 60 { "$minutes min" } else { "${(minutes + 30) / 60} h" }
+    if minutes < 60 { "$minutes min" } else if minutes < 48 * 60 { "${(minutes + 30) / 60} h" } else { "${(minutes + 720) / 1440} days" }
 }

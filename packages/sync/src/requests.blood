@@ -84,7 +84,6 @@ pub fn session(mut s: vault.State, me: vault.Me, id: str) -> (Ticket, approval.A
 
 /// Replace a grant after an owner edit. Keeping the deadline prevents an addition from extending access.
 pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: Ticket, reads: Vec<approval.Read>, extend: u64) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
-    if extend > 0 && t.request.want != "renewable" { fail Trouble { message: "Only renewable sessions can be extended" } }
     if !t.request.is_session() || !t.is_active(vault.now()) { fail Trouble { message: "Session ended or expired" } }
     let r = t.request.clone()
     r.reads = reads.clone()
@@ -110,9 +109,7 @@ pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: ap
     if r.want == "expand" {
         let (t, _) = session(mut s, me, r.parent)?
         if t.request.device != r.device || t.request.box != r.box || t.request.command != r.command { fail Trouble { message: "This is another session" } }
-        let reads = t.request.reads.clone()
-        for x in r.reads { if !reads.contains(x) { reads.push(x.clone()) } }
-        edit_session(mut s, me, keys, t, reads, 0)?
+        edit_session(mut s, me, keys, t, approval.joined_reads([x.clone() for x in t.request.reads if s.version(x.entry, x.field, x.change).is_some()], r.reads), 0)?
     }
     let signed = approval.approve(mut s, me, keys, r, hours) catch { e => fail trouble(e) }
     if !r.writes.is_empty() { let _ = run(mut s, me)? }

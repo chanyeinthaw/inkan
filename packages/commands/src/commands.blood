@@ -10,7 +10,7 @@ Find
   info NAME [--json]                What is public of an entry, such as its format
 
 Sessions
-  session start TITLE REF... [--collection NAME] [--renewable]
+  session start TITLE REF... [--collection NAME] [--for 8h|7d]
                                     Wait for approval and print the private session file path.
                                     Set INKAN_SESSION to that path to use a session.
   session add REF... [--collection NAME]
@@ -68,8 +68,8 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--renewable" | "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
-        "--collection" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
+        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--collection" | "--for" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
     }
@@ -97,7 +97,7 @@ priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
 
 pub fn Words.has(w: Words, name: str) -> bool { w.options.contains(name) }
 pub fn Words.all(w: Words, name: str) -> Vec<str> { w.options.get_cloned(name) ?? [] }
-priv fn Words.one(w: Words, name: str) -> str { match w.options.get_cloned(name) { .Some(v) => if v.is_empty() { "" } else { v[v.len() - 1].clone() }, .None => "" } }
+pub fn Words.one(w: Words, name: str) -> str { match w.options.get_cloned(name) { .Some(v) => if v.is_empty() { "" } else { v[v.len() - 1].clone() }, .None => "" } }
 
 /// The word at `at`, which the command needs.
 pub fn Words.need(w: Words, at: u64, what: str) -> str fails { Failure } { w.plain.get_cloned(at) ?? fail failure("This command needs $what. Run: inkan help") }
