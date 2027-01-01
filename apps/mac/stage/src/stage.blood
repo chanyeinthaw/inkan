@@ -49,7 +49,8 @@ layer Drawer(home: str): app.Enclave needs { std.sys.Fs } {
 }
 
 layer Station: app.Station {
-    fn addresses(_token: str) -> Vec<str> fails { vault.Problem } { ["vault.example.com", "vault.example.org"] }
+    fn domains(_token: str) -> Vec<str> fails { vault.Problem } { ["example.com", "example.org"] }
+    fn use_of(_token: str, address: str) -> tunnel.Use fails { vault.Problem } { if address == "www.example.com" { .Other } else { .Free } }
     fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
     fn stop(_reach: app.Reach) fails { vault.Problem } {}
     fn resume() fails { vault.Problem } {}

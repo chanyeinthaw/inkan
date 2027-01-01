@@ -29,8 +29,10 @@ pub shareable service Station {
     fn joined() -> str fails { vault.Problem }
     /// `start` for a server that is in a vault.
     fn serve(reach: Reach) fails { vault.Problem }
-    /// The addresses that a Cloudflare API token can give a tunnel, such as `vault.example.com`.
-    fn addresses(token: str) -> Vec<str> fails { vault.Problem }
+    /// The domains that a Cloudflare API token can use.
+    fn domains(token: str) -> Vec<str> fails { vault.Problem }
+    /// Whether the server here could have an address. One that it had before is free.
+    fn use_of(token: str, address: str) -> tunnel.Use fails { vault.Problem }
     /// Has launchd run the server, and returns once `reach` leads to it.
     fn start(reach: Reach) -> Started fails { vault.Problem }
     /// Ends the server and what `start` set up, when the vault could not be made.
@@ -50,9 +52,13 @@ pub layer Station.Live(program: str, home: str): Station needs { crypto.Crypto, 
     fn join(to: Invite) -> str fails { vault.Problem } { join_vault(home, to)? }
     fn joined() -> str fails { vault.Problem } { take_vault(home)? }
     fn serve(reach: Reach) fails { vault.Problem } { let _ = start_server(program, home, reach, true)? }
-    fn addresses(token: str) -> Vec<str> fails { vault.Problem } {
+    fn use_of(token: str, address: str) -> tunnel.Use fails { vault.Problem } {
+        if tunnel.hostname(data_dir(home)) == .Some(address.clone()) { return .Free }
+        provide { std.sys.Env.Empty } { tunnel.use_of(token, address) catch { e => fail vault.problem(e.message) } }
+    }
+    fn domains(token: str) -> Vec<str> fails { vault.Problem } {
         // Nothing in the environment of an app is meant for it, and a task may not read it.
-        provide { std.sys.Env.Empty } { ["vault.${z.name}" for z in tunnel.zones(token) catch { e => fail vault.problem(e.message) }] }
+        provide { std.sys.Env.Empty } { [z.name.clone() for z in tunnel.zones(token) catch { e => fail vault.problem(e.message) }] }
     }
     fn start(reach: Reach) -> Started fails { vault.Problem } { start_server(program, home, reach, false)? }
     fn stop(reach: Reach) fails { vault.Problem } { stop_server(home, reach)? }

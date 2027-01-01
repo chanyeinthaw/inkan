@@ -195,7 +195,7 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving }
+pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving | .Domains { .. } | .Check { .. } }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -235,9 +235,17 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
         .Asked { all } => took_asks(mut s, all.clone()),
         .Words { phrase } => s.phrase.words = phrase.split(" "),
         .PhraseFits => phrase_fits(mut s),
-        .Addresses { all } => {
-            s.setup.addresses = all.clone()
-            if s.setup.url.is_empty() && !all.is_empty() { s.setup.url = all[0].clone() }
+        .Domains { token, all } => if token == s.setup.token {
+            s.setup.error = if all.is_empty() { "This token has no domains" } else { "" }
+            s.setup.domains = all.clone()
+            s.setup.domain = if all.is_empty() { "" } else { all[0].clone() }
+            if s.setup.label.is_empty() { s.setup.label = tunnel.label_of(s.name) }
+            address_changed(mut s)
+        },
+        .Checked { address, found } => {
+            s.setup.is_checking = false
+            // It was changed meanwhile.
+            if address != s.setup.url { address_changed(mut s) } else { s.setup.found = found }
         },
         .Unsent => ask_for(mut s, .Sync),
         .JoinLink { link } => {

@@ -9,7 +9,7 @@ This is early software and nobody has audited it. Keep another copy of your pass
 ## Set up
 
 1. On a computer that stays on, run `inkan serve`. It shows a setup code.
-2. Make it reachable. `inkan tunnel vault.example.com` uses Cloudflare and reads an API token, which it does not keep. With a proxy of your own, forward to `127.0.0.1:7900`.
+2. Make it reachable. `inkan tunnel` uses Cloudflare: it reads an API token, which it does not keep, and asks which of your domains to use. With a proxy of your own, forward to `127.0.0.1:7900`.
 3. In Inkan on your Mac or iPhone, choose Create Vault and enter the address and the setup code. The app makes your recovery phrase, or takes yours. Only the apps ever see it.
 4. `inkan service install` keeps the server running, also after a restart.
 

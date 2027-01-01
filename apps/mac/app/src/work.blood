@@ -20,7 +20,9 @@ pub enum Job {
     Sync
     NewPhrase
     CheckPhrase { phrase: str }
-    Addresses { token: str }
+    Domains { token: str }
+    /// Whether a tunnel can have this address.
+    Check { token: str, address: str }
     /// Starts a vault on the server of this Mac, or on the one at `url` that shows `code`.
     CreateHere { reach: Reach, phrase: str, name: str }
     Create { url: str, code: str, phrase: str, name: str }
@@ -78,7 +80,9 @@ pub enum News {
     Asked { all: Vec<Ask> }
     Words { phrase: str }
     PhraseFits
-    Addresses { all: Vec<str> }
+    Domains { token: str, all: Vec<str> }
+    /// `found` is none when Cloudflare did not say.
+    Checked { address: str, found: Option<tunnel.Use> }
     /// Something was written here that the primary does not have.
     Unsent
     /// Show this to a device that may approve.
@@ -138,7 +142,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 priv fn place_of(job: Job) -> Place {
     match job {
         .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
-        .NewPhrase | .Addresses { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
+        .NewPhrase | .Domains { .. } | .Serve { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
         .OpenRequest { .. } => .Link,
@@ -208,7 +212,8 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             let _ = vault.phrase_keys(phrase)?
             tell(d, .PhraseFits)
         },
-        .Addresses { token } => tell(d, .Addresses { all: Station.addresses(token)? }),
+        .Domains { token } => tell(d, .Domains { token: token.clone(), all: Station.domains(token)? }),
+        .Check { token, address } => tell(d, .Checked { address: address.clone(), found: (try Station.use_of(token, address)).ok() }),
         .CreateHere { reach, phrase, name } => {
             let keys = vault.phrase_keys(phrase)?
             let started = Station.start(reach)?

@@ -22,8 +22,13 @@ pub struct Setup {
     pub is_tunnel: bool = true
     pub token: str = ""
     pub url: str = ""
-    /// What the token can give.
-    pub addresses: Vec<str> = []
+    /// The domains of the token, the chosen one, and what comes before it. Together they are `url`.
+    pub domains: Vec<str> = []
+    pub domain: str = ""
+    pub label: str = ""
+    /// What has that address now, once Cloudflare said so.
+    pub found: Option<tunnel.Use> = .None
+    pub is_checking: bool = false
     pub code: str = ""
     pub link: str = ""
     /// That link as a picture, once the window has it.
@@ -38,7 +43,9 @@ pub enum SetupMsg {
     Here { on: bool }
     Tunnel { on: bool }
     Token { text: str }
-    Addresses
+    Domains
+    Domain { name: str }
+    Label { text: str }
     Url { text: str }
     Code { text: str }
     Step { to: SetupStep }
@@ -119,12 +126,25 @@ pub fn setup_update(mut s: App, m: SetupMsg) {
         .Tunnel { on } => {
             s.setup.is_tunnel = on
             s.setup.url = ""
+            if on { address_changed(mut s) }
         },
         .Token { text } => {
             s.setup.token = text.trim().clone()
-            s.setup.addresses = []
+            s.setup.domains = []
+            s.setup.url = ""
+            // No token is shorter, so none is asked about while it is typed.
+            if s.setup.token.len() >= 40 { ask_for(mut s, .Domains { token: s.setup.token.clone() }) }
         },
-        .Addresses => if s.setup.addresses.is_empty() { if !is_busy(s) { ask_for(mut s, .Addresses { token: s.setup.token.clone() }) } } else { s.menu = "addresses" },
+        .Domains => s.menu = if s.menu == "domains" { "" } else { "domains" },
+        .Domain { name } => {
+            s.setup.domain = name.clone()
+            s.menu = ""
+            address_changed(mut s)
+        },
+        .Label { text } => {
+            s.setup.label = std.text.ascii_lower_str(text.trim())
+            address_changed(mut s)
+        },
         .Url { text } => {
             s.setup.url = text.trim().clone()
             s.menu = ""
@@ -141,6 +161,33 @@ pub fn setup_update(mut s: App, m: SetupMsg) {
             ask_for(mut s, .Forget)
         },
     }
+}
+
+/// Puts the address together and has it checked, one at a time.
+pub fn address_changed(mut s: App) {
+    let u = s.setup
+    let url = if u.domain.is_empty() || u.label.is_empty() || u.domains.is_empty() { "" } else { "${u.label}.${u.domain}" }
+    let token = u.token.clone()
+    s.setup.url = url.clone()
+    s.setup.found = .None
+    if url.is_empty() || s.setup.is_checking { return }
+    s.setup.is_checking = true
+    ask_for(mut s, .Check { token, address: url })
+}
+
+/// The computer of the vault that has an address, or empty.
+priv fn owner_of(s: App, address: str) -> str {
+    let p = s.state.primary
+    if host_of(p.url) == address { return device_name(s, p.device) }
+    for b in p.standbys { if host_of(b.url) == address { return device_name(s, b.device) } }
+    ""
+}
+
+/// Whether there is an address that the server on this Mac can have.
+pub fn has_address(s: App) -> bool {
+    let u = s.setup
+    if u.url.is_empty() || !owner_of(s, host_of(u.url)).is_empty() { return false }
+    !u.is_tunnel || !(u.found == .Some(tunnel.Use.Tunnel) || u.found == .Some(tunnel.Use.Other))
 }
 
 priv fn setup_next(mut s: App) {
@@ -168,7 +215,7 @@ priv fn can_go(s: App) -> bool {
     let u = s.setup
     let has_url = !u.url.is_empty()
     !is_busy(s) && (match u.step {
-        .Reach => has_url && (!u.is_tunnel || !u.token.is_empty()),
+        .Reach => has_address(s),
         .Other => has_url && !u.code.is_empty(),
         .Join => has_url,
         .Recover => has_url && is_whole(s.phrase),
@@ -305,14 +352,22 @@ pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
     space(mut v, "s", 1.0, 0.0)
     v.col("below", ui.Box { w: .Fill }) { mut v =>
         card(k, mut v, "fields") { mut v =>
-            if u.is_tunnel { setup_field(s, mut v, "token", true, "API token", "", u.token, true, |move t| .Setup { m: .Token { text: t } }) }
-            row(k, mut v, "address", !u.is_tunnel) { mut v =>
-                v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Address", 13.0, SANS, k.ink) }
-                field(k, mut v, "in", "vault.example.com", u.url, SANS, false, |move t| .Setup { m: .Url { text: t } })
-                if u.is_tunnel && !u.token.is_empty() { icon_button(k, mut v, "pick", I_SORT, 14.0, .Setup { m: .Addresses }) }
-            }
-            // Where a proxy of one's own has to send the address.
-            if !u.is_tunnel {
+            if u.is_tunnel {
+                row(k, mut v, "token", true) { mut v =>
+                    v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "API token", 13.0, SANS, k.ink) }
+                    field(k, mut v, "in", "", u.token, SANS, true, |move t| .Setup { m: .Token { text: t } })
+                    if !u.domains.is_empty() { icon(mut v, "ok", I_CHECK, 15.0, k.ok) }
+                }
+                if u.domains.is_empty() { return }
+                row_button(k, mut v, "domain", false, .Setup { m: .Domains }) { mut v =>
+                    v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Domain", 13.0, SANS, k.ink) }
+                    line_fill(mut v, "v", u.domain, 13.0, SANS, k.ink)
+                    icon(mut v, "i", I_SORT, 14.0, k.dim)
+                }
+                setup_field(s, mut v, "label", false, "Name", "inkan", u.label, false, |move t| .Setup { m: .Label { text: t } })
+            } else {
+                setup_field(s, mut v, "address", true, "Address", "vault.example.com", u.url, false, |move t| .Setup { m: .Url { text: t } })
+                // Where a proxy of one's own has to send the address.
                 row(k, mut v, "here", false) { mut v =>
                     line(mut v, "n", "Sends to", 13.0, SANS, k.ink)
                     line_end(mut v, "v", HERE, 12.0, MONO, k.dim)
@@ -320,7 +375,25 @@ pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if s.menu == "addresses" { menu(k, mut v, 240.0, [(a.clone(), a == u.url, .Setup { m: .Url { text: a.clone() } }) for a in u.addresses]) }
+        if s.menu == "domains" { menu(k, mut v, 260.0, [(a.clone(), a == u.domain, .Setup { m: .Domain { name: a.clone() } }) for a in u.domains]) }
+    }
+    if u.is_tunnel && !u.url.is_empty() { address_draw(s, mut v) }
+}
+
+/// The whole address, and whether it can be had.
+priv fn address_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let owner = owner_of(s, s.setup.url)
+    let (said, color) = if !owner.is_empty() { ("Used by $owner", rgb(0xc2571b)) } else { match s.setup.found {
+        .Some(.Free) => ("Available", k.ok),
+        .Some(.Tunnel) => ("Used by another tunnel", rgb(0xc2571b)),
+        .Some(.Other) => ("Used by something else", rgb(0xc2571b)),
+        .None => (if s.setup.is_checking { "Checking…" } else { "" }, k.dim),
+    } }
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(k.fill) })
+    v.row("whole", ui.Box { style: st, w: .Fill, h: px(38.0), gap: 9.0, align: .Center, pad: pad_xy(13.0, 0.0) }) { mut v =>
+        line_fill(mut v, "a", s.setup.url, 13.0, MEDIUM, k.ink)
+        line(mut v, "s", said, 13.0, MEDIUM, color)
     }
 }
 

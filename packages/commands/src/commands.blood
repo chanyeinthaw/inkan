@@ -34,7 +34,9 @@ This computer
 
 Server
   serve [--listen ADDRESS] [--url URL]
-  tunnel HOSTNAME [--port PORT]     Reach the server through Cloudflare. Reads an API token from standard input
+  tunnel [HOSTNAME] [--port PORT]   Reach the server through Cloudflare. Reads an API token from standard input,
+                                    and without HOSTNAME asks which domain and name to use
+  tunnel --domains                  List the domains that the token can use
   tunnel --remove
   service install|status|restart|uninstall
   backup FILE | restore FILE
@@ -49,7 +51,7 @@ priv struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>,
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" => .Some(0),
+        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" => .Some(0),
         "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
@@ -347,16 +349,61 @@ priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, st
     fail failure("Nobody approved this computer in 15 minutes")
 }
 
-/// `inkan tunnel HOSTNAME`
-priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failure } {
+/// A line that someone types, or `usual` when it is empty.
+priv fn ask_line(prompt: str, usual: str) -> str needs { std.os.Libc, std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("$prompt [$usual]: ")) catch { std.sys.IoError { .. } => fail failure("Cannot ask") }
+    let typed = std.bytes.Bytes.new()
+    // A terminal hands over whole lines.
+    let input = std.os.from_raw(0)
+    let n = typed.read_from_fd(input, 4096) ?? 0
+    // Standard input stays open for the next question.
+    let _ = std.os.into_raw(move input)
+    if n == 0 { fail failure("Nothing was chosen") }
+    let text = std.text.from_utf8_lossy(typed).trim().clone()
+    if text.is_empty() { usual.clone() } else { text }
+}
+
+/// Asks for a domain of the token and a name before it, until the address is free.
+priv fn choose_hostname(token: str, dir: str) -> str needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let all = [z.name.clone() for z in tunnel.zones(token) catch { e => fail failure(e.message) }]
+    if all.is_empty() { fail failure("This token has no domains") }
+    let domain = all[0].clone()
+    if all.len() > 1 {
+        note("")
+        for i in 0..all.len() { note("  ${i + 1}  ${all[i]}") }
+        loop {
+            let at = std.text.parse_u64(ask_line("Domain", "1")?) ?? 0
+            if at >= 1 && at <= all.len() { domain = all[at - 1].clone(); break }
+            note("Choose a number from 1 to ${all.len()}")
+        }
+    }
+    loop {
+        let hostname = "${std.text.ascii_lower_str(ask_line("Name before .$domain", tunnel.label_of(computer_name()))?)}.$domain"
+        let found = if tunnel.hostname(dir) == .Some(hostname.clone()) { tunnel.Use.Free } else { tunnel.use_of(token, hostname) catch { e => fail failure(e.message) } }
+        match found {
+            .Free => if std.text.ascii_lower_str(ask_line("Use $hostname?", "y")?).starts_with("y") { return hostname },
+            .Tunnel => note("$hostname is used by another tunnel"),
+            .Other => note("$hostname is used by something else"),
+        }
+    }
+}
+
+/// `inkan tunnel [HOSTNAME]`
+priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let port = std.text.parse_u64(if w.has("--port") { w.one("--port") } else { "7900" }) catch { _ => fail failure("The port is a number") }
+    if port == 0 || port > 65535 { fail failure("The port is a number up to 65535") }
+    let is_asking = w.plain.is_empty() && !w.has("--remove") && !w.has("--domains")
+    if is_asking && !std.sys.Stdio.is_tty(0) { fail failure("Say which hostname, such as vault.example.com") }
     let token = read_secret("Cloudflare API token")?
     if w.has("--remove") {
         tunnel.remove(token, dir) catch { e => fail failure(e.message) }
         return note("The tunnel is gone")
     }
-    let hostname = w.need(0, "a hostname, such as vault.example.com")?
-    let port = std.text.parse_u64(if w.has("--port") { w.one("--port") } else { "7900" }) catch { _ => fail failure("The port is a number") }
-    if port == 0 || port > 65535 { fail failure("The port is a number up to 65535") }
+    if w.has("--domains") {
+        for z in tunnel.zones(token) catch { e => fail failure(e.message) } { print("${z.name}\n")? }
+        return
+    }
+    let hostname = if is_asking { choose_hostname(token, dir)? } else { w.plain[0].clone() }
     tunnel.create(token, hostname, port.to_u16(), dir) catch { e => fail failure(e.message) }
     note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
 }

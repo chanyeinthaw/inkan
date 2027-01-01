@@ -1012,3 +1012,167 @@ main > .hero {
     animation: none !important;
   }
 }
+
+/* What each device keeps and can do. */
+.hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.devices {
+  width: 100%;
+  margin-top: 44px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: center;
+}
+.devices th {
+  font-weight: 500;
+}
+.devices thead :is(th, td) {
+  padding: 0 4px 20px;
+}
+.devices .art {
+  display: block;
+  width: 64px;
+  margin: 0 auto 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+}
+.devices tbody tr {
+  border-top: 1px solid var(--edge);
+}
+.devices tbody tr:last-child {
+  border-bottom: 1px solid var(--edge);
+}
+.devices tbody th {
+  padding: 15px 12px 15px 0;
+  text-align: left;
+}
+.devices td {
+  padding: 12px 6px;
+}
+.devices .keeps td {
+  vertical-align: top;
+  padding-block: 20px;
+}
+.devices small {
+  display: block;
+  margin-top: 8px;
+  color: var(--dim);
+  font-size: 13px;
+}
+/* A name that can be read, and a value that cannot. */
+.copy {
+  display: grid;
+  gap: 6px;
+  width: min(100%, 132px);
+  margin: auto;
+  padding: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--raise);
+}
+.copy i {
+  display: grid;
+  grid-template-columns: var(--w) 1fr;
+  gap: 6px;
+  height: 8px;
+}
+.copy i::before {
+  border-radius: 3px;
+  background: var(--ink);
+  content: '';
+}
+.copy i::after {
+  border-radius: 3px;
+  background: repeating-linear-gradient(115deg, var(--dim) 0 2px, transparent 2px 5px);
+  content: '';
+}
+.slot {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  margin: auto;
+  border: 1.5px dashed color-mix(in srgb, var(--dim) 60%, transparent);
+  border-radius: 50%;
+  place-items: center;
+}
+.slot.full {
+  border: 0;
+  background: var(--ink);
+  color: var(--paper);
+}
+.mark {
+  display: inline-grid;
+  height: 24px;
+  place-items: center;
+  vertical-align: middle;
+}
+.mark.is-ask {
+  color: var(--seal);
+}
+.mark.is-no::before {
+  width: 12px;
+  border-top: 1.5px solid var(--dim);
+  content: '';
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 26px;
+  margin: 18px 0 0;
+  padding: 0;
+  color: var(--dim);
+  font-size: 14px;
+  list-style: none;
+}
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.legend .is-own {
+  color: var(--ink);
+}
+@media (min-width: 900px) {
+  .devices thead td {
+    width: 26%;
+  }
+}
+@media (max-width: 899px) {
+  .devices {
+    font-size: 13px;
+  }
+  .devices thead td {
+    width: 27%;
+  }
+  .devices .art {
+    width: 40px;
+  }
+  .devices td {
+    padding-inline: 3px;
+  }
+  .devices small {
+    font-size: 11px;
+  }
+  .copy {
+    gap: 5px;
+    padding: 8px;
+    border-radius: 9px;
+  }
+  .copy i {
+    gap: 3px;
+    height: 6px;
+  }
+  .slot {
+    width: 38px;
+    height: 38px;
+  }
+}

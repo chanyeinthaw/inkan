@@ -4,6 +4,7 @@ import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wg
 import ApprovalFlow from '../components/ApprovalFlow.astro'
 import Apps from '../components/Apps.astro'
 import Day from '../components/Day.astro'
+import Devices from '../components/Devices.astro'
 import Logo from '../components/Logo.astro'
 import ServerView from '../components/ServerView.astro'
 import Stage from '../components/Stage.astro'
@@ -61,6 +62,14 @@ const description = 'Your AI agent needs AWS credentials to deploy. Approve on y
           </div>
           <ServerView />
         </div>
+      </section>
+
+      <section class="wrap" id="devices">
+        <div class="intro">
+          <h2>What lives where</h2>
+          <p>Every device keeps the same encrypted vault. Your phone and Mac hold the key.</p>
+        </div>
+        <Devices />
       </section>
 
       <section class="wrap">

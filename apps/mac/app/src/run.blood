@@ -233,7 +233,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             Native.count(waits.to_u32())
         }
         // Without its window the app is only in the menu bar.
-        if s.has_window != has_dock {
+        if s.has_window != has_dock && r.is_open(main_window(s)) {
             has_dock = s.has_window
             if !has_dock { let _ = r.with_window(main_window(s)) { mut sh => let _ = sh.set_dock_icon_visible(false) } }
         }
