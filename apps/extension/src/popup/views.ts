@@ -11,11 +11,13 @@ type Name =
   | 'back'
   | 'card'
   | 'check'
+  | 'chev'
   | 'copy'
   | 'download'
   | 'edit'
   | 'eye'
   | 'generator'
+  | 'globe'
   | 'keyfile'
   | 'more'
   | 'note'
@@ -322,39 +324,53 @@ const row = (h: H, model: Model, entry: Entry, isMatch: boolean) =>
     )
 
 const KINDS = [
-  ['', 'All'],
-  ['login', 'Logins'],
-  ['card', 'Cards'],
-  ['secret', 'Secrets'],
-  ['key', 'Keys'],
-  ['note', 'Notes'],
+  ['', 'All', 'vault'],
+  ['login', 'Logins', 'globe'],
+  ['secret', 'Secrets', 'secrets'],
+  ['key', 'Keys', 'keyfile'],
+  ['card', 'Cards', 'card'],
+  ['note', 'Notes', 'note'],
 ] as const
 
 const isKind = (entry: Entry, kind: string) => kind === '' || entry.kind === kind
 
-const kinds = (h: H, model: Model) =>
-  h.div.class('kinds').children(
-    KINDS.map(([kind, label]) =>
+/** A menu over the list. A click beside it closes it. */
+const menu = (h: H, className: string, choices: ReadonlyArray<ReturnType<typeof button>>) =>
+  h.div
+    .class('over')
+    .on('click', Message.Choosing({ menu: null }))
+    .children(h.div.class('menu', className).children(choices))
+
+/** What the list shows, under its title. */
+const shownMenu = (h: H, model: Model, view: View) =>
+  menu(
+    h,
+    'shown',
+    KINDS.map(([kind, label, name]) =>
       h.button
         .attrs({ type: 'button', 'aria-pressed': model.kind === kind ? 'true' : 'false' })
-        .class('kind', model.kind === kind && 'on')
+        .class('choose')
         .on('click', Message.Picked({ kind }))
-        .children(label),
+        .children(
+          icon(h, 'check'),
+          icon(h, name),
+          h.span.class('t').children(label),
+          h.span
+            .class('s')
+            .children(
+              String(view.entries.filter(one => !one.is_trashed && isKind(one, kind)).length),
+            ),
+        ),
     ),
   )
 
 /** What can be new, under the button for it. */
 const newMenu = (h: H) =>
-  h.div
-    .class('over')
-    .on('click', Message.Choosing({ is: false }))
-    .children(
-      h.div
-        .class('menu')
-        .children(
-          NEW.map(([kind, label]) => button(h, label, 'choose', Message.ChoseKind({ kind }))),
-        ),
-    )
+  menu(
+    h,
+    'new',
+    NEW.map(([kind, label]) => button(h, label, 'choose', Message.ChoseKind({ kind }))),
+  )
 
 const add = (kind: string) => Message.ChoseKind({ kind })
 
@@ -391,10 +407,22 @@ const listView = (h: H, model: Model, view: View) => {
   const matching = found.filter(({ id }) => view.matches.includes(id))
   const others = found.filter(({ id }) => !view.matches.includes(id))
   return h.main.children(
-    bar(h, 'Vault', null, [h, 'plus', 'New', Message.Choosing({ is: !model.isChoosing })]),
-    model.isChoosing ? newMenu(h) : null,
+    h.header.children(
+      h.span.class('side'),
+      h.h1.children(
+        h.button
+          .attrs({ type: 'button', 'aria-expanded': model.menu === 'shown' ? 'true' : 'false' })
+          .class('shows')
+          .on('click', Message.Choosing({ menu: 'shown' }))
+          .children(KINDS.find(([kind]) => kind === model.kind)?.[1] ?? 'All', icon(h, 'chev')),
+      ),
+      h.span
+        .class('side', 'right')
+        .children(iconButton(h, 'plus', 'New', Message.Choosing({ menu: 'new' }))),
+    ),
+    model.menu === 'shown' ? shownMenu(h, model, view) : null,
+    model.menu === 'new' ? newMenu(h) : null,
     standing(h, view),
-    kinds(h, model),
     problem(h, model),
     h.div
       .class('scroll')

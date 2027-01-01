@@ -48,6 +48,10 @@ const Part = Schema.Struct({
 })
 export type Part = typeof Part.Type
 
+/** The open menu: what the list shows, or what can be new. */
+const Menu = Schema.NullOr(Schema.Literals(['shown', 'new']))
+export type Menu = typeof Menu.Type
+
 export const Model = Schema.Struct({
   view: Schema.NullOr(View),
   page: Page,
@@ -61,9 +65,8 @@ export const Model = Schema.Struct({
   draft: Draft,
   extras: Schema.Array(Extra),
   parts: Schema.Array(Part),
-  /** The kind of a new entry, and whether the choice of one is open. */
   kindOfNew: Schema.String,
-  isChoosing: Schema.Boolean,
+  menu: Menu,
   /** The values of the entry that show, for how many seconds more, and its code with the seconds left. */
   values: Schema.Record(Schema.String, Schema.String),
   seconds: Schema.Finite,
@@ -108,7 +111,7 @@ export const Message = UiSchema.TaggedEnum({
   /** Changes the field of one's own at `at`. */
   Extended: { at: Schema.Finite, extra: Schema.NullOr(Extra) },
   Valued: { at: Schema.Finite, part: Schema.NullOr(Part) },
-  Choosing: { is: Schema.Boolean },
+  Choosing: { menu: Menu },
   ChoseKind: { kind: Schema.String },
   /** The view from before, which shows until the background answers. */
   Remembered: { view: Schema.NullOr(View) },

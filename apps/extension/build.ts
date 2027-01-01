@@ -122,7 +122,7 @@ await cp(`${here}/icons`, `${dist}/icons`, { recursive: true })
 await Promise.all(
   [
     ...['more', 'search', 'secrets', 'settings'].map(name => `icons/line/${name}.svg`),
-    ...['card', 'eye', 'keyfile', 'note', 'stamp', 'trash', 'vault'].map(
+    ...['card', 'chev', 'eye', 'globe', 'keyfile', 'note', 'stamp', 'trash', 'vault'].map(
       name => `apps/ios/icons/line/${name}.svg`,
     ),
     'apps/mac/icons/generator.svg',

@@ -20,7 +20,7 @@ const START: Model = {
   extras: [],
   parts: [],
   kindOfNew: 'login',
-  isChoosing: false,
+  menu: null,
   values: {},
   seconds: 0,
   code: '',
@@ -288,7 +288,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
         draft,
         extras: page === 'form' ? extrasOf(entry) : [],
         parts: page === 'form' ? partsOf(entry) : [],
-        isChoosing: false,
+        menu: null,
         ...wait,
         pin: '',
         copied: '',
@@ -302,7 +302,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       return page === 'generator' ? $.set(next).run(generate(next)) : $.set(next)
     },
     Searched: ($, { value }) => $.evolve({ search: value }),
-    Picked: ($, { kind }) => $.evolve({ kind }),
+    Picked: ($, { kind }) => $.evolve({ kind, menu: null }),
     TypedAddress: ($, { value }) => $.evolve({ address: value, error: null }),
     TypedPin: ($, { value }) => {
       const pin = value.replaceAll(/\D/g, '').slice(0, 6)
@@ -323,13 +323,13 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       else parts[at] = part
       return $.evolve({ parts, error: null })
     },
-    Choosing: ($, { is }) => $.evolve({ isChoosing: is }),
+    Choosing: ($, { menu }) => $.evolve({ menu }),
     ChoseKind: ($, { kind }) => {
       const draft: Record<string, string> =
         kind === 'login' ? { title: $.model.view?.host ?? '', urls: originOf($.model) } : {}
       return $.evolve({
         kindOfNew: kind,
-        isChoosing: false,
+        menu: null,
         page: 'form',
         id: '',
         draft,

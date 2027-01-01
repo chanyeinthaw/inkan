@@ -112,6 +112,10 @@ ul {
   mask-image: url('icons/check.svg');
 }
 
+.icon.chev {
+  mask-image: url('icons/chev.svg');
+}
+
 .icon.copy {
   mask-image: url('icons/copy.svg');
 }
@@ -138,6 +142,10 @@ ul {
 
 .icon.generator {
   mask-image: url('icons/generator.svg');
+}
+
+.icon.globe {
+  mask-image: url('icons/globe.svg');
 }
 
 .icon.keyfile {
@@ -257,24 +265,26 @@ h2 {
   content: '';
 }
 
-.kinds {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  padding: 0 10px 6px;
-}
-
-.kind {
-  height: 36px;
-  padding: 0 12px;
+/* The title of the list, which opens the menu of what it shows. */
+.shows {
+  display: inline-flex;
+  height: 40px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 14px;
   border-radius: 99px;
-  color: var(--dim);
-  font-weight: 500;
+  font-weight: 600;
 }
 
-.kind.on {
+.shows:hover {
   background: var(--fill);
-  color: var(--ink);
+}
+
+.shows .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--dim);
+  rotate: 90deg;
 }
 
 /* ---- What scrolls ---- */
@@ -950,7 +960,7 @@ button.line:hover {
   border-color: var(--blue);
 }
 
-/* ---- The menu of what can be new ---- */
+/* ---- Menus over the list ---- */
 
 .over {
   position: absolute;
@@ -980,6 +990,39 @@ button.line:hover {
 
 .choose:hover {
   background: var(--fill);
+}
+
+.menu.shown {
+  right: 0;
+  left: 0;
+  width: 240px;
+  margin: 0 auto;
+}
+
+.shown .choose {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  text-align: left;
+}
+
+.shown .choose .t {
+  flex: 1;
+}
+
+.shown .choose .s {
+  font-variant-numeric: tabular-nums;
+}
+
+.shown .icon.check {
+  width: 16px;
+  height: 16px;
+  visibility: hidden;
+}
+
+.shown [aria-pressed='true'] .icon.check {
+  visibility: visible;
 }
 
 /* ---- Entries in full ---- */
