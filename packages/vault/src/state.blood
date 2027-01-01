@@ -10,6 +10,8 @@ pub struct Device {
     pub box: Vec<u8>
     pub is_approver: bool
     pub is_removed: bool = false
+    /// Whether it may approve, or might before it was removed.
+    priv was_approver: bool
 }
 
 /// One phrase's public keys. `previous` holds the secrets of the phrase before it, locked to this one, and
@@ -94,7 +96,7 @@ pub fn State.check(s: State, signed: Signed, is_vouched: bool) -> Item needs { c
         if author.is_removed && !is_vouched { fail Refusal.Removed }
         check_signature(author.sign, signed)?
     }
-    check_rules(s, item)?
+    check_rules(s, item, is_vouched)?
     item
 }
 
@@ -104,9 +106,10 @@ priv fn check_signature(public: [u8], signed: Signed) needs { crypto.Crypto } fa
 }
 
 /// What each author may write. This also keeps out what `apply` could not use.
-priv fn check_rules(s: State, item: Item) fails { Refusal } {
+priv fn check_rules(s: State, item: Item, is_vouched: bool) fails { Refusal } {
     let is_owner = item.by == OWNER
-    let is_approver = !is_owner && (s.devices.get_view(item.by) is .Some(d) && d.is_approver)
+    // What a removed device wrote before reaches some devices only after they know of the removal.
+    let is_approver = !is_owner && (s.devices.get_view(item.by) is .Some(d) && (d.is_approver || (is_vouched && d.was_approver)))
     match item.body {
         .Genesis { .. } => fail Refusal.OtherVault,
         .Epoch { next, .. } => if !is_owner || next != s.owners.len() { fail Refusal.NotAllowed },
@@ -156,7 +159,7 @@ pub fn State.apply(mut s: State, item: Item) {
             s.owners.push(Owner { item: item.id.clone(), sign: unbase64(owner) ?? [], box: unbase64(box) ?? [], previous: previous.clone(), approvers: approvers.clone() }),
         .Device { device, name, kind, sign, box, approver } => {
             s.devices.insert(device.clone(), Device {
-                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver && !s.removed.contains(device), is_removed: s.removed.contains(device)
+                id: device.clone(), name: name.clone(), kind: kind.clone(), sign: unbase64(sign) ?? [], box: unbase64(box) ?? [], is_approver: approver && !s.removed.contains(device), is_removed: s.removed.contains(device), was_approver: approver
             })
         },
         // For good: a primary that passes the device on again after this does not bring it back.

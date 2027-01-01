@@ -39,7 +39,7 @@ priv fn State.write(mut s: State, id: str, by: str, secret: [u8], body: Body) ne
     let epoch = if by == OWNER && !s.owners.is_empty() { s.epoch() } else { 0 }
     let item = Item { id: id.clone(), vault, by: by.clone(), epoch, body: body.clone() }
     let signed = sign(secret, "item", item)?
-    if !(body is .Genesis { .. }) { check_rules(s, item) catch { why => fail refused(why) } }
+    if !(body is .Genesis { .. }) { check_rules(s, item, false) catch { why => fail refused(why) } }
     Log.put([Row { seq: 0, id: id.clone(), signed }])?
     s.apply(item)
 }
