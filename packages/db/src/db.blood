@@ -91,7 +91,7 @@ pub layer Desk: sync.Desk needs { sql.Db, std.sys.Clock } {
         [t.text.clone() for t in found]
     }
     fn changed(rev: u64, limit: u64) -> Vec<sync.Letter> fails { vault.Problem } {
-        let found = sql"select kind,id,at,rev,text from board where rev>${rev.to_i64()} and kind<>'server' order by rev limit ${limit.to_i64()}".query_as<Changed>() catch { e => fail unable(e) }
+        let found = sql"select kind,id,at,rev,text from board where rev>${rev.to_i64()} and kind not in ('server','sign-in') order by rev limit ${limit.to_i64()}".query_as<Changed>() catch { e => fail unable(e) }
         [sync.Letter { kind: c.kind.clone(), id: c.id.clone(), at: c.at, rev: c.rev.to_u64(), text: c.text.clone() } for c in found]
     }
     fn news() -> u64 fails { vault.Problem } {

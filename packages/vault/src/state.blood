@@ -27,7 +27,7 @@ pub struct Owner { pub item: str, pub sign: Vec<u8>, pub box: Vec<u8>, pub previ
 priv struct Merged { priv loser: str, priv by: str, priv lock: str, priv kept: Vec<str> }
 
 /// A computer that devices sync and ask through. All use the one with the lowest `rank` that they can reach.
-pub struct Point { pub device: str, pub url: str, pub rank: i64, priv is_on: bool = true, priv item: str = "", priv epoch: u64 = 0, priv at: i64 = 0 }
+pub struct Point { pub device: str, pub url: str, pub rank: i64, pub was: str = "", priv is_on: bool = true, priv item: str = "", priv epoch: u64 = 0, priv at: i64 = 0 }
 
 /// What the newest `Primary` item says.
 priv struct Primary { priv item: str = "", priv epoch: u64 = 0, priv term: u64 = 0, priv points: Vec<Point> = [] }
@@ -284,9 +284,9 @@ pub fn State.apply(mut s: State, item: Item) {
         },
         .Newer => s.has_newer = true,
         .Hold { device, name, lock } => s.held.insert("$name|$device", lock.clone()),
-        .Point { at, device, url, rank, is_on } => {
+        .Point { at, device, url, rank, is_on, was } => {
             let is_old = s.places.get_cloned(device) is .Some(p) && !is_newer((item.epoch, at.to_u64(), item.id.clone()), (p.epoch, p.at.to_u64(), p.item.clone()))
-            if !is_old { s.places.insert(device.clone(), Point { device: device.clone(), url: url.clone(), rank, is_on, item: item.id.clone(), epoch: item.epoch, at }) }
+            if !is_old { s.places.insert(device.clone(), Point { device: device.clone(), url: url.clone(), rank, was: was.clone(), is_on, item: item.id.clone(), epoch: item.epoch, at }) }
         },
         .Primary { term, device, url, standbys } => if is_newer((item.epoch, term, item.id.clone()), (s.primary.epoch, s.primary.term, s.primary.item.clone())) {
             let points: Vec<Point> = [Point { device: device.clone(), url: url.clone(), rank: 0 }]
@@ -342,6 +342,9 @@ pub fn State.points(s: State) -> Vec<Point> {
     out.sort_by { a, b => if a.rank != b.rank { a.rank.cmp(b.rank) } else { a.device.cmp(b.device) } }
     out
 }
+
+/// Where a meeting point answers: at its address, and while that changes at the one from before.
+pub fn Point.urls(p: Point) -> Vec<str> { if p.was.is_empty() { [p.url.clone()] } else { [p.url.clone(), p.was.clone()] } }
 
 /// Where the computers answered that are in the vault and are no meeting points anymore.
 pub fn State.former_points(s: State) -> Vec<str> {

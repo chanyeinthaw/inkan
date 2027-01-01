@@ -1,11 +1,13 @@
 /// The app with a vault, a meeting point and an enclave that are not real.
 ///
 /// `INKAN_STAGE` is `new` for a Mac without a vault, `join` for one beside a vault, `write` for a request to write, `empty` for
-/// a vault without anything, `phrase` for one whose phrase was just changed, and else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
+/// a vault without anything, `phrase` for one whose phrase was just changed, `move` for one with more devices whose address can change, and else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
 /// `INKAN_SHOT` drive it: see `drive.blood` of the app.
 namespace stage
 
 priv const URL: str = "https://vault.example.com"
+/// Where the meeting point is when its address changes.
+priv const MOVED: str = "https://oxygen.tailnet.ts.net:7900"
 /// A meeting point that does not answer.
 priv const AWAY: str = "https://neon.example.com"
 priv const CODE: str = "K7QX-M2PD"
@@ -51,17 +53,22 @@ layer Drawer(home: str): app.Enclave needs { std.sys.Fs } {
     fn forget() fails { vault.Problem } { std.sys.Fs.remove("$home/keys") ?? () }
 }
 
-layer Station: app.Station {
+/// `url` is where the server on this Mac is.
+layer Station(url: str): app.Station {
     fn domains(_token: str) -> Vec<str> fails { vault.Problem } { ["example.com", "example.org"] }
     fn use_of(_token: str, address: str) -> tunnel.Use fails { vault.Problem } { if address == "www.example.com" { .Other } else { .Free } }
-    fn start(_reach: app.Reach) -> app.Started fails { vault.Problem } { app.Started { url: URL, code: CODE } }
-    fn stop(_reach: app.Reach) fails { vault.Problem } {}
+    fn start(_url: str, _is_joined: bool) -> app.Started fails { vault.Problem } { app.Started { url: url.clone(), code: CODE } }
+    fn stop() fails { vault.Problem } {}
     fn resume() fails { vault.Problem } {}
     fn pause() fails { vault.Problem } {}
-    fn serving() -> Option<app.Serving> fails { vault.Problem } { .Some(app.Serving { url: "https://inkan2.example.com", is_running: true }) }
+    fn serving() -> Option<app.Serving> fails { vault.Problem } { .Some(app.Serving { url: url.clone(), is_running: true }) }
     fn join(_to: app.Invite) -> str fails { vault.Problem } { "" }
     fn joined() -> str fails { vault.Problem } { "" }
-    fn serve(_reach: app.Reach) fails { vault.Problem } {}
+    fn tailscale() -> tailscale.Look { tailscale.Look { stage: .Ready, address: MOVED } }
+    fn prepare(_reach: app.Reach) -> str fails { vault.Problem } { MOVED }
+    fn reached(_url: str, _is_new: bool) fails { vault.Problem } {}
+    fn drop(_url: str) fails { vault.Problem } {}
+    fn lead(_url: str) fails { vault.Problem } {}
 }
 
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
@@ -143,6 +150,25 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     }
 }
 
+/// Has another device in the vault, which `is_moved` when it can reach the new address.
+priv fn add(home: str, name: str, kind: str, is_moved: bool) needs { host.Ffi, app.Enclave, crypto.Crypto, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem, sql.Error } {
+    let file = "$home/$name.db"
+    provide { host.Sqlite(file, false) } { db.prepare()? }
+    let link = provide { host.Sqlite(file, false), db.Log } { sync.start_joining(URL, name, kind)? }
+    provide { host.Sqlite(app.database(home), false), db.Log } {
+        let s = vault.load()?
+        let .Some(me) = sync.me()? else { return }
+        sync.approve_join(mut s, me, app.keys_for(mut s, me, "")?, sync.read_link(link)?, false)?
+    }
+    provide { host.Sqlite(file, false), db.Log } {
+        let s = vault.State.new()
+        let _ = sync.finish_joining(mut s)?
+        let .Some(me) = sync.me()? else { return }
+        let _ = sync.run(mut s, me)?
+        if is_moved { let _ = sync.sign_in(MOVED, me.device, vault.unbase64(me.sign)?)? }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, logs.None, host.Ffi, host.Http, host.Local.Live, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
         let stage = std.sys.Env.var("INKAN_STAGE") ?? ""
@@ -150,15 +176,22 @@ pub fn main() -> u8 {
         std.sys.Fs.create_dir_mode(home, 0o700) catch { std.sys.IoError { .. } => return 1 }
         try {
             let it = vault.new_me()?
-            let machine = vault.introduce(it, "silicon", "cli")?
+            let machine = vault.introduce(it, if stage == "move" { "oxygen" } else { "silicon" }, "cli")?
             provide { host.Sqlite(host_file(home), false) } { db.prepare()? }
             provide { host.Sqlite(app.database(home), false) } { db.prepare()? }
             // Another device's log.
             let beside = "$home/beside.db"
             provide { host.Sqlite(beside, false) } { db.prepare()? }
-            provide { Point(home, machine), Drawer(home), Station, sync.Folder("$home/files") } {
+            provide { Point(home, machine), Drawer(home), Station(if stage == "new" { app.ONLY_HERE } else { URL }), sync.Folder("$home/files") } {
                 let script = std.sys.Env.var("INKAN_SCRIPT") ?? ""
                 if stage != "new" { provide { host.Sqlite(if stage == "join" { beside } else { app.database(home) }, false), db.Log } { fill(it)? } }
+                // A real server says by itself what it can do.
+                if stage == "move" { provide { host.Sqlite(app.database(home), false), db.Log } {
+                    let s = vault.load()?
+                    s.acknowledge(it)?
+                    if sync.me()? is .Some(me) { let _ = sync.run(mut s, me)? }
+                } }
+                if stage == "move" { for d in [("iPhone", "iphone", true), ("silicon", "cli", true), ("neon", "cli", false)] { add(home, d.0, d.1, d.2)? } }
                 if script.contains("JOIN") {
                     provide { host.Sqlite(beside, false), db.Log } { script = script.replace("JOIN", sync.start_joining(URL, "iPhone", "iphone")?) }
                 }

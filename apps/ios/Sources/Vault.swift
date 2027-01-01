@@ -38,6 +38,8 @@ final class Vault {
     private(set) var isOffline = false
     var unsent: Int { entries.count { $0.isUnsent } }
     var asked: Asked?
+    /// The code of another device that this iPhone scanned to join its vault.
+    var invite: String?
     private var waiting: Task<Void, any Error>?
     /// Opening a link.
     let linkAction = Action()
@@ -184,13 +186,17 @@ final class Vault {
     /// Opens a link to a request or to join, `https` as the server makes them or `inkan` for this app, or a new computer's
     /// setup code, which is an address with the code behind it.
     func open(link: String) async throws {
-        guard status?.stage == .ready else { return }
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/^inkan:/, with: "https:")
+        guard status?.stage == .ready else {
+            if isInvite(link) { invite = link }
+            return
+        }
         if let parts = URLComponents(string: link), let host = parts.host, let code = parts.fragment, ["", "/"].contains(parts.path) {
             asked = .setUp(url: address(host + (parts.port.map { ":\($0)" } ?? "")), code: code)
             return
         }
         switch URL(string: link)?.pathComponents.dropLast().last {
+        case "i": throw CoreError(message: "This iPhone has a vault already")
         case "r": asked = .request(try await core.openRequest(link))
         case "j": asked = .join(link: link, try await core.openJoin(link))
         default: throw CoreError(message: "That is not an Inkan link")
@@ -206,6 +212,8 @@ final class Vault {
         await refresh()
     }
 }
+
+func isInvite(_ link: String) -> Bool { URL(string: link)?.pathComponents.dropLast().last == "i" }
 
 /// Copies a value for this iPhone only, and for a minute.
 func copyText(_ text: String) {

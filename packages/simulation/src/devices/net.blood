@@ -10,7 +10,10 @@ pub shareable service Net {
     fn take(url: str) -> Option<sync.Host>
     /// A machine that is off keeps its disk, but not what it had in memory.
     fn set_off(url: str, is_off: bool)
+    /// Whether nobody answers there: its machine is off, or the address leads nowhere.
     fn is_off(url: str) -> bool
+    /// Ends one address of a machine, which may have another.
+    fn end(url: str)
     /// The fault happens to call number `at` from now, starting at 1.
     fn plan(fault: Fault, at: u64)
     fn next_fault() -> Fault
@@ -18,14 +21,15 @@ pub shareable service Net {
     fn take_refusal() -> bool
 }
 
-priv struct Wires { priv hosts: Map<str, sync.Host>, priv off: Set<str>, priv fault: Fault = .None, priv at: u64 = 0, priv will_refuse: bool = false }
+priv struct Wires { priv hosts: Map<str, sync.Host>, priv off: Set<str>, priv ended: Set<str>, priv fault: Fault = .None, priv at: u64 = 0, priv will_refuse: bool = false }
 
 pub layer Net.Live: Net {
-    let all: std.sync.Mutex<Wires> = std.sync.Mutex.new(Wires { hosts: Map.new(), off: Set.new() })
-    fn put(url: str, h: sync.Host) { all.with { w => w.hosts.insert(url.clone(), h.clone()) } }
-    fn take(url: str) -> Option<sync.Host> { all.with { w => w.hosts.remove(url) } }
-    fn set_off(url: str, is_off: bool) { all.with { w => { if is_off { let _ = w.off.insert(url.clone()) } else { let _ = w.off.remove(url) } } } }
-    fn is_off(url: str) -> bool { all.with { w => w.off.contains(url) } }
+    let all: std.sync.Mutex<Wires> = std.sync.Mutex.new(Wires { hosts: Map.new(), off: Set.new(), ended: Set.new() })
+    fn put(url: str, h: sync.Host) { all.with { w => w.hosts.insert(machine_of(url), h.clone()) } }
+    fn take(url: str) -> Option<sync.Host> { all.with { w => w.hosts.remove(machine_of(url)) } }
+    fn set_off(url: str, is_off: bool) { all.with { w => { if is_off { let _ = w.off.insert(machine_of(url)) } else { let _ = w.off.remove(machine_of(url)) } } } }
+    fn is_off(url: str) -> bool { all.with { w => w.off.contains(machine_of(url)) || w.ended.contains(url) } }
+    fn end(url: str) { all.with { w => { let _ = w.ended.insert(url.clone()) } } }
     fn plan(fault: Fault, at: u64) { all.with { w => { w.fault = fault; w.at = at; w.will_refuse = false } } }
     fn next_fault() -> Fault {
         all.with { w =>
@@ -38,8 +42,14 @@ pub layer Net.Live: Net {
     fn take_refusal() -> bool { all.with { w => std.mem.replace<bool>(mut w.will_refuse, false) } }
 }
 
-/// Every machine is a folder's file. The address is the name, as in `https://silicon`.
-pub fn file_of(folder: str, url: str) -> str { "$folder/${url["https://".len()..]}.db" }
+/// The machine at an address: `https://silicon` for `https://silicon:2`.
+priv fn machine_of(url: str) -> str {
+    let parts = url.split(":")
+    "${parts[0]}:${parts[1]}"
+}
+
+/// Every machine is a folder's file, with its name.
+pub fn file_of(folder: str, url: str) -> str { "$folder/${machine_of(url)["https://".len()..]}.db" }
 
 pub layer Lossy(folder: str): sync.Wire needs { Net, crypto.Crypto, host.Ffi, std.sys.Clock } {
     fn call(url: str, name: str, token: str, sent: [u8], _ms: u64) -> sync.Answer fails { sync.Offline } {

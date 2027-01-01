@@ -16,7 +16,7 @@ priv fn picture(s: vault.State) -> str {
     }
     for d in s.devices.values() { lines.push("${short(d.id)} ${d.name}: ${d.is_approver} ${d.is_removed}") }
     lines.push("newer ${s.has_newer}")
-    lines.push("points ${std.text.join([p.url.clone() for p in s.points()], " ")}, phrase ${std.enc.hex_str(s.owners[s.epoch()].box)[0..8]}, erased ${s.erased.len()}")
+    lines.push("points ${std.text.join([std.text.join(p.urls(), " or ") for p in s.points()], " ")}, phrase ${std.enc.hex_str(s.owners[s.epoch()].box)[0..8]}, erased ${s.erased.len()}")
     lines.sort()
     std.text.join(lines, "\n")
 }
@@ -79,7 +79,7 @@ priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys
                 let .Some(me) = sync.me()? else { continue }
                 if s.devices.get_view(w.people[d].device) is .Some(x) && !x.is_removed {
                     let keys = w.current_keys(i, mut s, me)?
-                    for m in w.people { if !m.url.is_empty() && !m.is_removed && s.point(m.device).is_none() { s.set_point(keys, m.device, m.url)? } }
+                    for m in w.people { if !m.url.is_empty() && !m.is_removed && s.point(m.device).is_none() { s.set_point(keys, m.device, m.at)? } }
                     s.remove_device(keys, w.people[d].device)?
                 }
             } } catch { vault.Problem { message } => fail simulation.broken("a device can be removed again", message), _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }

@@ -86,6 +86,7 @@ Server
                                     and without HOSTNAME asks which domain and name to use
   tunnel --domains                  List the domains that the token can use
   tunnel --remove
+  tunnel --tailscale [--remove]     Reach the server through Tailscale, from the devices of your tailnet
   service install|status|restart|uninstall
 
 Moving
@@ -107,7 +108,7 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--visible" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--visible" | "--remove" | "--domains" | "--tailscale" | "--yes" => .Some(0),
         "--collection" | "--for" | "--kind" | "--format" | "--rename" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" | "--words" | "--out" | "--device" => .Some(1),
         _ => .None,
     }
@@ -612,9 +613,17 @@ priv fn choose_hostname(token: str, dir: str) -> str needs { fetch.Http, std.os.
 }
 
 /// `inkan tunnel [HOSTNAME]`
-priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failure } {
+priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Failure } {
     let port = std.text.parse_u64(if w.has("--port") { w.one("--port") } else { "7900" }) catch { _ => fail failure("The port is a number") }
     if port == 0 || port > 65535 { fail failure("The port is a number up to 65535") }
+    if w.has("--tailscale") {
+        if w.has("--remove") {
+            tailscale.stop(port.to_u16()) catch { e => fail failure(e.message) }
+            return note("Tailscale does not lead to this server anymore")
+        }
+        let url = tailscale.serve(port.to_u16()) catch { e => fail failure(e.message) }
+        return note("$url leads to this server while inkan serve runs. Restart it now if it does")
+    }
     let is_asking = w.plain.is_empty() && !w.has("--remove") && !w.has("--domains")
     if is_asking && !std.sys.Stdio.is_tty(0) { fail failure("Say which hostname, such as vault.example.com") }
     let token = read_secret("Cloudflare API token")?

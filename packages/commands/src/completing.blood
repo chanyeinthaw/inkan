@@ -65,7 +65,7 @@ priv fn known_commands() -> Vec<(str, Vec<str>)> {
         ("insert", ["--env", "--json", "--visible", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
         ("generate", ["--words", "--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("edit", ["--json", "--rename", "--title", "--username", "--url", "--hint", "--tag", "--remove"]), ("rm", []),
         ("join", ["--name"]), ("sync", []), ("status", ["--json"]), ("devices", []), ("logs", ["--lines"]), ("leave", []),
-        ("serve", ["--listen", "--url"]), ("tunnel", ["--port", "--domains", "--remove"]), ("service", []),
+        ("serve", ["--listen", "--url"]), ("tunnel", ["--port", "--domains", "--tailscale", "--remove"]), ("service", []),
         ("import", ["--yes"]), ("export", []), ("backup", []), ("restore", []), ("update", ["--channel"]), ("completion", []), ("help", []),
     ]
 }

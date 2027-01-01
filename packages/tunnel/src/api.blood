@@ -156,6 +156,11 @@ pub fn create(token: str, hostname: str, port: u16, dir: str) needs { fetch.Http
     save("$dir/tunnel.json", std.bytes.of_str(std.json.encode(state)), 0o600)?
 }
 
+/// Stop leading here. The tunnel stays at Cloudflare, because deleting it takes a token.
+pub fn forget(dir: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.remove("$dir/tunnel.json") catch { _ => fail problem("Cannot remove $dir/tunnel.json") }
+}
+
 /// Delete only the record still pointing to this tunnel.
 pub fn remove(token: str, dir: str) needs { fetch.Http, std.sys.Env, std.sys.Fs } fails { Failure } {
     let state = load(dir)?

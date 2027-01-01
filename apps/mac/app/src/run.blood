@@ -214,11 +214,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                         s.marks.pop = icon
                         for p in pixels { s.pop_pictures.insert(p.site.clone(), sh.upload_image(p.pixels, host.ICON_SIDE, host.ICON_SIDE)) }
                     },
-                    .Setup => {
-                        s.marks.setup = icon
-                        s.laptop = upload(mut sh, "$assets/laptop.svg")
-                        s.server = upload(mut sh, "$assets/server.svg")
-                    },
+                    .Setup => s.marks.setup = icon,
                 }
             }
             if win == .Setup { shown_link = "" }
@@ -245,8 +241,10 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             if !has_dock { let _ = r.with_window(main_window(s)) { mut sh => let _ = sh.set_dock_icon_visible(false) } }
         }
         if was_alert_pressed() {
-            s.has_pop = true
-            s.asking = next_ask(s, "")
+            if is_apart(s) { open_window(mut s) } else {
+                s.has_pop = true
+                s.asking = next_ask(s, "")
+            }
             r.invalidate_all()
         }
         if s.copied is .Some(c) && s.now > c.1 {
@@ -304,20 +302,20 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
     s.is_replaced
 }
 
-/// The large window, which is another before there is a vault.
-priv fn main_window(s: App) -> Win { if s.standing == .Ready { .Main } else { .Setup } }
+/// The large window, or the setup's.
+priv fn main_window(s: App) -> Win { if s.standing == .Ready && !is_apart(s) { .Main } else { .Setup } }
 
 priv fn windows(s: App, mut sh: ui.app.Shell<Win, Msg>, bell: i32, is_driven: bool) needs { Native } {
     let theme = if s.look.is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-    let is_main = s.standing == .Ready
-    let size = if is_main { ui.Size { w: 980.0, h: 620.0 } } else { ui.Size { w: SETUP_WIDTH, h: 470.0 } }
+    let is_main = main_window(s) == .Main
+    let size = if is_main { ui.Size { w: 980.0, h: 620.0 } } else { ui.Size { w: SETUP_WIDTH, h: 560.0 } }
     let least = if is_main { ui.Size { w: 780.0, h: 460.0 } } else { size }
     if s.standing != .Opening || is_driven {
         sh.window_with(main_window(s), "Inkan", ui.app.WindowSpec { theme, kind: .Standard { initial_size: size, min: .Some(least), toolbar: .Unified {}, visible: s.has_window, close: .Ask } })
         sh.on_close(.CloseWindow)
         sh.fd(bell, .Bell)
         // Each tick draws the window, so it comes every second only while something counts in seconds.
-        if counts(s) { sh.every("tick", std.time.seconds(1), .Tick) } else if s.standing == .Joining { sh.every("join", std.time.seconds(3), .Tick) } else { sh.every("slow", std.time.seconds(30), .Tick) }
+        if counts(s) { sh.every("tick", std.time.seconds(1), .Tick) } else if s.standing == .Joining || is_apart(s) { sh.every("join", std.time.seconds(3), .Tick) } else { sh.every("slow", std.time.seconds(30), .Tick) }
         if is_driven { sh.every("drive", std.time.millis(50), .Ignore) }
     }
     if s.has_pop {

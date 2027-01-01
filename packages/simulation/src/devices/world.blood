@@ -5,6 +5,8 @@ namespace simulation.devices
 pub struct Person {
     pub name: str
     pub url: str = ""
+    /// Its address, which changes.
+    pub at: str = ""
     pub is_approver: bool = false
     pub is_removed: bool = false
     pub skew: i64 = 0

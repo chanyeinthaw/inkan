@@ -1,0 +1,142 @@
+/// Tailscale on this computer, through its own command. It keeps what it is told over restarts, so nothing runs here.
+namespace tailscale
+
+pub struct Failure { pub message: str }
+
+priv fn problem(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// What is there. Each has to be solved before the next.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Missing
+    /// Not connected, or nobody is signed in.
+    Off
+    /// The tailnet gives no certificates.
+    NoHttps
+    Ready
+}
+
+/// `address` is where the server answers, or would, and empty until it is `Ready`.
+pub struct Look { pub stage: Stage, pub address: str = "" }
+
+/// Where the owner turns on certificates, and where the app is.
+pub const HTTPS_PAGE: str = "https://login.tailscale.com/admin/dns"
+pub const DOWNLOAD_PAGE: str = "https://tailscale.com/download"
+
+/// The apps have no PATH of a shell, and the Mac's keeps its command inside.
+priv const PROGRAMS: [str; 5] = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/bin/tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/run/current-system/sw/bin/tailscale"]
+
+priv fn program() -> Option<str> needs { std.sys.Fs } {
+    for p in PROGRAMS { if std.sys.Fs.exists(p) ?? false { return .Some(p.clone()) } }
+    .None
+}
+
+/// What its command says, or why it does not work.
+priv fn ask(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let .Some(path) = program() else { fail problem("Tailscale is not installed") }
+    let cmd = std.sys.command("/usr/bin/env")
+    // Without this the Mac's tries to open its window.
+    cmd.args = ["TAILSCALE_BE_CLI=1", path]
+    for a in args { cmd.args.push(a.clone()) }
+    // It waits for the owner when the tailnet does not allow something.
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail problem("Tailscale did not answer") }
+    if done.status != (.Code { code: 0 }) {
+        let lines = [l.trim() for l in done.stderr.lines() if !l.trim().is_empty()]
+        fail problem(if lines.is_empty() { "Tailscale refused" } else { "Tailscale: ${lines[0].replace("error: ", "")}" })
+    }
+    done.stdout.clone()
+}
+
+@derive(std.Json)
+priv struct Node { @std.Json(rename: "DNSName") priv name: str = "" }
+
+@derive(std.Json)
+priv struct Status {
+    @std.Json(rename: "BackendState") priv state: str = ""
+    /// The names that it can have certificates for.
+    @std.Json(rename: "CertDomains") priv domains: Option<Vec<str>> = .None
+    @std.Json(rename: "Self") priv node: Option<Node> = .None
+}
+
+@derive(std.Json)
+priv struct Handler { @std.Json(rename: "Proxy") priv proxy: str = "" }
+
+@derive(std.Json)
+priv struct Site { @std.Json(rename: "Handlers") priv handlers: Option<Map<str, Handler>> = .None }
+
+@derive(Copy, std.Json)
+priv struct Port {}
+
+/// What this computer serves already, by port and by address.
+@derive(std.Json)
+priv struct Served {
+    @std.Json(rename: "TCP") priv ports: Option<Map<str, Port>> = .None
+    @std.Json(rename: "Web") priv sites: Option<Map<str, Site>> = .None
+}
+
+priv fn read<T: std.Json>(text: str) -> T fails { Failure } {
+    std.json.decode<T>(if text.trim().is_empty() { "{}" } else { text }) catch { std.json.Bad { .. } => fail problem("Tailscale answered something else") }
+}
+
+priv fn target(port: u16) -> str { "http://127.0.0.1:$port" }
+
+/// The address that leads to the server, when there is one.
+priv fn Served.address(s: Served, port: u16) -> Option<str> {
+    let .Some(web) = s.sites else { return .None }
+    for at in web.keys() {
+        if web.get_cloned(at) is .Some(site) && site.handlers is .Some(all) && all.get_view("/") is .Some(h) && h.proxy == target(port) { return .Some(at.clone()) }
+    }
+    .None
+}
+
+/// The server's own port, or the next one that nothing else uses. The plain address stays the owner's.
+priv fn Served.free(s: Served, port: u16) -> u16 {
+    let at = port
+    while s.ports is .Some(taken) && taken.contains("$at") && at < 65535 { at += 1 }
+    at
+}
+
+priv fn served() -> Served needs { std.sys.Fs, std.sys.Process } fails { Failure } { read<Served>(ask(["serve", "status", "--json"])?)? }
+
+/// Looks, and changes nothing. `port` is where the server listens on this computer.
+pub fn look(port: u16) -> Look needs { std.sys.Fs, std.sys.Process } {
+    if program().is_none() { return Look { stage: .Missing } }
+    let now = read<Status>(ask(["status", "--json", "--peers=false"]) catch { Failure { .. } => return Look { stage: .Off } }) catch { Failure { .. } => return Look { stage: .Off } }
+    if now.state != "Running" { return Look { stage: .Off } }
+    let name = match now.node { .Some(me) => me.name.clone(), .None => "" }
+    if name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    if name.is_empty() || !(now.domains ?? []).contains(name) { return Look { stage: .NoHttps } }
+    let s = served() catch { Failure { .. } => return Look { stage: .Off } }
+    Look { stage: .Ready, address: "https://${s.address(port) ?? "$name:${s.free(port)}"}" }
+}
+
+/// The address that leads to the server now.
+pub fn address(port: u16) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let s = served() catch { Failure { .. } => return .None }
+    match s.address(port) { .Some(at) => .Some("https://$at"), .None => .None }
+}
+
+/// Has an address lead to the server, and answers it.
+pub fn serve(port: u16) -> str needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let now = look(port)
+    match now.stage {
+        .Missing => fail problem("Tailscale is not installed"),
+        .Off => fail problem("Tailscale is not connected"),
+        .NoHttps => fail problem("Your tailnet has no HTTPS. Turn it on at $HTTPS_PAGE"),
+        .Ready => {},
+    }
+    let _ = ask(["serve", "--bg", "--https=${port_of(now.address)}", target(port)])?
+    now.address
+}
+
+/// Takes only that address away. Whatever else this computer serves stays.
+pub fn stop(port: u16) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    if address(port) is .Some(at) { let _ = ask(["serve", "--https=${port_of(at)}", "off"])? }
+}
+
+/// Without one it is the usual.
+priv fn port_of(address: str) -> str {
+    let parts = address.split(":")
+    if parts.len() > 2 { parts[2].clone() } else { "443" }
+}

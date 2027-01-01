@@ -2,6 +2,7 @@
 namespace commands
 
 pub const ADDRESS: str = "127.0.0.1:7900"
+priv const PORT: u16 = 7900
 
 /// Letters and digits that are not mistaken for each other. There are 32, so every byte gives one fairly.
 priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -170,7 +171,7 @@ priv fn say_own(mut h: sync.Host) -> bool needs { crypto.Crypto, vault.Log } fai
 /// What a browser gets that opens a link.
 priv fn page(q: host.Request) -> host.Answer {
     let path = q.url.split("?")[0].clone()
-    if q.method == "GET" && (path.starts_with("/r/") || path.starts_with("/j/")) {
+    if q.method == "GET" && (path.starts_with("/r/") || path.starts_with("/j/") || path.starts_with("/i/")) {
         return host.Answer { headers: [("content-type", "text/html; charset=utf-8"), ("content-security-policy", DOOR_POLICY), ("referrer-policy", "no-referrer")], body: std.bytes.of_str(DOOR) }
     }
     if q.method == "GET" && path == "/" { return host.Answer { headers: [("content-type", "text/plain")], body: std.bytes.of_str("Inkan\n") } }
@@ -202,9 +203,8 @@ priv fn follow(c: Setting, i: u64) needs { logs.Log, crypto.Crypto, sync.Blobs, 
                 let s = vault.load()?
                 if sync.me()? is .Some(me) && others(s, me).get_cloned(i) is .Some(to) {
                     if meet(c, mut s, me, to)? { host.Server.wake("news") }
-                    let url = address_of(c)
-                    if !url.is_empty() && (said_to != to || said_at + sync.SERVING_MS < vault.now()) {
-                        sync.say_serving(me, to, url)?
+                    if !c.url.is_empty() && (said_to != to || said_at + sync.SERVING_MS < vault.now()) {
+                        sync.say_serving(me, to, c.url)?
                         said_at = vault.now()
                         said_to = to.clone()
                     }
@@ -222,8 +222,12 @@ priv fn follow(c: Setting, i: u64) needs { logs.Log, crypto.Crypto, sync.Blobs, 
     }
 }
 
-/// The addresses of the meeting points but this machine's own.
-priv fn others(s: vault.State, me: vault.Me) -> Vec<str> { [p.url.clone() for p in s.points() if p.device != me.device] }
+/// The addresses of the meeting points but this machine's own. One that changes its address has two.
+priv fn others(s: vault.State, me: vault.Me) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.points() { if p.device != me.device { for url in p.urls() { out.push(url.clone()) } } }
+    out
+}
 
 /// Brings this machine and a meeting point to the same, with the files.
 priv fn meet(c: Setting, mut s: vault.State, me: vault.Me, to: str) -> bool needs { crypto.Crypto, sync.Blobs, sync.Desk, sync.Wire, vault.Log, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
@@ -256,10 +260,11 @@ priv fn run_tunnel(dir: str) needs { crypto.Crypto, fetch.Http, std.sys.Fs, std.
 priv struct Setting { priv dir: str, priv version: str, priv listen: str, priv url: str }
 
 /// Where other devices reach this server, or empty when it was not told.
-priv fn address_of(c: Setting) -> str needs { std.sys.Fs } { if !c.url.is_empty() { c.url.clone() } else if tunnel.hostname(c.dir) is .Some(name) { "https://$name" } else { "" } }
+priv fn address_of(c: Setting) -> str needs { std.sys.Fs, std.sys.Process } { if !c.url.is_empty() { c.url.clone() } else if tunnel.hostname(c.dir) is .Some(name) { "https://$name" } else if c.listen == ADDRESS { tailscale.address(PORT) ?? "" } else { "" } }
 
 /// `inkan serve [--listen ADDRESS] [--url URL]`
-priv fn serve(c: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn serve(move given: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let c = Setting { url: address_of(given), ..given }
     provide { host.Server.Live, Icons.Live } {
         let who = provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log } {
             let mine = sync.me() catch { t => fail failure(t.message) }
@@ -298,8 +303,7 @@ priv fn run_host(c: Setting, who: vault.Introduction) needs { logs.Log, Icons, c
         let h = sync.Host.open(who, c.version, code) catch { e => fail failure(e.message) }
         updates.ready() catch { e => fail failure(e.message) }
         if h.state.id.is_empty() {
-            let url = address_of(c)
-            let shown = if url.is_empty() { "where your proxy or tunnel reaches this" } else { url }
+            let shown = if c.url.is_empty() { "where your proxy or tunnel reaches this" } else { c.url }
             note("\nOpen Inkan on your Mac or iPhone and create your vault:\n\n  Address     $shown\n  Setup code  $code\n")
         } else { announce(if h.is_point() { "This is a meeting point" } else { "This computer can become a meeting point" }) }
         answer_requests(mut h)

@@ -16,5 +16,23 @@ pub fn say_serving(me: vault.Me, to: str, url: str) needs { crypto.Crypto, vault
     let _ = ask_url<Serving, Empty>(me, to, "serving", Serving { url: url.clone() })?
 }
 
+/// Where a device signed in last, and when.
+@derive(std.Json)
+pub struct SignIn { pub device: str, pub url: str, pub at: i64 }
+
+@derive(std.Json)
+pub struct SignIns { pub all: Vec<SignIn> }
+
+/// Who signed in at the meeting point `device`, for an approver. Of each it is the last time.
+pub fn sign_ins(s: vault.State, me: vault.Me, device: str) -> Vec<SignIn> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let .Some(p) = s.point(device) else { return [] }
+    ask_url<Empty, SignIns>(me, p.url, "sign-ins", Empty {})?.all
+}
+
+/// The devices that still have to reach a meeting point at its new address, before the one from before can go.
+pub fn not_moved(s: vault.State, p: vault.Point, seen: Vec<SignIn>) -> Vec<str> {
+    [d.id.clone() for d in s.devices.values() if !d.is_removed && d.id != p.device && !seen.any({ x => x.device == d.id && x.url == p.url })]
+}
+
 /// For approvers.
 pub fn servers(s: vault.State, me: vault.Me) -> Vec<Server> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { call<Empty, Servers>(s, me, "servers", Empty {})?.servers }

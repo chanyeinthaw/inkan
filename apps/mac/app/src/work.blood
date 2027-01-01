@@ -23,8 +23,8 @@ pub enum Job {
     Domains { token: str }
     /// Whether a tunnel can have this address.
     Check { token: str, address: str }
-    /// Starts a vault on the server of this Mac, or on the one at `url` that shows `code`.
-    CreateHere { reach: Reach, phrase: str, name: str }
+    /// Starts a vault on a server on this Mac that only this Mac reaches, or on the one at `url` that shows `code`.
+    CreateHere { phrase: str, name: str }
     Create { url: str, code: str, phrase: str, name: str }
     Recover { url: str, phrase: str, name: str }
     Join { url: str, name: str }
@@ -70,8 +70,18 @@ pub enum Job {
     Servers
     /// Whether a server runs on this Mac.
     Serving
-    /// Runs a server on this Mac, and makes it a meeting point.
-    Serve { reach: Reach, name: str }
+    /// What Tailscale on this Mac is like.
+    LookTailscale
+    /// Has devices reach the server on this Mac that way, and runs one if there is none. Where others use another address
+    /// already, that one goes on until `EndMove`.
+    Connect { reach: Reach, name: str }
+    /// Ends the address from before, or with `is_back` the new one.
+    EndMove { is_back: bool }
+    /// Which devices reached the server on this Mac, and where.
+    SignIns
+    /// A code that lets a device ask to join, and whether one did.
+    NewInvite
+    LookInvite { link: str }
     StopServing
     ReadImport { path: str }
     AddImport { path: str }
@@ -117,6 +127,12 @@ pub enum News {
     /// Something went well, in words.
     Said { text: str }
     Serving { now: Option<Serving> }
+    Tailscale { look: tailscale.Look }
+    /// How many steps of `Connect` are done.
+    Connecting { at: u64 }
+    Connected
+    SignIns { all: Vec<sync.SignIn> }
+    Invite { link: str }
     Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
     Saved { id: str }
@@ -178,8 +194,8 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
-        .NewPhrase | .Domains { .. } | .Serve { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
+        .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving | .LookTailscale | .LookInvite { .. } | .SignIns => .Quiet,
+        .NewPhrase | .Domains { .. } | .Connect { .. } | .NewInvite | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
         .OpenRequest { .. } => .Link,
@@ -225,7 +241,7 @@ priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.L
     tell(d, .Unsent)
 }
 
-priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ffi, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
+priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ffi, logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
     match job {
         .Resume => {
             Station.resume()?
@@ -247,13 +263,14 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .Domains { token } => tell(d, .Domains { token: token.clone(), all: Station.domains(token)? }),
         .Check { token, address } => tell(d, .Checked { address: address.clone(), found: (try Station.use_of(token, address)).ok() }),
-        .CreateHere { reach, phrase, name } => {
+        .CreateHere { phrase, name } => {
             let keys = vault.phrase_keys(phrase)?
-            let started = Station.start(reach)?
+            let started = Station.start(ONLY_HERE, false)?
             let s = make(started.url, started.code, keys, name) catch { t => {
-                Station.stop(reach)?
+                Station.stop()?
                 fail t
             } }
+            tell(d, .Serving { now: Station.serving()? })
             tell_state(d, s)?
         },
         .Create { url, code, phrase, name } => tell_state(d, make(sync.clean_url(url)?, code, vault.phrase_keys(phrase)?, name)?)?,
@@ -299,32 +316,47 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .PastMade { all: vault.past_made()? })
         },
         .Serving => tell(d, .Serving { now: Station.serving()? }),
-        .Serve { reach, name } => {
-            let url = sync.clean_url(reach.address)?
+        .LookTailscale => tell(d, .Tailscale { look: Station.tailscale() }),
+        .Connect { reach, name } => {
             let s = vault.load()?
-            let me = need_me()?
-            // Its tunnel would take the address away from the other one.
-            let twin = s.twin(me.device) ?? ""
-            for p in s.points() {
-                if host_of(p.url) == host_of(url) && p.device != twin { fail vault.problem("Another meeting point has this address. Choose another") }
-            }
-            let keys = keys_for(mut s, me, "run a server on this Mac")?
-            let link = Station.join(Invite { url: sync.point_now(s)?, id: s.id.clone(), name: name.clone() })?
-            if !link.is_empty() { sync.approve_join(mut s, me, keys, sync.read_link(link)?, false)? }
-            let device = Station.joined()?
-            Station.serve(reach)?
-            let _ = sync.run(mut s, me)?
-            s.set_point(keys, device, url)?
-            wrote(d, s)?
+            connect(d, mut s, need_me()?, reach, name)?
             tell(d, .Serving { now: Station.serving()? })
+            send(d, mut s, need_me()?)?
+            tell(d, .Connected)
+        },
+        .EndMove { is_back } => {
+            let (s, me) = (vault.load()?, need_me()?)
+            let server = s.twin(me.device) ?? ""
+            let .Some(p) = s.point(server) else { return }
+            if p.was.is_empty() { return }
+            if !is_back && !sync.not_moved(s, p, sync.sign_ins(s, me, server)?).is_empty() { fail vault.problem("Some devices still use the old address") }
+            let (stays, ends) = if is_back { (p.was.clone(), p.url.clone()) } else { (p.url.clone(), p.was.clone()) }
+            s.set_point(keys_for(mut s, me, if is_back { "keep the old address" } else { "turn off the old address" })?, server, stays)?
+            // The others hear of it while both lead here.
+            send(d, mut s, me)?
+            let dropped = try Station.drop(ends)
+            Station.lead(stays)?
+            tell(d, .Serving { now: Station.serving()? })
+            if dropped is .Err(e) { fail e }
+        },
+        .SignIns => {
+            let (s, me) = (vault.load()?, need_me()?)
+            tell(d, .SignIns { all: sync.sign_ins(s, me, s.twin(me.device) ?? "")? })
+        },
+        .NewInvite => tell(d, .Invite { link: sync.new_invite(vault.load()?)? }),
+        .LookInvite { link } => {
+            let (s, me, asked) = (vault.load()?, need_me()?, sync.link_of_invite(link))
+            let to = sync.read_link(asked)?
+            let who = sync.open_join(s, me, to) catch { t => if t.status == 404 { return } else { fail t } }
+            tell_newcomer(d, asked, who)?
         },
         .StopServing => {
             let .Some(now) = Station.serving()? else { return tell(d, .Serving { now: .None }) }
-            let s = vault.load()?
-            for p in s.points() {
-                if host_of(p.url) == host_of(now.url) { s.set_point(keys_for(mut s, need_me()?, "stop the server on this Mac")?, p.device, "")? }
-            }
-            Station.stop(Reach { address: now.url.clone() })?
+            let (s, me) = (vault.load()?, need_me()?)
+            if s.twin(me.device) is .Some(server) && s.point(server).is_some() { s.set_point(keys_for(mut s, me, "stop the server on this Mac")?, server, "")? }
+            Station.stop()?
+            // A tunnel is kept for when it is turned on again, because it takes a token to make.
+            if is_tailnet(now.url) { Station.drop(now.url)? }
             wrote(d, s)?
             tell(d, .Serving { now: .None })
         },
@@ -480,8 +512,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .OpenJoin { link } => {
             let s = vault.load()?
-            let who = sync.open_join(s, need_me()?, sync.read_link(link)?)?
-            tell(d, .Newcomer { link: link.clone(), name: who.name.clone(), kind: who.kind.clone(), mark: vault.fingerprint(vault.unbase64(who.sign)?)? })
+            tell_newcomer(d, link, sync.open_join(s, need_me()?, sync.read_link(link)?)?)?
         },
         .Admit { link, name, can_approve } => {
             let s = vault.load()?
@@ -580,6 +611,54 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .Replaced)
         },
     }
+}
+
+/// Runs the server on this Mac at an address, and has the vault's devices hear of it. What was set up goes again when
+/// that fails.
+priv fn connect(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me, reach: Reach, name: str) needs { logs.Log, Enclave, Native, Station, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+    let server = s.twin(me.device) ?? ""
+    let before = match Station.serving()? { .Some(now) => now.url.clone(), .None => "" }
+    let is_move = s.point(server) is .Some(p) && p.url != ONLY_HERE
+    if is_move { let _ = s.movable(server)? }
+    if reach.way != .Tailscale { is_unused(s, server, sync.clean_url(reach.address)?)? }
+    let keys = keys_for(mut s, me, if is_move { "change the address" } else { "connect your devices" })?
+    tell(d, .Connecting { at: 0 })
+    let url = Station.prepare(reach)?
+    try {
+        is_unused(s, server, url)?
+        tell(d, .Connecting { at: 1 })
+        if before.is_empty() {
+            let link = Station.join(Invite { url: sync.point_now(s)?, id: s.id.clone(), name: name.clone() })?
+            if !link.is_empty() { sync.approve_join(mut s, me, keys, sync.read_link(link)?, false)? }
+            server = Station.joined()?
+            let _ = Station.start(url, true)?
+            let _ = sync.run(mut s, me)?
+        } else { Station.lead(url)? }
+        tell(d, .Connecting { at: 2 })
+        Station.reached(url, reach.way != .Own)?
+        if is_move { s.move_point(keys, server, url)? } else { s.set_point(keys, server, url)? }
+    } catch { t => {
+        // Why it failed is what the owner has to know, whether or not this works.
+        undo_connect(before, url) catch { e => logs.Log.error(e.message) }
+        fail t
+    } }
+}
+
+priv fn undo_connect(before: str, url: str) needs { Station } fails { vault.Problem } {
+    if before.is_empty() { Station.stop()? } else { Station.lead(before)? }
+    if url != before { Station.drop(url)? }
+}
+
+/// Another meeting point's address would be taken from it, and its own is no change.
+priv fn is_unused(s: vault.State, server: str, url: str) fails { vault.Problem } {
+    for p in s.points() {
+        if !p.urls().any({ u => host_of(u) == host_of(url) }) { continue }
+        fail vault.problem(if p.device == server { "This Mac has this address already" } else { "Another meeting point has this address. Choose another" })
+    }
+}
+
+priv fn tell_newcomer(d: std.sync.Channel<News>, link: str, who: vault.Introduction) needs { Native, crypto.Crypto } fails { vault.Problem } {
+    tell(d, .Newcomer { link: link.clone(), name: who.name.clone(), kind: who.kind.clone(), mark: vault.fingerprint(vault.unbase64(who.sign)?)? })
 }
 
 /// Starts a vault, and puts its secrets behind Touch ID.
@@ -685,6 +764,9 @@ priv fn open_backup(mut s: vault.State, path: str) -> sync.Backup needs { Enclav
 
 /// An address without its scheme.
 pub fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "") }
+
+/// Whether an address is in a tailnet.
+pub fn is_tailnet(url: str) -> bool { host_of(url).split(":")[0].ends_with(".ts.net") }
 
 /// The app's bundle, or empty when the program runs on its own.
 pub fn bundle() -> str needs { std.sys.Process } {

@@ -35,7 +35,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `status` | | `{ stage, device?, name?, url?, point?, waiting, has_newer, synced_at }`. `url` and `point` are the meeting point that this device uses now. `waiting` names the devices that did not get a changed phrase yet. `has_newer` says that the vault holds something that only a newer version can read. `synced_at` is when this device had the same as a meeting point last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
+| `status` | | `{ stage, device?, name?, url?, point?, moving?, waiting, has_newer, synced_at }`. `url` and `point` are the meeting point that this device uses now. `moving` is its new address, while this device still reaches it only at the old one. `waiting` names the devices that did not get a changed phrase yet. `has_newer` says that the vault holds something that only a newer version can read. `synced_at` is when this device had the same as a meeting point last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
 | `forget` | | `{}`. Forgets a vault that this device was removed from, or stops joining one. `vault.create`, `vault.recover` and `join.start` do this too, unless the device is in a vault |
 | `keys.renew` | `keys` | `{ keys }`, this device's own keys, for an app that still has those of a phrase, from before approvers had their own |
 | `phrase.new` | | `{ words: [12] }` |
@@ -43,7 +43,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `phrase.check` | `phrase` | `{}`, or fails with what is wrong |
 | `vault.create` ⇅ | `url`, `code`, `phrase`, `name`, `kind` | `{ keys }`. `code` is the setup code that `inkan serve` shows |
 | `vault.recover` ⇅ | `url`, `phrase`, `name`, `kind` | `{ keys }` |
-| `join.start` ⇅ | `url`, `name`, `kind` | `{ link, fingerprint }`, to show as a QR code |
+| `join.start` ⇅ | `url`, `name`, `kind` | `{ link, fingerprint }`, to show as a QR code. `url` is an address, or the `/i/` link that an approver shows. Then the approver has the link already |
 | `join.poll` ⇅ | | `{ is_done, progress?, keys? }`. Call it until `is_done`. `progress` is `{ done, total }` once an approver let the device in: then each call takes a page of the vault, and after a failure the next goes on from there. `keys` are there when this device may approve |
 
 ### Vault

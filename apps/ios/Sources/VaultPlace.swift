@@ -67,6 +67,7 @@ struct VaultPlace: View {
                             }
                             .buttonStyle(.plain).accessibilityHint("Tries again")
                         }
+                        if let host = tailnetHost(vault.status?.moving) { TailscaleCard(title: "New Address", host: host) } else if vault.isOffline, let host = tailnetHost(vault.status?.url) { TailscaleCard(title: "Needs Tailscale", host: host) }
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }

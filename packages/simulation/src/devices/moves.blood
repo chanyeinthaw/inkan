@@ -16,6 +16,8 @@ pub enum Act {
     Restart { who: u64 },
     Point { who: u64, machine: u64, is_on: bool },
     First { who: u64, machine: u64 },
+    /// Starts to change a machine's address, to one that may not work, or ends that.
+    Move { who: u64, machine: u64, works: bool, is_back: bool },
     Remove { who: u64, device: u64 },
     ChangePhrase { who: u64 },
     /// An approver that runs a newer version writes an item of a type that no other device knows.
@@ -40,7 +42,7 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
     let has: u64 = if w.entries.is_empty() { 0 } else { 1 }
     let entry = if has == 1 { w.entries[r.below(w.entries.len())].clone() } else { "" }
     let machine = pick(mut r, machines)
-    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 4, 2, 1, 1, 1, 3, 8 * has, 1, 1, 1]) {
+    match simulation.weighted(mut r, [4, 14 * has, 3 * has, 3 * has, 1 * has, 2 * has, 18, 2, 4, 2, 1, 1, 1, 3, 8 * has, 1, 1, 1, 3]) {
         0 => .Add { who },
         1 => .Edit { who, entry, field: FIELDS[r.below(FIELDS.len())].clone() },
         2 => .Trash { who, entry, is_in: r.below(3) > 0 },
@@ -67,6 +69,8 @@ pub fn choose(mut r: std.rand.Rng, w: World, off: Vec<u64>) -> Act {
             let agents: Vec<u64> = [i for i in there if !w.people[i].is_approver]
             .Forge { who: pick(mut r, agents), owner, what: r.below(3) }
         },
+        // Only the Mac whose server it is changes an address.
+        18 => .Move { who: 1, machine, works: r.below(4) > 0, is_back: r.below(4) == 0 },
         13 => .Wait { seconds: 1 + r.below(100000).to_i64() },
         _ => {
             let agents: Vec<u64> = [i for i in 0..n if !w.people[i].is_approver]
@@ -90,6 +94,7 @@ pub fn describe(a: Act, w: World) -> simulation.Move {
         .Restart { who } => said(w, who, "restarts"),
         .Point { who, machine, is_on } => said(w, who, if is_on { "makes ${w.people[machine].name} a meeting point" } else { "ends the meeting point ${w.people[machine].name}" }),
         .First { who, machine } => said(w, who, "puts ${w.people[machine].name} first"),
+        .Move { who, machine, works, is_back } => said(w, who, "changes the address of ${w.people[machine].name}, which ${if works { "works" } else { "does not work" }}${if is_back { ", or goes back" } else { "" }}"),
         .Remove { who, device } => said(w, who, "removes ${w.people[device].name}"),
         .ChangePhrase { who } => said(w, who, "changes the phrase"),
         .Later { who } => said(w, who, "writes what only a newer version knows"),

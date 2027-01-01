@@ -1,0 +1,216 @@
+/// How devices reach the server on this Mac: choosing a way, connecting it, and changing it while others still use the
+/// address from before.
+namespace app
+
+/// What Inkan knows of the way that an address takes, or none for a vault that only this Mac reaches.
+pub fn way_of(s: App, url: str) -> Option<Way> {
+    if url == ONLY_HERE || url.is_empty() { return .None }
+    if s.settings.serving is .Some(now) && now.tunnel == host_of(url) { return .Some(.Cloudflare) }
+    .Some(if is_tailnet(url) { .Tailscale } else { .Own })
+}
+
+pub fn way_name(way: Way) -> str { match way { .Tailscale => "Tailscale", .Cloudflare => "Cloudflare Tunnel", .Own => "My own address" } }
+
+pub fn who_reaches(way: Option<Way>) -> str { match way { .Some(.Tailscale) => "Your tailnet", .Some(.Cloudflare) => "Anyone", .Some(.Own) => "Depends on your proxy", .None => "Only this Mac" } }
+
+/// The server of this Mac as a meeting point, while it has two addresses. Nothing else can be done until that ends.
+pub fn changing(s: App) -> Option<vault.Point> {
+    if s.standing != .Ready { return .None }
+    let .Some(server) = s.state.twin(s.me) else { return .None }
+    match s.state.point(server) { .Some(p) => if p.was.is_empty() { .None } else { .Some(p) }, .None => .None }
+}
+
+/// Whether the small window shows although there is a vault.
+pub fn is_apart(s: App) -> bool { s.setup.is_open || changing(s).is_some() }
+
+/// Whether no other device can reach the vault yet.
+pub fn is_only_here(s: App) -> bool { s.state.points().all({ p => p.url == ONLY_HERE }) }
+
+/// What the button does for the way that is chosen: first what is missing.
+pub fn reach_next(s: App) -> str {
+    match s.setup.way {
+        .Tailscale => match s.setup.tailscale {
+            .Some(t) => match t.stage { .Missing => return "Get Tailscale", .Off => return "Open Tailscale", .NoHttps => return "Turn On HTTPS", .Ready => {} },
+            .None => {},
+        },
+        _ => {},
+    }
+    if s.settings.serving is .Some(now) && now.url != ONLY_HERE { "Start Change" } else { "Turn On" }
+}
+
+/// The page that solves what is missing of Tailscale, or empty.
+pub fn tailscale_page(s: App) -> str {
+    if s.setup.way != .Tailscale { return "" }
+    let .Some(t) = s.setup.tailscale else { return "" }
+    match t.stage { .Missing => tailscale.DOWNLOAD_PAGE.clone(), .Off => "tailscale://", .NoHttps => tailscale.HTTPS_PAGE.clone(), .Ready => "" }
+}
+
+/// The ways, of which the chosen one is open.
+pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
+    for way in [Way.Tailscale, Way.Cloudflare, Way.Own] {
+        let k = s.look
+        let on = s.setup.way == way
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(k.raise), border: .Some(if on { k.ink } else { k.edge }), border_w: if on { 2.0 } else { 1.0 }, clip_children: s.menu != "domains" })
+        v.col(way_name(way), ui.Box { style: st, w: .Fill, pad: pad_xy(2.0, 2.0) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: px(44.0), gap: 13.0, align: .Center, pad: pad_xy(13.0, 0.0) }) { mut v =>
+                v.on_click(.Setup { m: .Way { way } })
+                match way { .Tailscale => tailscale_mark(k, mut v), .Cloudflare => icon(mut v, "i", I_LINK, 20.0, k.ink), .Own => icon(mut v, "i", I_GLOBE, 20.0, k.ink) }
+                line(mut v, "l", way_name(way), 14.0, MEDIUM, k.ink)
+            }
+            if !on { return }
+            match way { .Tailscale => tailscale_draw(s, mut v), .Cloudflare => cloudflare_draw(s, mut v), .Own => own_draw(s, mut v) }
+        }
+    }
+}
+
+/// Tailscale's nine dots.
+priv fn tailscale_mark(k: Look, mut v: ui.View<Msg>) {
+    v.col("mark", ui.Box { w: px(22.0), gap: 2.5, align: .Center }) { mut v =>
+        for y in 0..3u64 {
+            v.row_ix(y, ui.Box { w: .Hug, gap: 2.5 }) { mut v =>
+                for x in 0..3u64 {
+                    let is_bright = y == 1 || (y == 2 && x == 1)
+                    let st = v.style(ui.Style { radius: 2.25, bg: .Some(k.ink), opacity: if is_bright { 1.0 } else { 0.3 } })
+                    v.row_ix(x, ui.Box { style: st, w: px(4.5), h: px(4.5) }) { mut _v => }
+                }
+            }
+        }
+    }
+}
+
+/// A fact with a tick once it is as it has to be.
+priv fn state_row(k: Look, mut v: ui.View<Msg>, key: str, name: str, value: str, is_right: bool) {
+    row(k, mut v, key, false) { mut v =>
+        line(mut v, "n", name, 13.0, SANS, k.ink)
+        line_end(mut v, "v", value, 13.0, SANS, k.dim)
+        if is_right { icon(mut v, "ok", I_CHECK, 15.0, k.ok) }
+    }
+}
+
+priv fn tailscale_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let stage: Option<tailscale.Stage> = .None
+    if s.setup.tailscale is .Some(t) { stage = .Some(t.stage) }
+    if s.setup.tailscale is .Some(t) && t.stage == .Ready { fact(k, mut v, "address", false, "Address", host_of(t.address), SANS) }
+    fact(k, mut v, "who", false, "Who can reach it", who_reaches(.Some(.Tailscale)), SANS)
+    fact(k, mut v, "needs", false, "Each device needs", "Tailscale", SANS)
+    state_row(k, mut v, "here", "Tailscale on this Mac", match stage { .None => "Checking…", .Some(.Missing) => "Not installed", .Some(.Off) => "Not connected", _ => "Connected" }, stage == .Some(.NoHttps) || stage == .Some(.Ready))
+    if stage == .Some(.NoHttps) || stage == .Some(.Ready) { state_row(k, mut v, "https", "HTTPS", if stage == .Some(.Ready) { "On" } else { "Off" }, stage == .Some(.Ready)) }
+}
+
+priv fn cloudflare_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let u = s.setup
+    row(k, mut v, "token", false) { mut v =>
+        v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "API token", 13.0, SANS, k.ink) }
+        field(k, mut v, "in", "", u.token, SANS, true, |move t| .Setup { m: .Token { text: t } })
+        if !u.domains.is_empty() { icon(mut v, "ok", I_CHECK, 15.0, k.ok) }
+    }
+    if !u.domains.is_empty() {
+        row_button(k, mut v, "domain", false, .Setup { m: .Domains }) { mut v =>
+            v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "Domain", 13.0, SANS, k.ink) }
+            line_fill(mut v, "v", u.domain, 13.0, SANS, k.ink)
+            icon(mut v, "i", I_SORT, 14.0, k.dim)
+        }
+        if s.menu == "domains" { menu(k, mut v, 260.0, [(a.clone(), a == u.domain, .Setup { m: .Domain { name: a.clone() } }) for a in u.domains]) }
+        setup_field(s, mut v, "label", false, "Name", "inkan", u.label, |move t| .Setup { m: .Label { text: t } })
+        if !u.url.is_empty() {
+            let (said, color) = use_said(s)
+            row(k, mut v, "whole", false) { mut v =>
+                line_fill(mut v, "a", u.url, 13.0, SANS, k.dim)
+                line(mut v, "s", said, 13.0, MEDIUM, color)
+            }
+        }
+    }
+    fact(k, mut v, "who", false, "Who can reach it", who_reaches(.Some(.Cloudflare)), SANS)
+    fact(k, mut v, "needs", false, "Each device needs", "Nothing", SANS)
+}
+
+priv fn own_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    setup_field(s, mut v, "address", false, "Address", "vault.example.com", s.setup.url, |move t| .Setup { m: .Url { text: t } })
+    // Where a proxy of one's own has to send the address.
+    row(k, mut v, "here", false) { mut v =>
+        line(mut v, "n", "Send it to", 13.0, SANS, k.ink)
+        line_end(mut v, "v", HERE, 12.0, MONO, k.dim)
+        icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: "http://$HERE" })
+    }
+    fact(k, mut v, "who", false, "Who can reach it", who_reaches(.Some(.Own)), SANS)
+}
+
+/// Whether the address can be had, in words.
+pub fn use_said(s: App) -> (str, ui.Color) {
+    let owner = owner_of(s, s.setup.url)
+    if !owner.is_empty() { return ("Used by $owner", s.look.wait) }
+    match s.setup.found {
+        .Some(.Free) => ("Available", s.look.ok),
+        .Some(.Tunnel) => ("Used by another tunnel", s.look.wait),
+        .Some(.Other) => ("Used by something else", s.look.wait),
+        .None => (if s.setup.is_checking { "Checking…" } else { "" }, s.look.dim),
+    }
+}
+
+/// What is done of connecting, and what goes on.
+pub fn connecting_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let at = s.setup.at
+    v.col("steps", ui.Box { w: .Fill, gap: 18.0, pad: pad(8.0, 20.0, 8.0, 0.0) }) { mut v =>
+        let names: [str; 3] = ["Address", "Server on this Mac", "Reached at its address"]
+        for i in 0..3u64 {
+            v.row_ix(i, ui.Box { w: .Fill, h: px(22.0), gap: 12.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { radius: 11.0, border: .Some(if i < at { k.ok } else if i == at { k.ink } else { k.edge }), border_w: if i == at { 6.0 } else { 1.5 } })
+                v.row("dot", ui.Box { style: st, w: px(22.0), h: px(22.0), align: .Center, justify: .Center }) { mut v => if i < at { icon(mut v, "i", I_CHECK, 13.0, k.ok) } }
+                line(mut v, "l", names[i], 14.0, if i == at { MEDIUM } else { SANS }, if i <= at { k.ink } else { k.dim })
+            }
+        }
+    }
+}
+
+// ---- While the address changes ----
+
+/// Whether a device, with the server beside it, still has to reach the new address.
+priv fn waits(s: App, d: vault.Device, left: Vec<str>) -> bool { left.contains(d.id) || (d.kind == "mac" && s.state.twin(d.id) is .Some(server) && left.contains(server)) }
+
+/// Both addresses, and which devices reached the new one. Nothing else shows until the owner ends it.
+pub fn change_draw(s: App, mut v: ui.View<Msg>, p: vault.Point) {
+    let k = s.look
+    let left = sync.not_moved(s.state, p, s.sign_ins)
+    let all = [d.clone() for d in s.state.devices.values() if !d.is_removed && d.id != p.device && !(d.kind == "cli" && s.state.twin(d.id).is_some())]
+    let ready = [d.id.clone() for d in all if !waits(s, d, left)].len()
+    v.row("title", ui.Box { w: .Fill, h: px(48.0), justify: .Center }) { mut v => line(mut v, "t", "Changing address", 19.0, SEMIBOLD, k.ink) }
+    card(k, mut v, "addresses") { mut v =>
+        fact(k, mut v, "new", true, "New", host_of(p.url), SANS)
+        fact(k, mut v, "old", false, "Old", host_of(p.was), SANS)
+    }
+    v.row("devices", ui.Box { w: .Fill, pad: pad(2.0, 14.0, 2.0, 6.0) }) { mut v =>
+        line_fill(mut v, "t", "Devices", 12.0, MEDIUM, k.dim)
+        line(mut v, "n", "$ready of ${all.len()}", 12.0, MEDIUM, k.dim)
+    }
+    v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        card(k, mut v, "c") { mut v =>
+            for i in 0..all.len() {
+                let d = all[i].clone()
+                row(k, mut v, d.id, i == 0) { mut v =>
+                    icon(mut v, "i", device_face(d.kind).icon, 19.0, k.ink)
+                    line_fill(mut v, "n", if d.id == s.me { "${d.name} · This Mac" } else { d.name }, 13.0, MEDIUM, k.ink)
+                    if !waits(s, d, left) { line(mut v, "s", "Connected", 13.0, SANS, k.ok) } else {
+                        line(mut v, "s", seen_when(s, d.id), 13.0, SANS, k.dim)
+                        if d.id != s.me { small_button(k, mut v, "remove", "Remove", .Ask { what: .RemoveDevice { id: d.id.clone() } }) }
+                    }
+                }
+            }
+        }
+    }
+    v.row("foot", ui.Box { w: .Fill, h: px(45.0), gap: 14.0, align: .End }) { mut v =>
+        button(k, mut v, "back", "Cancel Change", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .EndChange { is_back: true } })
+        grow(mut v, "grow")
+        // Inkan can only turn off what it set up.
+        button(k, mut v, "end", if way_of(s, p.was) == .Some(.Own) { "Finish" } else { "Turn Off Old Address" }, I_FINGER, .Go, .Hug, left.is_empty() && !is_busy(s), .Setup { m: .EndChange { is_back: false } })
+    }
+}
+
+/// When a device that is waited for signed in last.
+priv fn seen_when(s: App, id: str) -> str {
+    for x in s.sign_ins { if x.device == id { return "Seen ${moment(s, x.at)}" } }
+    "Waiting"
+}

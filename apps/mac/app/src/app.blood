@@ -7,7 +7,7 @@ namespace app
 /// `scripts/mac-app.sh` writes the release's version here.
 pub const VERSION: str = "0.0.0"
 
-/// The windows. `Setup` shows until there is a vault, and `Pop` hangs from the menu bar.
+/// The windows. `Setup` shows until there is a vault, and instead of `Main` when it `is_apart`, and `Pop` hangs from the menu bar.
 @derive(Copy, Eq)
 pub enum Win { Setup, Main, Pop }
 
@@ -119,9 +119,6 @@ pub struct App {
     pub wishes: Vec<Wish> = []
     /// The secret on the clipboard and when to clear it.
     pub copied: Option<(i64, i64)> = .None
-    /// Pictures of the setup.
-    pub laptop: ui.ImageId = ui.ImageId.none()
-    pub server: ui.ImageId = ui.ImageId.none()
     /// Pictures of empty pages, in the main window.
     pub arts: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     /// The app's icon, which every window has for itself.
@@ -141,6 +138,8 @@ pub struct App {
     pub bridged: str = ""
     /// The machines that run a server, and where.
     pub servers: Vec<sync.Server> = []
+    /// Where each device reached the server on this Mac last, while its address changes.
+    pub sign_ins: Vec<sync.SignIn> = []
 }
 
 pub enum Msg {
@@ -229,7 +228,7 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Activity { .. } | .Servers | .Serving | .Domains { .. } | .Check { .. } }
+pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Activity { .. } | .Servers | .Serving | .LookTailscale | .LookInvite { .. } | .SignIns | .Domains { .. } | .Check { .. } }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -279,7 +278,15 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
                 s.setup.step = .Getting
                 ask_for(mut s, .JoinPoll)
             } else if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
-            if s.standing == .Ready && was_new { ask_for(mut s, .Requests); s.setup = Setup {}; s.phrase = Phrase {} }
+            if s.standing == .Ready && was_new { 
+                ask_for(mut s, .Sync)
+                ask_for(mut s, .Requests)
+                ask_for(mut s, .Serving)
+                let is_made_here = s.setup.step == .Touch && s.setup.is_here
+                s.setup = Setup {}
+                s.phrase = Phrase {}
+                if is_made_here { setup_open(mut s, .Reach) }
+            }
             if !s.first_link.is_empty() { followed(mut s, std.mem.replace<str>(mut s.first_link, "")) }
             if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
         },
@@ -314,11 +321,12 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
         },
         .Serving { now } => {
             s.settings.serving = now.clone()
-            if now.is_some() {
-                s.settings.is_choosing = false
-                s.setup.token = ""
-            }
         },
+        .Tailscale { look } => s.setup.tailscale = .Some(look.clone()),
+        .Connecting { at } => s.setup.at = at,
+        .Connected => connected(mut s),
+        .SignIns { all } => s.sign_ins = all.clone(),
+        .Invite { link } => s.setup.link = link.clone(),
         .Moved { at } => s.moving.at = at.clone(),
         .BackedUp { at } => s.moving.last = at,
         .Said { text } => notify(mut s, text),
@@ -364,9 +372,14 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.running = std.num.max(s.running, 1) - 1
         },
         .Written { id, values } => s.writes = .Some(Shown { entry: id.clone(), values: values.clone(), until: s.now + 30_000 }),
-        .Newcomer { link, name, kind, mark } => s.joiner = Joiner { link: link.clone(), name: name.clone(), kind: kind.clone(), mark: mark.clone(), can_approve: kind == "iphone" || kind == "mac" },
+        .Newcomer { link, name, kind, mark } => {
+            // The owner may have closed the code meanwhile.
+            if s.setup.step == .Scan { s.setup.step = .Newcomer } else if !s.joiner.is_open { return }
+            s.joiner = Joiner { link: link.clone(), name: name.clone(), kind: kind.clone(), mark: mark.clone(), can_approve: kind == "iphone" || kind == "mac" }
+        },
         .Admitted => {
             s.joiner = Joiner {}
+            if s.setup.step == .Newcomer { s.setup = Setup {} }
         },
         .Away { devices } => {
             s.settings.away = devices.clone()
@@ -397,7 +410,10 @@ priv fn failed(mut s: App, place: Place, message: str) {
             s.settings.leaving = ""
             notify(mut s, message)
         },
-        .Setup => s.setup.error = message.clone(),
+        .Setup => {
+            s.setup.error = message.clone()
+            if s.setup.step == .Connecting { s.setup.step = .Reach }
+        },
         .Edit => if s.form is .Some(_) { form_failed(mut s, message) } else { notify(mut s, message) },
         .Link => s.link_error = message.clone(),
         .Join => s.joiner.error = message.clone(),
@@ -422,8 +438,8 @@ pub fn outside(mut s: App, event: str) {
                     ask_for(mut s, .Requests)
                     ask_for(mut s, .Serving)
                 }
-                // Before the setup there is nothing to show there.
-                if s.standing != .Ready { s.has_pop = false; open_window(mut s) }
+                // Before the setup there is nothing to show there, and nothing can be done while the address changes.
+                if s.standing != .Ready || is_apart(s) { s.has_pop = false; open_window(mut s) }
             }
         },
         "away" => s.has_pop = false,
@@ -442,7 +458,7 @@ pub fn open_window(mut s: App) {
 /// An `inkan://` link was opened. It holds what an `https://` one does.
 priv fn followed(mut s: App, url: str) {
     if s.standing == .Opening { return s.first_link = url.clone() }
-    if s.standing != .Ready { return open_window(mut s) }
+    if s.standing != .Ready || is_apart(s) { return open_window(mut s) }
     let link = url.replace("inkan://", "https://")
     if link.contains("/j/") {
         go(mut s, .Devices)
@@ -603,7 +619,7 @@ priv fn tick(mut s: App) {
     if s.shown is .Some(v) && s.now > v.until { s.shown = .None }
     if s.maker.shown is .Some(m) && s.now > m.until { s.maker.shown = .None }
     if s.writes is .Some(v) && s.now > v.until { s.writes = .None }
-    if s.standing == .Joining && (s.setup.step == .Waiting || (s.setup.step == .Getting && s.setup.is_stuck)) && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
+    setup_tick(mut s)
     settings_tick(mut s)
     moving_tick(mut s)
 }
@@ -616,7 +632,11 @@ priv fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(k.page) })
     v.stack("window", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         match win {
-            .Setup => setup_draw(s, mut v),
+            .Setup => {
+                setup_draw(s, mut v)
+                v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseWindow)
+                if !s.menu.is_empty() { close_on_press(mut v) }
+            },
             .Pop => pop_draw(s, mut v),
             .Main => {
                 v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -626,9 +646,9 @@ priv fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
                 }
                 shortcuts(s, mut v)
                 if !s.menu.is_empty() { close_on_press(mut v) }
-                if s.confirm is .Some(what) { confirm_draw(s, mut v, what) }
             },
         }
+        if win != .Pop && s.confirm is .Some(what) { confirm_draw(s, mut v, what) }
         if win != .Pop && !s.notice.is_empty() { notice_draw(s, mut v) }
     }
 }

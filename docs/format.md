@@ -62,7 +62,7 @@ Items by `owner`. An approver signs them with its own key. The phrase signs only
 | `remove` | `device` | Removes a device |
 | `hold` | `device`, `name`, `lock` | The secrets of the phrase that `name` names, for the own `box` of an approver, with context `phrase\|<name>\|<device>` |
 | `merge` | `loser`, `lock`, `kept` | Of two phrases that were made apart, `loser` is the one that does not count. `lock` has its secrets for the one that counts, with context `merge\|<loser>`. `kept` is as in `epoch` |
-| `point` | `at`, `device`, `url`, `rank`, `is_on` | Makes a computer a meeting point that answers at `url`, or ends that. The latest `at` counts for each device. Devices try the lowest `rank` first |
+| `point` | `at`, `device`, `url`, `rank`, `is_on`, `was?` | Makes a computer a meeting point that answers at `url`, or ends that. `was` is the address from before, while it answers there too. The latest `at` counts for each device. Devices try the lowest `rank` first |
 | `primary` | `term`, `device`, `url`, `standbys` | From before there were meeting points. Its computers are some until a `point` says otherwise |
 
 Items by a device. Any device may write `add`, `ack` and `can`, and only an approver those marked ◆:
@@ -87,6 +87,7 @@ A device keeps an item that it cannot read, and passes it on, when an approver s
 | `carry` | Keeps items that it cannot read |
 | `keys` | Shows entries of the kind `key`. Nobody adds one before all iPhones have it, because an older iPhone app then shows no entry at all |
 | `codes` | Answers a request that wants a `code`. A device asks for one once an approver has it |
+| `moves` | Tries both addresses of a `point` with `was`. No address changes before all devices have it, because an older one would be left with the address that it cannot reach yet |
 
 A new name is for what an older version would do wrong, and is not used before the devices that have to know it have said it. What concerns encryption, signatures, the phrase, removals or who may write what has no name. It raises the protocol number, which keeps older versions out.
 
@@ -146,6 +147,8 @@ A file is `seal(file key, content, "blob")`. Its blob id is the SHA-256 of that,
 
 The owner chooses which computers are meeting points, up to five. Each has all of the vault and numbers the items in its own way. A device uses the first of them that it can reach, and now and then all. The meeting points sync with each other like any device does, and pass on what is not in the log: requests, answers, joins, activity and files. After the owner ends a meeting point, devices tell it once.
 
+The address of a meeting point changes in two steps. First a `point` says the new `url`, and the old one in `was`. Devices try `url` and then `was`, so that none is left out. The meeting point notes at which address each device signed in last, and tells approvers. Once all devices that are not removed signed in at the new address, a `point` without `was` ends the old one. One with the old address as `url` ends the change instead.
+
 A meeting point checks every item as a device does, and also refuses items that:
 
 - come from a removed device, unless an approver or another meeting point passes them on. What an approver signed with its own key counts from anyone
@@ -168,7 +171,7 @@ These are signed like items, with another domain, and are not in the log.
 
 | Domain | Fields | |
 | --- | --- | --- |
-| `session` | `device`, `nonce`, `protocol` | Signs in to a meeting point. `protocol` is missing from programs before it was there, which counts as 0. `device` is `owner` during recovery |
+| `session` | `device`, `nonce`, `protocol`, `url?` | Signs in to a meeting point. `url` is the address at which the device reached it. `protocol` is missing from programs before it was there, which counts as 0. `device` is `owner` during recovery |
 | `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act`, `code` for one code of one `otp`, or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret. For `code` the content is `{ code, from }`, which the approver made, and not the field key. `from` is when it starts to count: the next code is given when the one now has less than 10 seconds left |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
@@ -195,3 +198,5 @@ An `act` request, which only a `cli` may send, lists in `acts` what an approver 
 A request link is `<meeting point>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
 
 A link to join is `<meeting point>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ device, name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` those of the phrase, locked to the new device's `box` with context `secrets|<device>`, or empty if it cannot approve. With them the new approver makes its own keys.
+
+An approver can show the link first, as `<meeting point>/i/<id>#<32 random bytes, base64url>`. Who scans it asks to join with that id and those bytes, and the approver looks for the request. It still compares the fingerprint and has to approve.

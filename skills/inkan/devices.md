@@ -22,4 +22,4 @@ A meeting point is a computer that devices sync and ask through. One that can be
 
 The user does these in the iPhone or Mac app: approve, let a device in, change the recovery phrase, restore a backup into a vault, and see what other devices opened.
 
-To add a computer, the user runs `inkan join URL` on it and approves it. `inkan help` has the commands for a server, its tunnel and its service.
+To add a computer, the user runs `inkan join URL` on it and approves it. `inkan help` has the commands for a server, its tunnel (Tailscale or Cloudflare) and its service.

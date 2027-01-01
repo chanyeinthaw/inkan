@@ -134,13 +134,28 @@ priv struct Joining {
 @derive(std.Json)
 priv struct Welcome { priv item: vault.Signed, priv secrets: str }
 
-/// Asks to be let in. Answers the link to show to an approver: only it can read and answer the request.
-pub fn start_joining(url: str, name: str, kind: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+/// What an approver shows to a new device, which then asks to be let in by itself. Only who sees it can ask with it.
+pub fn new_invite(s: vault.State) -> str needs { crypto.Crypto, vault.Log } fails { Trouble } {
+    let secret = crypto.Crypto.random(32) catch { e => fail failure(e) }
+    let id = vault.new_id() catch { e => fail trouble(e) }
+    "${point_now(s)?}/i/$id#${std.enc.base64_str(secret, .UrlNoPad)}"
+}
+
+/// The link of the device that took an invite.
+pub fn link_of_invite(invite: str) -> str { invite.replace("/i/", "/j/") }
+
+/// Asks to be let in. Answers the link to show to an approver: only it can read and answer the request. `to` is the
+/// address of a meeting point, or an invite, whose approver has the link already.
+pub fn start_joining(to: str, name: str, kind: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let (url, id, secret) = if to.contains("/i/") {
+        let link = read_link(to)?
+        let key = std.enc.base64_decode_vec(std.bytes.of_str(link.mark), .UrlNoPad) catch { std.Malformed { .. } => fail Trouble { message: "This link is damaged" } }
+        if key.len() != 32 { fail Trouble { message: "This link is damaged" } }
+        (to.split("/i/")[0].clone(), link.id.clone(), key)
+    } else { (to.clone(), vault.new_id() catch { e => fail trouble(e) }, crypto.Crypto.random(32) catch { e => fail failure(e) }) }
     greet(url)?
     let mine = new_me()?
     let who = vault.introduce(mine, name, kind) catch { e => fail trouble(e) }
-    let secret = crypto.Crypto.random(32) catch { e => fail failure(e) }
-    let id = vault.new_id() catch { e => fail trouble(e) }
     let sealed = crypto.Crypto.seal(secret, std.bytes.of_str(std.json.encode(who)), std.bytes.of_str("join|$id")) catch { e => fail failure(e) }
     let _ = call_at<Sealed, Empty>(url, "join", "", Sealed { id: id.clone(), sealed: vault.base64(sealed) })?
     let text = std.enc.base64_str(secret, .UrlNoPad)
@@ -226,7 +241,7 @@ priv fn open_sealed<T: std.Json>(secret: str, sealed: str, context: str) -> T ne
     std.json.decode_bytes<T>(text) catch { _ => fail bad }
 }
 
-/// The parts of a link: `j` to join or `r` for a request, its id, and what follows the `#`.
+/// The parts of a link: `j` to join, `i` to invite or `r` for a request, its id, and what follows the `#`.
 pub struct Link { pub kind: str, pub id: str, pub mark: str }
 
 pub fn read_link(text: str) -> Link fails { Trouble } {
@@ -237,7 +252,7 @@ pub fn read_link(text: str) -> Link fails { Trouble } {
     let parts = halves[0].split("/")
     if parts.len() < 5 { fail bad }
     let (kind, id) = (parts[parts.len() - 2].clone(), parts[parts.len() - 1].clone())
-    if (kind != "j" && kind != "r") || !vault.is_id(id) || mark.is_empty() { fail bad }
+    if (kind != "i" && kind != "j" && kind != "r") || !vault.is_id(id) || mark.is_empty() { fail bad }
     Link { kind, id, mark }
 }
 

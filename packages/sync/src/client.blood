@@ -53,7 +53,7 @@ pub fn sign_in(url: str, device: str, secret: [u8]) -> str needs { crypto.Crypto
     let given = call_at<Empty, Nonce>(url, "nonce", "", Empty {})?
     check_protocol(given.protocol)?
     let nonce = given.nonce
-    let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce, protocol: PROTOCOL }) catch { e => fail trouble(e) }
+    let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce, protocol: PROTOCOL, url: url.clone() }) catch { e => fail trouble(e) }
     call_at<Carried, Session>(url, "session", "", Carried { signed })?.token
 }
 
@@ -84,14 +84,17 @@ priv const SKIPS: u64 = 10
 
 priv fn skips(url: str) -> u64 needs { vault.Log } fails { Trouble } { std.text.parse_u64(note("down $url")?) ?? 0 }
 
-/// The addresses in the owner's order, and after them those that did not answer lately.
+/// The addresses in the owner's order, and after them those that did not answer lately. One from before a change comes
+/// right after the new one.
 priv fn points_to_try(s: vault.State) -> Vec<str> needs { vault.Log } fails { Trouble } {
     let out: Vec<str> = []
     let down: Vec<str> = []
     for p in s.points() {
-        let left = skips(p.url)?
-        if left > 0 { set_note("down ${p.url}", "${left - 1}")? }
-        if left > 0 { down.push(p.url.clone()) } else { out.push(p.url.clone()) }
+        for url in p.urls() {
+            let left = skips(url)?
+            if left > 0 { set_note("down $url", "${left - 1}")? }
+            if left > 0 { down.push(url.clone()) } else { out.push(url.clone()) }
+        }
     }
     for url in down { out.push(url.clone()) }
     out
@@ -115,7 +118,7 @@ priv fn answered(url: str) needs { vault.Log } fails { Trouble } {
 pub fn point_now(s: vault.State) -> str needs { vault.Log } fails { Trouble } {
     let used = note("point")?
     let all = s.points()
-    if all.any({ p => p.url == used }) { used } else if all.is_empty() { "" } else { all[0].url.clone() }
+    if all.any({ p => p.urls().contains(used) }) { used } else if all.is_empty() { "" } else { all[0].url.clone() }
 }
 
 /// The computers that are meeting points and do not answer now, each as people see it. None when nobody answers, because
@@ -124,7 +127,7 @@ pub fn away(s: vault.State) -> Vec<str> needs { Wire } {
     let all = s.points()
     let out: Vec<str> = []
     for p in all {
-        if (try call_at<Empty, Hello>(p.url, "status", "", Empty {})).is_ok() { continue }
+        if p.urls().any({ url => (try call_at<Empty, Hello>(url, "status", "", Empty {})).is_ok() }) { continue }
         out.push(if s.twin(p.device) is .Some(mac) { mac.clone() } else { p.device.clone() })
     }
     if out.len() == all.len() { [] } else { out }
@@ -276,12 +279,16 @@ priv fn look_around(mut s: vault.State, me: vault.Me, used: str) -> bool needs {
     if count + 1 < ROUND { return false }
     let has_changed = false
     for p in s.points() {
-        if p.url == used || p.device == me.device || skips(p.url)? > 0 { continue }
-        let did = run_at(mut s, me, p.url) catch { Trouble { .. } => {
-            set_note("down ${p.url}", "$SKIPS")?
-            continue
-        } }
-        has_changed = has_changed || did
+        if p.urls().contains(used) || p.device == me.device { continue }
+        for url in p.urls() {
+            if skips(url)? > 0 { continue }
+            let did = run_at(mut s, me, url) catch { Trouble { .. } => {
+                set_note("down $url", "$SKIPS")?
+                continue
+            } }
+            has_changed = has_changed || did
+            break
+        }
     }
     has_changed
 }

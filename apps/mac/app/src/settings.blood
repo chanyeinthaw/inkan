@@ -2,9 +2,8 @@
 namespace app
 
 pub struct Settings {
-    /// The server on this Mac, and whether the owner is choosing how to reach a new one.
+    /// The server on this Mac.
     pub serving: Option<Serving> = .None
-    pub is_choosing: bool = false
     /// Whether to follow stable releases, or every build.
     pub is_stable: bool = false
     /// The newest release, or empty while none is known.
@@ -44,7 +43,7 @@ pub fn settings_save(mut s: App, home: str) needs { std.sys.Fs } {
 }
 
 @derive(Copy)
-pub enum SettingsMsg { Choose { on: bool }, Serve, StopServing, ChangePhrase, Mine, Channel { is_stable: bool }, Look, ShowLog, Update }
+pub enum SettingsMsg { StopServing, ChangePhrase, Mine, Channel { is_stable: bool }, Look, ShowLog, Update }
 
 priv const DAY: i64 = 86_400_000
 
@@ -64,18 +63,6 @@ priv fn look(mut s: App) {
 
 pub fn settings_update(mut s: App, m: SettingsMsg) {
     match m {
-        .Choose { on } => {
-            s.settings.is_choosing = on
-            s.setup.url = ""
-            s.setup.token = ""
-            s.setup.domains = []
-            s.setup.label = ""
-            s.setup.error = ""
-        },
-        .Serve => if can_serve(s) {
-            let u = s.setup
-            ask_for(mut s, .Serve { reach: Reach { address: u.url.clone(), token: if u.is_tunnel { u.token.clone() } else { "" } }, name: s.name.clone() })
-        },
         .StopServing => if !is_busy(s) { ask_for(mut s, .StopServing) },
         .ChangePhrase => if !is_busy(s) { ask_for(mut s, .Away) },
         .Mine => {
@@ -109,28 +96,38 @@ pub fn next_phrase(mut s: App) {
     ask_for(mut s, .NewPhrase)
 }
 
-priv fn can_serve(s: App) -> bool { !is_busy(s) && has_address(s) }
-
-/// The server on this Mac: where it is, or how to reach a new one.
-priv fn server_draw(s: App, mut v: ui.View<Msg>) {
+/// How devices reach the server on this Mac.
+priv fn network_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
-    card(k, mut v, "server") { mut v =>
-        row(k, mut v, "r", true) { mut v =>
-            line_fill(mut v, "n", "Server on this Mac", 13.0, SANS, k.ink)
-            if s.settings.serving is .Some(now) {
-                line(mut v, "v", if now.is_running { host_of(now.url) } else { "Stopped" }, 13.0, SANS, k.dim)
-                let points = s.state.points()
-                if points.len() != 1 || host_of(points[0].url) != host_of(now.url) { small_button(k, mut v, "off", "Turn Off", .Settings { m: .StopServing }) }
-            } else if !s.settings.is_choosing { small_button(k, mut v, "on", "Turn On", .Settings { m: .Choose { on: true } }) }
+    let .Some(now) = s.settings.serving else {
+        return card(k, mut v, "server") { mut v =>
+            row(k, mut v, "r", true) { mut v =>
+                line_fill(mut v, "n", "Server on this Mac", 13.0, SANS, k.ink)
+                small_button(k, mut v, "on", "Turn On", .Setup { m: .Open { to: .Reach } })
+            }
         }
     }
-    if s.settings.serving.is_some() || !s.settings.is_choosing { return }
-    reach_draw(s, mut v)
-    if !s.setup.error.is_empty() { paragraph(mut v, "error", s.setup.error, 13.0, SANS, k.seal) }
-    v.row("acts", ui.Box { w: .Fill, gap: 10.0, justify: .End, align: .Center }) { mut v =>
-        if is_busy(s) { line_fill(mut v, "wait", "Starting…", 13.0, SANS, k.dim) }
-        button(k, mut v, "no", "Cancel", 0, .No, .Hug, !is_busy(s), .Settings { m: .Choose { on: false } })
-        button(k, mut v, "yes", "Start", I_FINGER, .Go, .Hug, can_serve(s), .Settings { m: .Serve })
+    let way = way_of(s, now.url)
+    card(k, mut v, "server") { mut v =>
+        row(k, mut v, "status", true) { mut v =>
+            line(mut v, "n", "Server on this Mac", 13.0, SANS, k.ink)
+            line_end(mut v, "v", if now.is_running { "Running" } else { "Stopped" }, 13.0, SANS, k.dim)
+            // The last meeting point has to stay.
+            if s.state.points().len() > 1 { small_button(k, mut v, "off", "Turn Off", .Settings { m: .StopServing }) }
+        }
+        row(k, mut v, "way", false) { mut v =>
+            line(mut v, "n", "Devices connect through", 13.0, SANS, k.ink)
+            line_end(mut v, "v", if way is .Some(w) { way_name(w) } else { "" }, 13.0, SANS, k.dim)
+            small_button(k, mut v, "change", if way.is_none() { "Connect" } else { "Change" }, .Setup { m: .Open { to: .Reach } })
+        }
+        if way.is_some() {
+            row(k, mut v, "address", false) { mut v =>
+                line(mut v, "n", "Address", 13.0, SANS, k.ink)
+                line_end(mut v, "v", host_of(now.url), 13.0, SANS, k.dim)
+                icon_button(k, mut v, "copy", I_COPY, 15.0, .Copy { text: now.url.clone() })
+            }
+        }
+        fact(k, mut v, "who", false, "Who can reach it", who_reaches(way), SANS)
     }
 }
 
@@ -150,7 +147,7 @@ pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
                 }
             }
             moving_rows(s, mut v)
-            server_draw(s, mut v)
+            network_draw(s, mut v)
             card(k, mut v, "version") { mut v =>
                 fact(k, mut v, "synced", true, "Last synced", if s.is_online { "Now" } else if s.synced_at == 0 { "Never" } else { moment(s, s.synced_at) }, SANS)
                 row(k, mut v, "r", false) { mut v =>

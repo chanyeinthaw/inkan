@@ -24,15 +24,19 @@ priv fn all_versions(s: vault.State, entry: str) -> Set<str> {
 }
 
 /// Notes the version that a device just made, with what it replaced by what the device knew.
-priv fn World.note_edit(mut w: World, before: vault.State, after: vault.State, entry: str, field: str, text: str, by: u64) fails { simulation.Broken } {
+priv fn World.note_edit(mut w: World, before: vault.State, after: vault.State, entry: str, field: str, text: str, by: u64) needs { vault.Log } fails { simulation.Broken, vault.Problem } {
     let known = versions(before, entry, field)
     for id in versions(after, entry, field).items_view() {
         if known.contains(id) { continue }
         let .Some(v) = after.version(entry, field, id) else { continue }
         // An answer syncs first, which can bring what others wrote.
         if v.by != w.people[by].device { continue }
-        let known = versions(after, entry, field)
-        let _ = known.remove(id)
+        // Sending it can bring others, which it does not replace.
+        let known: Set<str> = Set.new()
+        for row in vault.Log.rows()? {
+            if row.id == id { break }
+            let _ = known.insert(row.id.clone())
+        }
         let replaces: Vec<str> = []
         if field == "trashed" {
             let all = all_versions(before, entry)
@@ -59,14 +63,14 @@ priv fn begin(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, s
         w.words.push(crypto.Crypto.new_phrase()?)
         let keys = vault.phrase_keys(w.words[0])?
         provide { host.Sqlite("$folder/mac.db", false), db.Log, db.Desk, Lossy(folder) } {
-            w.people[1].keys = sync.create("https://silicon", "abcdefgh", keys, "mac", "mac")?.own.to_text()
+            w.people[1].keys = sync.create(w.people[0].at, "abcdefgh", keys, "mac", "mac")?.own.to_text()
             if sync.me()? is .Some(me) { w.people[1].device = me.device.clone() }
         }
         for i in [2u64, 3, 4] {
             let link = provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log, db.Desk, Lossy(folder) } {
                 // The box is a machine, whose secrets are there already.
                 let old = sync.me()?
-                let link = sync.start_joining("https://silicon", w.people[i].name, if i == 2 { "iphone" } else { "cli" })?
+                let link = sync.start_joining(w.people[0].at, w.people[i].name, if i == 2 { "iphone" } else { "cli" })?
                 if old is .Some(_) { if sync.me()? is .Some(me) { Net.put(w.people[i].url, sync.Host.open(vault.introduce(me, w.people[i].name, "cli")?, "1.0.0", "")?) } }
                 link
             }
@@ -76,7 +80,7 @@ priv fn begin(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, s
                 let signer = s.current_keys(me, vault.Keys.from_text(w.people[1].keys)?)?
                 sync.approve_join(mut s, me, signer, sync.read_link(link)?, w.people[i].is_approver)?
                 if i == 3 {
-                    s.set_point(signer, s.devices.keys()[s.devices.len() - 1], w.people[3].url)?
+                    s.set_point(signer, s.devices.keys()[s.devices.len() - 1], w.people[3].at)?
                     let _ = sync.run(mut s, me)?
                 }
             }
@@ -107,10 +111,10 @@ priv fn meet_others(w: World, who: u64) -> Option<sync.Trouble> needs { crypto.C
     for p in known.points() {
         if p.device == w.people[who].device { continue }
         let s = vault.load()?
-        let done = try {
-            let _ = sync.meet(mut s, me, p.url)?
+        for url in p.urls() {
+            let done = try { let _ = sync.meet(mut s, me, url)? }
+            if done is .Err(t) && first.is_none() { first = .Some(t) }
         }
-        if done is .Err(t) && first.is_none() { first = .Some(t) }
     }
     first
 }
@@ -204,14 +208,37 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, syn
             let is_there = s.devices.get_view(m.device) is .Some(d) && !d.is_removed
             let all = s.points()
             if !is_there || s.point(m.device).is_some() == is_on || (!is_on && (all.len() == 1 || Net.is_off(all[0].url) || Net.is_off(all[1].url))) { return "ok: stays" }
-            s.set_point(w.current_keys(who, mut s, me)?, m.device, if is_on { m.url.clone() } else { "" })?
+            s.set_point(w.current_keys(who, mut s, me)?, m.device, if is_on { m.at.clone() } else { "" })?
             "ok: changes the meeting points"
         },
         .First { machine, .. } => {
             let m = w.people[machine].clone()
-            if s.point(m.device).is_none() { return "ok: is none" }
+            // It writes the addresses too, which may be from before a change.
+            if (try sync.run(mut s, me)).is_err() || s.point(m.device).is_none() { return "ok: stays" }
             s.put_first(w.current_keys(who, mut s, me)?, m.device)?
             "ok: puts it first"
+        },
+        .Move { machine, works, is_back, .. } => {
+            let m = w.people[machine].clone()
+            if (try sync.run(mut s, me)).is_err() { return "ok: stays" }
+            let .Some(p) = s.point(m.device) else { return "ok: is none" }
+            if p.was.is_empty() {
+                let to = "${m.url}:${w.fresh("at")}"
+                if !s.cannot("moves").is_empty() { return "ok: waits for an update" }
+                if !works { Net.end(to) }
+                s.move_point(w.current_keys(who, mut s, me)?, m.device, to)?
+                return "ok: has two addresses"
+            }
+            if !is_back {
+                let seen = sync.sign_ins(s, me, m.device) catch { t => if t.is_offline() { return "ok: does not answer there" } else { fail t } }
+                if !sync.not_moved(s, p, seen).is_empty() { return "ok: waits for others" }
+            }
+            let (stays, ends) = if is_back { (p.was.clone(), p.url.clone()) } else { (p.url.clone(), p.was.clone()) }
+            s.set_point(w.current_keys(who, mut s, me)?, m.device, stays)?
+            let _ = try sync.run(mut s, me)
+            Net.end(ends)
+            w.people[machine].at = stays
+            if is_back { "ok: goes back" } else { "ok: has the new address" }
         },
         .Remove { device, .. } => {
             let d = w.people[device].clone()
@@ -309,6 +336,8 @@ priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto
             }
             // The phrase was changed elsewhere, and what this approver needs of it is still on its way. Nothing was written.
             if done is .Err(e) && e.message.contains("has to connect first") { return "refused: waits for the new phrase" }
+            // The approver was asked about a version before it came. Syncing once more brings it.
+            if done is .Err(_) && is_yes && t.request.reads.any({ r => s.version(r.entry, r.field, r.change).is_none() }) { return "refused: has not come yet" }
             if is_yes && is_write { w.note_edit(before, s, entry, field, text, owner)? }
             if done is .Err(t) { fail t.clone() }
         }
@@ -328,7 +357,8 @@ priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto
         if is_yes { "ok: is approved" } else { "ok: is denied" }
     } catch {
         vault.Problem { message } => fail unexpected(message),
-        sync.Trouble { message, status } => if status == 1 { fail unexpected(message) } else { "refused: ${if status == 0 { "nobody answers" } else { message }}" },
+        // A meeting point that was off may take what the owner then refuses.
+        sync.Trouble { message, status } => if agent.is_removed { "refused: was removed" } else if status == 1 { fail unexpected(message) } else { "refused: ${if status == 0 { "nobody answers" } else { message }}" },
         simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
         _ => fail unexpected("The database does not open"),
     }
@@ -383,7 +413,7 @@ pub fn act_on(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, cryp
         return if !url.is_empty() && Net.is_off(url) { "ok: is off" } else { ask(mut w, act, folder)? }
     }
     let who = match act {
-        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Point { who, .. } | .First { who, .. } | .Remove { who, .. } | .ChangePhrase { who } | .Later { who } | .Forge { who, .. } => who,
+        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Point { who, .. } | .First { who, .. } | .Move { who, .. } | .Remove { who, .. } | .ChangePhrase { who } | .Later { who } | .Forge { who, .. } => who,
         _ => 0,
     }
     let p = w.people[who].clone()

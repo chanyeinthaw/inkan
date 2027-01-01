@@ -111,18 +111,34 @@ pub fn State.set_point(mut s: State, keys: Keys, device: str, url: str) needs { 
     let rank = match s.point(device) { .Some(p) => p.rank, .None => if all.is_empty() { 0i64 } else { all[all.len() - 1].rank + 1 } }
     let known = match s.point(device) { .Some(p) => p.url, .None => "" }
     if url.is_empty() && known.is_empty() { return }
-    s.say_point(keys, device, if url.is_empty() { known } else { url.clone() }, rank, !url.is_empty())?
+    s.say_point(keys, device, if url.is_empty() { known } else { url.clone() }, rank, !url.is_empty(), "")?
+}
+
+/// The meeting point, when its address can change now.
+pub fn State.movable(s: State, device: str) -> Point fails { Problem } {
+    let .Some(p) = s.point(device) else { fail problem("This is no meeting point") }
+    if !p.was.is_empty() { fail problem("Its address is changing already") }
+    // An older version knows only one address, and would be left without any.
+    let old = [d.name.clone() for id in s.cannot("moves") if s.devices.get_view(id) is .Some(d)]
+    if !old.is_empty() { fail problem("Update Inkan first on ${std.text.join(old, ", ")}") }
+    p
+}
+
+/// Has a meeting point answer at `url` too, until `set_point` says which of the two stays. Devices try the new one first.
+pub fn State.move_point(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let p = s.movable(device)?
+    s.say_point(keys, device, url, p.rank, true, p.url)?
 }
 
 /// Has all devices try this meeting point before the others.
 pub fn State.put_first(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let .Some(p) = s.point(device) else { fail problem("This is no meeting point") }
-    s.say_point(keys, device, p.url, s.points()[0].rank - 1, true)?
+    s.say_point(keys, device, p.url, s.points()[0].rank - 1, true, p.was)?
 }
 
-priv fn State.say_point(mut s: State, keys: Keys, device: str, url: str, rank: i64, is_on: bool) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+priv fn State.say_point(mut s: State, keys: Keys, device: str, url: str, rank: i64, is_on: bool, was: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let last = match s.places.get_view(device) { .Some(p) => p.at, .None => 0i64 }
-    s.write_owner(keys, .Point { at: std.num.max(now(), last + 1), device: device.clone(), url: url.clone(), rank, is_on })?
+    s.write_owner(keys, .Point { at: std.num.max(now(), last + 1), device: device.clone(), url: url.clone(), rank, is_on, was: was.clone() })?
 }
 
 /// An approver's own keys, which no phrase changes. `given` are those, or a phrase's, which it had before them.

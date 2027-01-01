@@ -5,8 +5,8 @@ priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { host.
     let r = std.rand.seeded(run.seed)
     let w = World {
         people: [
-            Person { name: "silicon", url: "https://silicon" }, Person { name: "mac", is_approver: true },
-            Person { name: "phone", is_approver: true }, Person { name: "box", url: "https://box" }, Person { name: "laptop" },
+            Person { name: "silicon", url: "https://silicon", at: "https://silicon:0" }, Person { name: "mac", is_approver: true },
+            Person { name: "phone", is_approver: true }, Person { name: "box", url: "https://box", at: "https://box:0" }, Person { name: "laptop" },
         ],
         erased: Map.new(), later: Map.new()
     }

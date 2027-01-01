@@ -9,6 +9,8 @@ priv struct Status {
     @std.Json(omit_empty) priv url: Option<str> = .None
     /// The meeting point that this device uses now.
     @std.Json(omit_empty) priv point: Option<str> = .None
+    /// Its new address, while this device still reaches it at the one from before.
+    @std.Json(omit_empty) priv moving: Option<str> = .None
     /// The devices that did not get the new phrase yet.
     priv waiting: Vec<str> = []
     /// Whether the vault holds something that only a newer version can read.
@@ -27,10 +29,15 @@ priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Troub
     let is_out = d.is_removed || vault.Log.note(REMOVED)? == .Some("1")
     let url = sync.point_now(s)?
     let point = ""
-    for p in s.points() { if p.url == url { point = p.device.clone() } }
+    let moving: Option<str> = .None
+    for p in s.points() {
+        if !p.urls().contains(url) { continue }
+        point = p.device.clone()
+        if p.url != url { moving = .Some(p.url.clone()) }
+    }
     Status {
         stage: if is_out { "removed" } else { "ready" }, device: .Some(d.id.clone()), name: .Some(d.name.clone()),
-        url: .Some(url.clone()), point: .Some(point), waiting: sync.behind(s), has_newer: s.has_newer, synced_at: sync.synced_at()?
+        url: .Some(url.clone()), point: .Some(point), moving, waiting: sync.behind(s), has_newer: s.has_newer, synced_at: sync.synced_at()?
     }
 }
 

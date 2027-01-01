@@ -2,6 +2,7 @@
 import Foundation
 
 /// A stand-in for the core with made-up data, for the simulator. It forgets changes when the app ends.
+/// `-offline YES`, `-address URL` and `-moving URL` show how it is without its server, or with one whose address changes.
 /// The app counts as set up while its keys are there. `-stage removed` at launch shows that stage, and `-empty YES` a vault without anything.
 nonisolated final class Demo: Engine, @unchecked Sendable {
     private struct Stored {
@@ -18,7 +19,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private var changes = 0
     private var stage: Stage
     private var made: [(PastPassword, String)] = []
-    private var url = "https://vault.example.com"
+    private var url = UserDefaults.standard.string(forKey: "address") ?? "https://vault.example.com"
     private var polls = 0
     /// Who did not get a changed phrase yet.
     private var waiting: [String] = []
@@ -60,7 +61,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         let id = text("id")
         switch name {
-        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, waiting: waiting, hasNewer: UserDefaults.standard.bool(forKey: "newer")))
+        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, moving: UserDefaults.standard.string(forKey: "moving"), waiting: waiting, hasNewer: UserDefaults.standard.bool(forKey: "newer")))
         case "forget": stage = .new
         case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])
@@ -72,6 +73,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             stage = .ready
             return try json(["keys": Self.keys])
         case "join.start":
+            if UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
             url = text("url")
             (stage, polls) = (.joining, 0)
             return try json(Joining(link: "\(url)/j/9c41d07be2a84f63b1d5c0e7f2a3948b#Zk3u8vQ1mT5xR7yW2nB4cD6eF8gH0jK1lM3pS5tU7vX", fingerprint: "7F2A 91C4"))

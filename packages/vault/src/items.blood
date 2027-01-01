@@ -39,7 +39,8 @@ pub enum Body {
     /// What the version of Inkan on a device can do, by the names in `CAN`. The highest `count` counts.
     Can { count: u64, names: Vec<str> }
     /// A computer that devices sync and ask through, which answers at `url`, or does not anymore when that is empty.
-    Point { at: i64, device: str, url: str, rank: i64, is_on: bool }
+    /// `was` is where it answers too while it changes its address, until the owner ends that.
+    Point { at: i64, device: str, url: str, rank: i64, is_on: bool, @std.Json(omit_empty) was: str = "" }
     /// From before there were several. Its computers are points until a `Point` says otherwise.
     Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }
     Add { at: i64, fields: Vec<FirstValue> }
@@ -52,9 +53,9 @@ pub enum Body {
 }
 
 /// What this version can do that others may have to know. `carry` is to keep a `Newer` item, and `keys` to show an entry of the
-/// kind `key`. A name is never used again for something
-/// else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
-pub const CAN: [str; 3] = ["carry", "keys", "codes"]
+/// kind `key`, `codes` to ask for a code alone, and `moves` to go on using a meeting point's address from before when
+/// the new one does not answer. A name is never used again for something else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
+pub const CAN: [str; 4] = ["carry", "keys", "codes", "moves"]
 
 /// What a field holds: text that anyone with the log can read, encrypted text, or both.
 @derive(std.Json)

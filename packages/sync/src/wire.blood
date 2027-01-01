@@ -51,9 +51,10 @@ pub struct Setup { pub code: str, pub items: Vec<vault.Signed> = [] }
 @derive(std.Json)
 pub struct Nonce { pub nonce: str, pub protocol: u64 = 0 }
 
-/// Signed with domain `session`. Programs from before they said their protocol have 0.
+/// Signed with domain `session`. Programs from before they said their protocol have 0. `url` is the address that the
+/// device used, by which a meeting point that changes its own sees who reached the new one.
 @derive(std.Json)
-pub struct Login { pub device: str, pub nonce: str, pub protocol: u64 = 0 }
+pub struct Login { pub device: str, pub nonce: str, pub protocol: u64 = 0, pub url: str = "" }
 
 @derive(std.Json)
 pub struct Session { pub token: str }

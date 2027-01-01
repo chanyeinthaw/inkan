@@ -1,13 +1,18 @@
 /// The server that this Mac runs itself. It is this same program, started by launchd with `serve`.
 namespace app
 
-/// How the server is reached from outside: by an address that its owner sends to `HERE`, or through a Cloudflare
-/// Tunnel, which `token` sets up.
-pub struct Reach { pub address: str, pub token: str = "" }
+/// What leads devices to the server: Tailscale, a Cloudflare Tunnel, or what its owner has send an address to `HERE`.
+@derive(Copy, Eq)
+pub enum Way { Tailscale, Cloudflare, Own }
+
+/// A way and what it needs. Tailscale gives the address itself, and `token` makes the tunnel.
+pub struct Reach { pub way: Way, pub address: str = "", pub token: str = "" }
 
 priv const PORT: u16 = 7900
 /// Where the server listens on this Mac.
 pub const HERE: str = "127.0.0.1:7900"
+/// The address of a vault that no other device reaches yet.
+pub const ONLY_HERE: str = "http://127.0.0.1:7900"
 
 /// The argument that starts the app in the menu bar, without a window.
 pub const MENU_BAR: str = "--menu-bar"
@@ -15,8 +20,9 @@ pub const MENU_BAR: str = "--menu-bar"
 /// A server that waits for its vault.
 pub struct Started { pub url: str, pub code: str }
 
-/// The server that runs on this Mac. `device` is what the vault calls it, or empty while it does not answer.
-pub struct Serving { pub url: str, pub device: str = "", pub is_running: bool = false }
+/// The server that runs on this Mac. `device` is what the vault calls it, or empty while it does not answer. `tunnel` is
+/// the address of its Cloudflare Tunnel, or empty.
+pub struct Serving { pub url: str, pub device: str = "", pub is_running: bool = false, pub tunnel: str = "" }
 
 /// A vault, where one of its meeting points is, and what the server on this Mac is called there.
 pub struct Invite { pub url: str, pub id: str, pub name: str }
@@ -27,16 +33,23 @@ pub shareable service Station {
     fn join(to: Invite) -> str fails { vault.Problem }
     /// Takes the vault, once the link is approved. Answers the server's device.
     fn joined() -> str fails { vault.Problem }
-    /// `start` for a server that is in a vault.
-    fn serve(reach: Reach) fails { vault.Problem }
+    /// What Tailscale on this Mac is like.
+    fn tailscale() -> tailscale.Look
     /// The domains that a Cloudflare API token can use.
     fn domains(token: str) -> Vec<str> fails { vault.Problem }
     /// Whether the server here could have an address. One that it had before is free.
     fn use_of(token: str, address: str) -> tunnel.Use fails { vault.Problem }
-    /// Has launchd run the server, and returns once `reach` leads to it.
-    fn start(reach: Reach) -> Started fails { vault.Problem }
-    /// Ends the server and what `start` set up, when the vault could not be made.
-    fn stop(reach: Reach) fails { vault.Problem }
+    /// Has an address lead to this Mac, and answers it.
+    fn prepare(reach: Reach) -> str fails { vault.Problem }
+    /// Returns once the server here answers at an address. `is_new` gives a new tunnel or certificate its time.
+    fn reached(url: str, is_new: bool) fails { vault.Problem }
+    /// Nothing that Inkan set up leads from that address to this Mac anymore.
+    fn drop(url: str) fails { vault.Problem }
+    /// Has launchd run the server. One that is in a vault already has no setup code.
+    fn start(url: str, is_joined: bool) -> Started fails { vault.Problem }
+    /// Has the running server know its new address, and run what leads there.
+    fn lead(url: str) fails { vault.Problem }
+    fn stop() fails { vault.Problem }
     /// Starts the server if it was stopped, and has it run this version after an update of the app. Does nothing when
     /// this Mac has none.
     fn resume() fails { vault.Problem }
@@ -51,7 +64,7 @@ pub layer Station.Live(program: str, home: str): Station needs { crypto.Crypto, 
     fn serving() -> Option<Serving> fails { vault.Problem } { serving_now(home) }
     fn join(to: Invite) -> str fails { vault.Problem } { join_vault(home, to)? }
     fn joined() -> str fails { vault.Problem } { take_vault(home)? }
-    fn serve(reach: Reach) fails { vault.Problem } { let _ = start_server(program, home, reach, true)? }
+    fn tailscale() -> tailscale.Look { tailscale.look(PORT) }
     fn use_of(token: str, address: str) -> tunnel.Use fails { vault.Problem } {
         if tunnel.hostname(data_dir(home)) == .Some(address.clone()) { return .Free }
         provide { std.sys.Env.Empty } { tunnel.use_of(token, address) catch { e => fail vault.problem(e.message) } }
@@ -60,8 +73,12 @@ pub layer Station.Live(program: str, home: str): Station needs { crypto.Crypto, 
         // Nothing in the environment of an app is meant for it, and a task may not read it.
         provide { std.sys.Env.Empty } { [z.name.clone() for z in tunnel.zones(token) catch { e => fail vault.problem(e.message) }] }
     }
-    fn start(reach: Reach) -> Started fails { vault.Problem } { start_server(program, home, reach, false)? }
-    fn stop(reach: Reach) fails { vault.Problem } { stop_server(home, reach)? }
+    fn prepare(reach: Reach) -> str fails { vault.Problem } { prepare_address(home, reach)? }
+    fn reached(url: str, is_new: bool) fails { vault.Problem } { wait_for_address(url, if is_new { 60 } else { 5 })? }
+    fn drop(url: str) fails { vault.Problem } { drop_address(home, url)? }
+    fn start(url: str, is_joined: bool) -> Started fails { vault.Problem } { start_server(program, home, url, is_joined)? }
+    fn lead(url: str) fails { vault.Problem } { move_server(program, home, url)? }
+    fn stop() fails { vault.Problem } { stop_server(home)? }
     fn resume() fails { vault.Problem } { resume_server(program, home)? }
     fn pause() fails { vault.Problem } { if is_loaded()? { unload()? } }
 }
@@ -147,14 +164,18 @@ priv fn resume_server(program: str, home: str) needs { sync.Wire, std.sys.Fs, st
     fail vault.problem("The server did not start")
 }
 
-/// The address is in what launchd starts.
-priv fn serving_now(home: str) -> Option<Serving> needs { sync.Wire, std.sys.Fs } {
+/// The address is in what launchd starts. Empty when this Mac has no server.
+priv fn serving_url(home: str) -> str needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(agent_file(home)) ?? ""
     let parts = text.split("<string>--url</string><string>")
-    if parts.len() < 2 { return .None }
-    let url = parts[1].split("</string>")[0].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-    let now = sync.call_at<sync.Empty, sync.Status>("http://$HERE", "status", "", sync.Empty {}) catch { sync.Trouble { .. } => return .Some(Serving { url }) }
-    .Some(Serving { url, device: now.device.clone(), is_running: true })
+    if parts.len() < 2 { "" } else { parts[1].split("</string>")[0].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+}
+
+priv fn serving_now(home: str) -> Option<Serving> needs { sync.Wire, std.sys.Fs } {
+    let url = serving_url(home)
+    if url.is_empty() { return .None }
+    let now = sync.call_at<sync.Empty, sync.Status>("http://$HERE", "status", "", sync.Empty {}) catch { sync.Trouble { .. } => return .Some(Serving { url, tunnel: tunnel.hostname(data_dir(home)) ?? "" }) }
+    .Some(Serving { url, device: now.device.clone(), is_running: true, tunnel: tunnel.hostname(data_dir(home)) ?? "" })
 }
 
 priv fn make_data_dir(home: str) needs { std.sys.Fs } fails { vault.Problem } {
@@ -186,31 +207,52 @@ priv fn take_vault(home: str) -> str needs { crypto.Crypto, host.Ffi, sync.Wire,
     } catch { vault.Problem { message } | sync.Trouble { message, .. } => fail vault.Problem { message }, _ => fail vault.problem("The server's database does not open") }
 }
 
-/// `is_joined` is for a server that has the vault, and then shows no setup code.
-priv fn start_server(program: str, home: str, reach: Reach, is_joined: bool) -> Started needs { fetch.Http, sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { vault.Problem } {
+priv fn prepare_address(home: str, reach: Reach) -> str needs { fetch.Http, std.sys.Fs, std.sys.Process } fails { vault.Problem } {
+    if reach.way == .Tailscale { return tailscale.serve(PORT) catch { e => fail vault.problem(e.message) } }
     let url = sync.clean_url(reach.address) catch { t => fail vault.problem(t.message) }
+    if reach.way == .Own { return url }
     let dir = data_dir(home)
+    match tunnel.hostname(dir) {
+        // It stays when the server is turned off, and is there when it is turned on again.
+        .Some(has) => if has == host_of(url) { return url } else if serving_url(home) == "https://$has" { fail vault.problem("This Mac has a tunnel at $has. Change to another way first") },
+        .None => {},
+    }
+    make_data_dir(home)?
+    provide { std.sys.Env.Empty } { tunnel.create(reach.token, host_of(url), PORT, dir) catch { e => fail vault.problem(e.message) } }
+    url
+}
+
+priv fn drop_address(home: str, url: str) needs { std.sys.Fs, std.sys.Process } fails { vault.Problem } {
+    if tunnel.hostname(data_dir(home)) == .Some(host_of(url)) { tunnel.forget(data_dir(home)) catch { e => fail vault.problem(e.message) } }
+    if tailscale.address(PORT) == .Some(url.clone()) { tailscale.stop(PORT) catch { e => fail vault.problem(e.message) } }
+}
+
+priv fn start_server(program: str, home: str, url: str, is_joined: bool) -> Started needs { sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { vault.Problem } {
     if std.sys.Fs.exists(agent_file(home)) ?? false { fail vault.problem("This Mac runs a vault already") }
     make_data_dir(home)?
     try {
         std.sys.Fs.make_dir_all("$home/Library/LaunchAgents")?
         if std.sys.Fs.exists(log_file(home))? { std.sys.Fs.remove(log_file(home))? }
     } catch { e => fail vault.problem("Cannot make the server's folder: ${e.kind}") }
-    // A tunnel stays when the server is turned off, and is there when it is turned on again.
-    if !reach.token.is_empty() && tunnel.hostname(dir) != .Some(host_of(url)) {
-        provide { std.sys.Env.Empty } { tunnel.create(reach.token, host_of(url), PORT, dir) catch { e => fail vault.problem(e.message) } }
-    }
     try {
         std.sys.write_text(agent_file(home), agent(program, home, url)) catch { _ => fail vault.problem("Cannot install the server") }
         std.sys.write_text(menu_file(home), menu_agent(program)) catch { _ => fail vault.problem("Cannot install the server") }
         let _ = launchctl(["bootstrap", domain()?, agent_file(home)])?
         let code = wait_for_code(home, is_joined)?
-        wait_for_address(url)?
-        Started { url, code }
+        wait_for_address("http://$HERE", 60)?
+        Started { url: url.clone(), code }
     } catch { e => {
-        stop_server(home, reach)?
+        stop_server(home)?
         fail e
     } }
+}
+
+/// launchd reads what it starts only when it takes it in.
+priv fn move_server(program: str, home: str, url: str) needs { sync.Wire, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { vault.Problem } {
+    std.sys.write_text(agent_file(home), agent(program, home, url)) catch { _ => fail vault.problem("Cannot install the server") }
+    if is_loaded()? { unload()? }
+    let _ = launchctl(["bootstrap", domain()?, agent_file(home)])?
+    wait_for_address("http://$HERE", 60)?
 }
 
 /// The server says its setup code in its log.
@@ -230,22 +272,25 @@ priv fn wait_for_code(home: str, is_joined: bool) -> str needs { std.sys.Fs, std
     fail vault.problem("The server did not start")
 }
 
-/// A new tunnel's address takes a while until it is known everywhere.
-priv fn wait_for_address(url: str) needs { sync.Wire, std.tasks.Tasks } fails { vault.Problem } {
-    for _ in 0..60u64 {
-        if (try sync.call_at<sync.Empty, sync.Status>(url, "status", "", sync.Empty {})).is_ok() { return }
+/// What answers has to be the server on this Mac, and not another one.
+priv fn wait_for_address(url: str, tries: u64) needs { sync.Wire, std.tasks.Tasks } fails { vault.Problem } {
+    for _ in 0..tries {
+        let here = try sync.call_at<sync.Empty, sync.Status>("http://$HERE", "status", "", sync.Empty {})
+        let there = try sync.call_at<sync.Empty, sync.Status>(url, "status", "", sync.Empty {})
+        if here is .Ok(a) && there is .Ok(b) {
+            if a.device == b.device { return }
+            fail vault.problem("${host_of(url)} leads to another server")
+        }
         std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => break }
     }
     fail vault.problem("${host_of(url)} does not lead to this Mac")
 }
 
-priv fn stop_server(home: str, reach: Reach) needs { fetch.Http, std.sys.Fs, std.sys.Process } fails { vault.Problem } {
+priv fn stop_server(home: str) needs { std.sys.Fs, std.sys.Process } fails { vault.Problem } {
     let file = agent_file(home)
-    if std.sys.Fs.exists(file) ?? false {
-        // It may not have got as far as running.
-        launchctl(["bootout", "${domain()?}/$LABEL"]) ?? ""
-        std.sys.Fs.remove(file) catch { _ => fail vault.problem("Cannot remove $file") }
-        std.sys.Fs.remove(menu_file(home)) ?? ()
-    }
-    if !reach.token.is_empty() { provide { std.sys.Env.Empty } { tunnel.remove(reach.token, data_dir(home)) catch { e => fail vault.problem(e.message) } } }
+    if !(std.sys.Fs.exists(file) ?? false) { return }
+    // It may not have got as far as running.
+    launchctl(["bootout", "${domain()?}/$LABEL"]) ?? ""
+    std.sys.Fs.remove(file) catch { _ => fail vault.problem("Cannot remove $file") }
+    std.sys.Fs.remove(menu_file(home)) ?? ()
 }

@@ -272,7 +272,14 @@ try {
     await refused(phone.call('vault.create', { ...about, code: 'AAAA-AAAA' }), /code is wrong/)
     keys = (await phone.call('vault.create', about)).keys
 
-    const { link } = await mac.call('join.start', { url, name: 'Mac', kind: 'mac' })
+    // The phone shows a code, and so has the link of the Mac that scans it.
+    const scanned = `${randomBytes(16).toString('hex')}#${randomBytes(32).toString('base64url')}`
+    const { link } = await mac.call('join.start', {
+      url: `${url}/i/${scanned}`,
+      name: 'Mac',
+      kind: 'mac',
+    })
+    assert.equal(link, `${url}/j/${scanned}`)
     await phone.call('join.approve', { link, can_approve: true, keys })
     macKeys = await until('The Mac', async () => (await mac.call('join.poll')).keys)
 

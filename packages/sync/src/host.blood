@@ -3,7 +3,7 @@ namespace sync
 
 /// What a meeting point keeps beside its log. Every change gets a `rev`, which counts up and is never less than the time.
 pub service Desk {
-    /// `kind` is `request`, `join`, `server` or `seen`.
+    /// `kind` is `request`, `join`, `server`, `sign-in` or `seen`.
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem }
     /// The latest first.
@@ -153,6 +153,10 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
             Desk.put("server", device, vault.now(), std.json.encode(Server { device: device.clone(), url }))?
             std.json.encode(Empty {})
         },
+        "sign-ins" => {
+            h.need_approver(device)?
+            std.json.encode(SignIns { all: [vault.read<SignIn>(text)? for text in Desk.all("sign-in")?] })
+        },
         "servers" => {
             h.need_approver(device)?
             // Those that did not say so for a while are off.
@@ -211,7 +215,7 @@ priv fn Host.nonce_end(h: Host, nonce: str) -> i64 needs { crypto.Crypto } {
     std.num.parse_i64(std.text.from_utf8_lossy(plain)) ?? 0
 }
 
-priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.Crypto, std.sys.Clock } fails { Fault, vault.Problem } {
+priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.Crypto, Desk, std.sys.Clock } fails { Fault, vault.Problem } {
     let claimed = vault.read<Login>(signed.text)?
     // A newer device refuses this server itself.
     if claimed.protocol < PROTOCOL { fail fault(OLD, "Update Inkan on this device") }
@@ -229,6 +233,7 @@ priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.
     for old in h.sessions.keys_view().to_vec() { if h.sessions.get_cloned(old) is .Some(g) && g.until < now { let _ = h.sessions.remove(old) } }
     let token = std.enc.hex_str(crypto.Crypto.random(32) catch { _ => fail fault(500, "No randomness") })
     h.sessions.insert(token.clone(), Guest { device: claimed.device.clone(), until: now + SESSION_MS })
+    Desk.put("sign-in", claimed.device, now, std.json.encode(SignIn { device: claimed.device.clone(), url: claimed.url.clone(), at: now }))?
     Session { token }
 }
 

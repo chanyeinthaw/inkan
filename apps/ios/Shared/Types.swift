@@ -20,6 +20,8 @@ nonisolated struct Status: Codable, Equatable {
     var device: String?
     var name: String?
     var url: String?
+    /// The new address of that meeting point, while this iPhone still reaches it at the one from before.
+    var moving: String? = nil
     /// The devices that did not get the new phrase yet.
     var waiting: [String]
     /// Whether the vault holds something that only a newer version can read.

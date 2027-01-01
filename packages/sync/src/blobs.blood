@@ -190,6 +190,6 @@ pub fn fetch_blob(s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { cryp
 }
 
 priv fn fetch_anywhere(s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    for p in s.points() { return call_url(me, p.url, "file.get", id_body(id), FILE_MS) catch { Trouble { .. } => continue } }
+    for p in s.points() { for url in p.urls() { return call_url(me, url, "file.get", id_body(id), FILE_MS) catch { Trouble { .. } => continue } } }
     fail Trouble { message: "The file is not on the server yet", status: 404 }
 }

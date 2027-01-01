@@ -8,9 +8,23 @@ This is early software and nobody has audited it. Keep another copy of your pass
 
 ## Set up
 
-1. On a computer that stays on, run `inkan serve`. It shows a setup code.
-2. Make it reachable. `inkan tunnel` uses Cloudflare: it reads an API token, which it does not keep, and asks which of your domains to use. With a proxy of your own, forward to `127.0.0.1:7900`.
-3. In Inkan on your Mac or iPhone, choose Create Vault and enter the address and the setup code. The app makes your recovery phrase, or takes yours. Only the apps ever see it.
+On a Mac, open Inkan and choose New Vault. It makes your recovery phrase, or takes yours, and only the apps ever see it. The Mac runs the server. Then choose how your other devices reach it:
+
+| | Who can reach it | What you need |
+| --- | --- | --- |
+| Tailscale | The devices of your tailnet | Tailscale on each device, and HTTPS turned on in your tailnet |
+| Cloudflare Tunnel | Anyone with the address, who still cannot read the vault | A domain at Cloudflare and an API token, which Inkan does not keep |
+| My own address | Depends on your proxy | A proxy that sends the address to `127.0.0.1:7900` |
+
+Scan the code that the Mac shows with Inkan on your iPhone, and approve it on the Mac.
+
+You can change this later under Settings. The old address goes on until every device has used the new one or was removed. Until you finish or cancel the change, the app on that Mac shows nothing else. Other devices work as before.
+
+To run the server on a computer without the Mac app:
+
+1. Run `inkan serve`. It shows a setup code.
+2. Make it reachable with `inkan tunnel --tailscale`, with `inkan tunnel` for Cloudflare, or with your own proxy.
+3. In Inkan, choose Another Computer on the Mac or Create Vault on the iPhone, and enter the address and the setup code.
 4. `inkan service install` keeps the server running, also after a restart.
 
 On every other computer, run `inkan join https://vault.example.com` and approve it in the app.

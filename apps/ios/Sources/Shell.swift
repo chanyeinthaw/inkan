@@ -216,6 +216,37 @@ struct CardPage<Content: View>: View {
     }
 }
 
+/// The host of an address in a tailnet, which this iPhone reaches only through Tailscale.
+func tailnetHost(_ url: String?) -> String? {
+    guard let parts = URLComponents(string: url ?? ""), let host = parts.host, host.hasSuffix(".ts.net") else { return nil }
+    return host + (parts.port.map { ":\($0)" } ?? "")
+}
+
+/// Opens Tailscale, or its page in the App Store where it is not installed.
+func openTailscale() {
+    Task { if await !UIApplication.shared.open(URL(string: "tailscale://")!) { await UIApplication.shared.open(URL(string: "https://apps.apple.com/app/id1470499037")!) } }
+}
+
+/// The vault is, or is about to be, where only Tailscale leads.
+struct TailscaleCard: View {
+    let title: String
+    let host: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(host).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            Button(action: openTailscale) { Text("Open Tailscale").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36).background(.fill.tertiary, in: .capsule) }
+                .buttonStyle(.plain).fixedSize()
+        }
+        .padding(.leading, 16).padding(.trailing, 11).padding(.vertical, 11).outlined(18)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+}
+
 /// The search field above the tabs. While it is in use an X beside it ends that.
 struct SearchField: View {
     @Binding var text: String
