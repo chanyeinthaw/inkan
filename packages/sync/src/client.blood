@@ -124,7 +124,7 @@ pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vaul
     for _ in 0..10_000 {
         let push = next_push()?
         let pull = call<Push, Pull>(mut s, me, "sync", push)?
-        let (did, more) = take_pull(mut s, push, pull) catch { e => fail trouble(e) }
+        let (did, more) = take_pull(mut s, me.device, push, pull) catch { e => fail trouble(e) }
         has_changed = has_changed || did
         if !more { return has_changed }
     }
@@ -151,15 +151,17 @@ priv fn drop_owner_items(mut s: vault.State, sent: Push, refused: Vec<str>) need
 }
 
 /// Removal only invalidates unsent edits. An accepted version may still be needed by a restore.
-/// Keep unexplained refusals and report them to the caller.
-priv fn drop_refused(mut s: vault.State, sent: Push, refused: Vec<str>) -> bool needs { vault.Log } fails { vault.Problem } {
+/// A new primary that lacks such an edit refuses it from a device that cannot approve. It stays here then, and is no
+/// failure. An approver's are never refused for that, so those and all other refusals are reported to the caller.
+priv fn drop_refused(mut s: vault.State, device: str, sent: Push, refused: Vec<str>) -> bool needs { vault.Log } fails { vault.Problem } {
     let dropped: Vec<str> = []
     let is_left = false
+    let can_approve = device == vault.OWNER || (s.devices.get_view(device) is .Some(me) && me.is_approver)
     for signed in sent.items {
         let item = vault.read<vault.Item>(signed.text)?
         if !refused.contains(item.id) || !s.known.contains(item.id) { continue }
         let is_out = s.devices.get_view(item.by) is .Some(d) && d.is_removed
-        if (is_out && !vault.Log.is_settled(item.id)?) || s.erased.contains(vault.entry_of(item)) { dropped.push(item.id.clone()) } else { is_left = true }
+        if (is_out && !vault.Log.is_settled(item.id)?) || s.erased.contains(vault.entry_of(item)) { dropped.push(item.id.clone()) } else if !is_out || can_approve { is_left = true }
     }
     if !dropped.is_empty() {
         vault.Log.remove(dropped)?
@@ -169,7 +171,7 @@ priv fn drop_refused(mut s: vault.State, sent: Push, refused: Vec<str>) -> bool 
 }
 
 /// Stores what an exchange brought. Answers whether the vault changed, and whether there is more to exchange.
-pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+pub fn take_pull(mut s: vault.State, device: str, sent: Push, pull: Pull) -> (bool, bool) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     if sent.log != pull.log {
         // Another primary: it gets everything, and its log is read from the start.
         vault.Log.renumber()?
@@ -214,6 +216,6 @@ pub fn take_pull(mut s: vault.State, sent: Push, pull: Pull) -> (bool, bool) nee
     for entry in erased { vault.Log.remove(vault.items_of(entry)?)? }
     vault.Log.set_note("after", "$after")?
     // What comes later may still explain it.
-    if drop_refused(mut s, sent, pull.refused)? && (!pull.more || pull.items.is_empty()) { fail vault.problem("The primary refuses parts of the vault") }
+    if drop_refused(mut s, device, sent, pull.refused)? && (!pull.more || pull.items.is_empty()) { fail vault.problem("The primary refuses parts of the vault") }
     (!news.is_empty() || !pull.refused.is_empty(), pull.more || sent.items.len() == PAGE)
 }

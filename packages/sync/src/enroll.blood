@@ -89,7 +89,7 @@ priv fn exchange_at(mut s: vault.State, url: str, token: str) needs { crypto.Cry
     loop {
         let push = next_push()?
         let pull = call_at<Push, Pull>(url, "sync", token, push)?
-        let (_, more) = take_pull(mut s, push, pull) catch { e => fail trouble(e) }
+        let (_, more) = take_pull(mut s, vault.OWNER, push, pull) catch { e => fail trouble(e) }
         if !more { return }
     }
 }

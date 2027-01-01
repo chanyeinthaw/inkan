@@ -116,7 +116,7 @@ One device, the primary, numbers the items. It checks every item as a device doe
 - are signed by an owner key that has been replaced
 - belong to an erased entry
 
-A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. Each primary's log has a random id. When it changes, the device offers all its items to the new primary and reads its log from the start. Removing a device does not invalidate its previously accepted edits. A refusal alone cannot discard those edits, even when the primary changes.
+A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. Each primary's log has a random id. When it changes, the device offers all its items to the new primary and reads its log from the start. Removing a device does not invalidate its previously accepted edits. A refusal alone cannot discard those edits, even when the primary changes. A new primary that lacks one takes it from an approver. On another device it stays there alone.
 
 ## Messages
 
