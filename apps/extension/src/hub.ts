@@ -98,6 +98,7 @@ export const makeHub = Effect.gen(function* () {
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
   let isWatching = false
+  let getting: View['getting'] = null
   let isAskingMac = false
 
   const keep = (part: Partial<Session>) =>
@@ -127,13 +128,23 @@ export const makeHub = Effect.gen(function* () {
 
   /** Forgets everything that could open something. */
   const wipe = Effect.gen(function* () {
+    getting = null
     yield* store.setPin(null)
     yield* icons.clear
     yield* keep(EMPTY)
   })
 
-  const sync = core.call('sync').pipe(
-    Effect.flatMap(({ has_changed }) => (has_changed ? refresh : Effect.void)),
+  /** Page after page, between which other calls have their turn. */
+  const pages: Effect.Effect<void, CoreError> = core
+    .call('sync')
+    .pipe(
+      Effect.flatMap(({ has_changed, has_more }) =>
+        (has_changed ? refresh : Effect.void).pipe(
+          Effect.andThen(Effect.suspend(() => (has_more ? pages : Effect.void))),
+        ),
+      ),
+    )
+  const sync = pages.pipe(
     // A device that was removed learns it here.
     Effect.tapError(() =>
       refresh.pipe(
@@ -586,12 +597,40 @@ export const makeHub = Effect.gen(function* () {
     yield* refresh
   })
 
+  /** Takes the vault to its end, whether the popup is open or not. */
+  const take = Effect.gen(function* () {
+    while (getting !== null) {
+      const { is_done, progress } = yield* core.call('join.poll')
+      if (is_done) {
+        getting = null
+        yield* keep({ joining: null })
+        yield* refresh
+      } else if (progress !== undefined) getting = { progress, is_stuck: false }
+    }
+  }).pipe(
+    Effect.catch(() =>
+      Effect.sync(() => {
+        if (getting !== null) getting = { ...getting, is_stuck: true }
+      }),
+    ),
+  )
+
   const look = Effect.gen(function* () {
     if (status.stage !== 'joining') return
-    const { is_done } = yield* core.call('join.poll')
-    if (!is_done) return
-    yield* keep({ joining: null })
-    yield* refresh
+    if (getting === null && status.is_let_in !== true) {
+      const { is_done, progress } = yield* core.call('join.poll')
+      if (is_done) {
+        yield* keep({ joining: null })
+        return yield* refresh
+      }
+      if (progress === undefined) return
+      getting = { progress, is_stuck: true }
+    }
+    // It goes on after a failure, or after Chrome ended the background.
+    getting ??= { progress: { done: 0, total: 0 }, is_stuck: true }
+    if (!getting.is_stuck) return
+    getting = { ...getting, is_stuck: false }
+    yield* take.pipe(Effect.forkIn(scope))
   })
 
   const read = Effect.fn('Hub.read')(function* (
@@ -705,6 +744,7 @@ export const makeHub = Effect.gen(function* () {
       server: status.url ?? '',
       host,
       joining: session.joining,
+      getting,
       entries,
       matches,
       made,

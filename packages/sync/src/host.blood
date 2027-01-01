@@ -282,7 +282,7 @@ priv fn Host.take(mut h: Host, signed: vault.Signed, is_vouched: bool) -> Taken 
 }
 
 priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.Crypto, vault.Log } fails { Fault, vault.Problem } {
-    let out = Pull { log: h.log.clone(), items: [], taken: [], refused: [], more: false }
+    let out = Pull { log: h.log.clone(), items: [], taken: [], refused: [], more: false, last: h.last }
     // It counts in another primary's log, so it has to offer everything again.
     if p.log != h.log && !p.log.is_empty() { return Pull { more: true, ..out } }
     let is_vouched = device == vault.OWNER || (h.state.devices.get_view(device) is .Some(d) && d.is_approver)
@@ -303,6 +303,7 @@ priv fn Host.exchange(mut h: Host, device: str, p: Push) -> Pull needs { crypto.
     let rows = vault.Log.after(std.num.min(p.after, h.last), PAGE)?
     out.items = [Numbered { seq: r.seq, signed: r.signed.clone() } for r in rows]
     out.more = rows.len() == PAGE
+    out.last = h.last
     out
 }
 

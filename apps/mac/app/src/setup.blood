@@ -13,6 +13,8 @@ pub enum SetupStep {
     /// The address of a vault to join, then its answer.
     Join
     Waiting
+    /// Let in, while the vault comes.
+    Getting
     Recover
 }
 
@@ -31,6 +33,9 @@ pub struct Setup {
     pub is_checking: bool = false
     pub code: str = ""
     pub link: str = ""
+    /// How much of the vault came, and whether the last try failed.
+    pub progress: sync.Progress = sync.Progress { done: 0, total: 0 }
+    pub is_stuck: bool = false
     /// That link as a picture, once the window has it.
     pub qr: ui.ImageId = ui.ImageId.none()
     pub error: str = ""
@@ -206,6 +211,10 @@ priv fn setup_next(mut s: App) {
         },
         .Join => ask_for(mut s, .Join { url, name: s.name.clone() }),
         .Waiting => {},
+        .Getting => {
+            s.setup.is_stuck = false
+            ask_for(mut s, .JoinPoll)
+        },
         .Recover => ask_for(mut s, .Recover { url, phrase: phrase_text(s.phrase), name: s.name.clone() }),
     }
 }
@@ -236,6 +245,7 @@ pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
             .Touch => "Unlock with Touch ID",
             .Join => "Join your vault",
             .Waiting => "Scan with your iPhone",
+            .Getting => "",
             .Recover => "Recover your vault",
         }
         v.row("title", ui.Box { w: .Fill, h: px(48.0), justify: .Center }) { mut v => line(mut v, "t", title, 19.0, SEMIBOLD, k.ink) }
@@ -254,6 +264,7 @@ pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
                 .Touch => v.col("finger", ui.Box { w: .Fill, align: .Center, pad: pad(0.0, 34.0, 0.0, 0.0) }) { mut v => icon(mut v, "i", I_FINGER, 84.0, k.seal) },
                 .Join => card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, false, |move t| .Setup { m: .Url { text: t } }) },
                 .Waiting => qr_draw(s, mut v),
+                .Getting => getting_draw(s, mut v),
                 .Recover => {
                     card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, false, |move t| .Setup { m: .Url { text: t } }) }
                     words_field(s, mut v)
@@ -278,13 +289,17 @@ priv fn setup_foot(s: App, mut v: ui.View<Msg>) {
         v.key(.Enter, ui.Mods {}, .Setup { m: .Next })
         match step {
             .Where => button(k, mut v, "aside", "I Have a Vault", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Join } }),
-            .Waiting => button(k, mut v, "back", "Cancel", 0, .Bare, .Hug, true, .Setup { m: .Leave }),
+            .Waiting | .Getting => button(k, mut v, "back", "Cancel", 0, .Bare, .Hug, true, .Setup { m: .Leave }),
             .Touch => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: .Where } }),
             _ => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: if step == .Recover { .Join } else { .Where } } }),
         }
         if step == .Join { button(k, mut v, "phrase", "Use Phrase", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Recover } }) }
         grow(mut v, "grow")
         if step == .Waiting { return button(k, mut v, "copy", "Copy Link", 0, .Go, .Hug, true, .Copy { text: s.setup.link.clone() }) }
+        if step == .Getting {
+            if s.setup.is_stuck { button(k, mut v, "again", "Try Again", 0, .Go, .Hug, true, .Setup { m: .Next }) }
+            return
+        }
         button(k, mut v, "next", if step == .Touch { "Turn On" } else if step == .Recover { "Recover" } else { "Continue" }, 0, .Go, .Hug, can_go(s), .Setup { m: .Next })
     }
 }
@@ -437,6 +452,23 @@ priv fn words_field(s: App, mut v: ui.View<Msg>) {
 }
 
 /// The link as a QR code, always dark on white, or scanners miss it.
+/// The vault on its way. The bar only moves when something came.
+priv fn getting_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let at = s.setup.progress
+    v.col("getting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+        mark(k, mut v, 62.0, s.marks.setup)
+        line(mut v, "t", if s.setup.is_stuck { "Connection lost" } else { "Getting your vault" }, 19.0, SEMIBOLD, k.ink)
+        let track = v.style(ui.Style { radius: 3.0, bg: .Some(k.fill), clip_children: true })
+        let share = if at.total == 0 { 0.0 } else { at.done.to_f64().to_f32() / at.total.to_f64().to_f32() }
+        v.row("bar", ui.Box { style: track, w: px(200.0), h: px(6.0) }) { mut v =>
+            let fill = v.style(ui.Style { radius: 3.0, bg: .Some(k.ink) })
+            v.rect("fill", ui.Box { style: fill, w: px(200.0 * share), h: px(6.0) })
+        }
+        line(mut v, "n", if at.total == 0 { "" } else { "${at.done} of ${at.total}" }, 13.0, SANS, k.dim)
+    }
+}
+
 priv fn qr_draw(s: App, mut v: ui.View<Msg>) {
     let q = s.setup.qr
     v.col("qr", ui.Box { w: .Fill, align: .Center }) { mut v =>

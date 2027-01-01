@@ -71,10 +71,15 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             return try json(Joining(link: "\(url)/j/9c41d07be2a84f63b1d5c0e7f2a3948b#Zk3u8vQ1mT5xR7yW2nB4cD6eF8gH0jK1lM3pS5tU7vX", fingerprint: "7F2A 91C4"))
         case "join.poll":
             polls += 1
-            guard polls > 10 else { return try json(Core.JoinPoll(isDone: false, keys: nil)) }
+            if (4...24).contains(polls) { Thread.sleep(forTimeInterval: 0.4) }
+            guard polls > 24 else { return try json(Core.JoinPoll(isDone: false, progress: polls < 4 ? nil : Progress(done: (polls - 3) * 150, total: 3380), keys: nil)) }
             stage = .ready
             return try json(Core.JoinPoll(isDone: true, keys: Self.keys))
-        case "sync": return try json(["has_changed": false])
+        case "sync":
+            polls += 1
+            let isMore = UserDefaults.standard.bool(forKey: "away") && polls < 30
+            if isMore { Thread.sleep(forTimeInterval: 0.4) }
+            return try json(Synced(hasChanged: false, hasMore: isMore, progress: Progress(done: polls * 70, total: 2100)))
         case "entries": return try json(["entries": stored.map(\.entry)])
         case "entry.save":
             let fields = (input["fields"] as? [[String: String]] ?? []).map { Value(name: $0["name"] ?? "", value: $0["value"] ?? "", kind: $0["kind"]) }
@@ -171,6 +176,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         touch()
         return try json([String: String]())
     }
+
+    private struct Synced: Encodable { let hasChanged: Bool, hasMore: Bool, progress: Progress }
 
     private func json(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder()

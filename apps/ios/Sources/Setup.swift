@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The app before it has a vault.
 struct Setup: View {
-    private enum Way: Hashable { case create, recover, join }
+    private enum Way: Hashable { case create, recover, join, goOn }
 
     @Environment(Vault.self) private var vault
     @State private var path: [Way] = []
@@ -29,10 +29,11 @@ struct Setup: View {
                     TypePhrasePage(title: "Recover") { phrase in try await start { try await vault.core.recover(url: url, phrase: phrase, name: UIDevice.current.name) } }
                 }
                 case .join: ServerPage { url, _ in JoinPage(url: url) }
+                case .goOn: JoinPage(url: nil)
                 }
             }
         }
-        .onAppear { if vault.status?.stage == .joining { path = [.join] } }
+        .onAppear { if vault.status?.stage == .joining { path = [vault.status?.isLetIn == true ? .goOn : .join] } }
     }
 
     /// Asks for Face ID first, so that a vault is only made when its keys can be kept.
@@ -254,18 +255,28 @@ struct TypePhrasePage: View {
 
 /// Shows the link that a device in the vault scans.
 private struct JoinPage: View {
-    let url: String
+    /// Nil to go on with a vault that was on its way when the app closed.
+    let url: String?
     @Environment(Vault.self) private var vault
     @State private var joining: Joining?
+    @State private var progress: Progress?
+    @State private var isStuck = false
     @State private var problem = ""
     @State private var copies = 0
     /// Got from the vault, and kept once Face ID is on.
     @State private var keys: String?
     @State private var action = Action()
+    /// Counts how often the owner had it try again.
+    @State private var turn = 0
 
     var body: some View {
         VStack(spacing: 24) {
-            if let joining {
+            if let progress {
+                Seal(side: 62)
+                Text(isStuck ? "Connection Lost" : "Getting Your Vault").font(.title3.weight(.semibold))
+                ProgressBar(share: progress.share).frame(width: 200)
+                Text(progress.text).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            } else if let joining {
                 QRCode(text: joining.link).frame(width: 232, height: 232).padding(16)
                     .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge) }
                 Text("Scan with Inkan").font(.title3.weight(.semibold))
@@ -274,7 +285,9 @@ private struct JoinPage: View {
         }
         .padding(.horizontal, 24)
         .footer {
-            if keys != nil { WideButton("Turn On Face ID", icon: "face") { action.run(finish) } } else if let joining {
+            if keys != nil { WideButton("Turn On Face ID", icon: "face") { action.run(finish) } } else if progress != nil {
+                if isStuck { WideButton("Try Again") { isStuck = false; turn += 1 } }
+            } else if let joining {
                 WideButton("Copy Link", icon: "link", look: .quiet) {
                     // Not only for this iPhone, because the link is for another device.
                     UIPasteboard.general.string = joining.link
@@ -284,26 +297,38 @@ private struct JoinPage: View {
             } else if !problem.isEmpty { WideButton("Try Again") { Task { await start() } } }
         }
         .acting(action)
-        .navigationTitle("Join a Vault").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(progress == nil ? "Join a Vault" : "").navigationBarTitleDisplayMode(.inline)
         // SwiftUI may build the page once more while the vault takes its place.
         .task { if vault.status?.stage != .ready { await start() } }
-        .task(id: joining) { await poll() }
+        .task(id: Turn(joining: joining, turn: turn)) { await poll() }
     }
+
+    private struct Turn: Equatable { let joining: Joining?, turn: Int }
 
     private func start() async {
         problem = ""
+        guard let url else { return progress = Progress(done: 0, total: 0) }
         do { joining = try await vault.core.startJoining(url: url, name: UIDevice.current.name) } catch { problem = error.localizedDescription }
     }
 
     private func poll() async {
-        guard joining != nil else { return }
+        guard joining != nil || url == nil else { return }
         while !Task.isCancelled {
+            do {
+                let reply = try await vault.core.pollJoining()
+                if reply.isDone {
+                    progress = nil
+                    keys = reply.keys
+                    if keys == nil { await vault.refresh() } else { action.run(finish) }
+                    return
+                }
+                isStuck = false
+                if let now = reply.progress {
+                    progress = now
+                    continue
+                }
+            } catch { isStuck = progress != nil }
             // Offline for a moment is no reason to stop.
-            if let reply = try? await vault.core.pollJoining(), reply.isDone {
-                keys = reply.keys
-                if keys == nil { await vault.refresh() } else { action.run(finish) }
-                return
-            }
             try? await Task.sleep(for: .seconds(1))
         }
     }

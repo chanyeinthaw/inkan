@@ -76,7 +76,9 @@ pub enum Place { Notice, Setup, Edit, Link, Join, Phrase, Quiet }
 
 pub enum News {
     /// The vault as it is now, and this Mac's id in it. Both are empty before there is one.
-    Loaded { state: vault.State, me: str, is_joining: bool }
+    Loaded { state: vault.State, me: str, is_joining: bool, is_let_in: bool }
+    /// An approver let this Mac in, and this much of the vault is here.
+    Getting { progress: sync.Progress }
     Asked { all: Vec<Ask> }
     Words { phrase: str }
     PhraseFits
@@ -160,7 +162,7 @@ pub fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
 
 priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
     let me = match sync.me()? { .Some(m) => m.device.clone(), .None => "" }
-    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()? })
+    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()?, is_let_in: sync.is_let_in()? })
 }
 
 /// The secrets of the phrase, after asking the owner. Those of a phrase that another device replaced are renewed.
@@ -235,9 +237,14 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
         .Join { url, name } => tell(d, .JoinLink { link: sync.start_joining(sync.clean_url(url)?, name, "mac")? }),
         .JoinPoll => {
             let s = vault.load()?
-            let .Some(done) = sync.finish_joining(mut s)? else { return }
-            if done.keys is .Some(keys) { keep_keys(s, keys)? }
-            tell_state(d, s)?
+            match sync.join_step(mut s)? {
+                .Waiting => {},
+                .Getting { progress } => tell(d, .Getting { progress }),
+                .Done { done } => {
+                    if done.keys is .Some(keys) { keep_keys(s, keys)? }
+                    tell_state(d, s)?
+                },
+            }
         },
         .Forget => {
             sync.forget()?

@@ -8,6 +8,8 @@ nonisolated enum EntryKind: String, Codable, CaseIterable { case login, secret, 
 
 nonisolated struct Status: Codable, Equatable {
     var stage: Stage
+    /// While joining: an approver said yes, and the vault is on its way.
+    var isLetIn: Bool? = nil
     var device: String?
     var name: String?
     var url: String?
@@ -160,4 +162,12 @@ nonisolated struct Code: Codable, Hashable {
 nonisolated struct PastPassword: Codable, Identifiable, Hashable {
     var id: String
     var at: Date
+}
+
+/// How much of the vault is here.
+nonisolated struct Progress: Codable, Hashable {
+    var done: Int
+    var total: Int
+    var share: Double { total == 0 ? 0 : Double(done) / Double(total) }
+    var text: String { total == 0 ? " " : "\(done.formatted()) of \(total.formatted())" }
 }

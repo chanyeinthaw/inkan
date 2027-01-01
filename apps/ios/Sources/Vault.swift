@@ -24,6 +24,8 @@ final class Vault {
     private(set) var devices: [Device] = []
     /// Why the vault could not be read.
     private(set) var problem = ""
+    /// How far it is with many changes, after this iPhone was away for a while.
+    private(set) var progress: Progress?
     var asked: Asked?
     /// Opening a link.
     let linkAction = Action()
@@ -52,6 +54,11 @@ final class Vault {
 
     /// Keeps up with the primary until the task ends.
     func follow() async {
+        defer { progress = nil }
+        if status?.stage == .ready {
+            try? await core.sync { self.progress = $0 }
+            await refresh()
+        }
         while !Task.isCancelled {
             if status?.stage == .ready {
                 await refreshRequests()

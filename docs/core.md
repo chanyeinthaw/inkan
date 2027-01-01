@@ -44,13 +44,13 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `vault.create` ⇅ | `url`, `code`, `phrase`, `name`, `kind` | `{ keys }`. `code` is the setup code that `inkan serve` shows |
 | `vault.recover` ⇅ | `url`, `phrase`, `name`, `kind` | `{ keys }` |
 | `join.start` ⇅ | `url`, `name`, `kind` | `{ link, fingerprint }`, to show as a QR code |
-| `join.poll` ⇅ | | `{ is_done, keys? }`. Without `keys` this device cannot approve |
+| `join.poll` ⇅ | | `{ is_done, progress?, keys? }`. Call it until `is_done`. `progress` is `{ done, total }` once an approver let the device in: then each call takes a page of the vault, and after a failure the next goes on from there. `keys` are there when this device may approve |
 
 ### Vault
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `sync` ⇅ | | `{ has_changed }` |
+| `sync` ⇅ | | `{ has_changed, has_more, progress }`. Takes one page: call it again while `has_more` |
 | `wait` ⇅ | | `{ has_changed }`, after a change on the primary or 25 seconds. Syncs too. New requests and devices that want to join are changes as well |
 | `entries` | | `{ entries: [Entry] }`, with trash |
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |

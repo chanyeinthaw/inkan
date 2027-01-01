@@ -337,16 +337,60 @@ priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<st
 /// `inkan join URL`
 priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
     let s = vault.load()?
+    // It was stopped halfway.
+    if sync.is_let_in()? { return take_vault(mut s, sync.join_step(mut s)?)? }
     if !s.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
     let link = sync.start_joining(sync.clean_url(w.need(0, "the address of your vault")?)?, if w.has("--name") { w.one("--name") } else { computer_name() }, "cli")?
     note("Scan this with Inkan on your iPhone, or paste the link in Inkan on your Mac:\n\n$link\n")
     if std.sys.Stdio.is_tty(2) { note(draw_qr(link)) }
     for _ in 0..450 {
-        let done = sync.finish_joining(mut s) catch { t => if t.is_offline() { Option<sync.Joining.Done>.None } else { fail t } }
-        if done.is_some() { return note("This computer is in the vault") }
+        let now = sync.join_step(mut s) catch { t => if t.is_offline() { sync.Joining.State.Waiting } else { fail t } }
+        if !(now is .Waiting) { return take_vault(mut s, now)? }
         std.tasks.sleep(std.time.millis(2000)) catch { std.tasks.Cancelled { .. } => return }
     }
     fail failure("Nobody approved this computer in 15 minutes")
+}
+
+/// Takes the rest of the vault after the first page, and says how far it is.
+priv fn take_vault(mut s: vault.State, move now: sync.Joining.State) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble } {
+    let is_terminal = std.sys.Stdio.is_tty(2)
+    let at = sync.Progress { done: 0, total: 0 }
+    let is_shown = false
+    let tries: u64 = 0
+    loop {
+        at = match now { .Getting { progress } => progress, _ => break }
+        if is_terminal { show_bar("Getting your vault  ${bar_of(at)}  ${at.done} of ${at.total}")? } else if !is_shown { note("Getting your vault (${at.total} changes)") }
+        is_shown = true
+        now = sync.join_step(mut s) catch { t => {
+            tries += 1
+            if !t.is_offline() || tries > 60 { fail t }
+            if is_terminal { show_bar("Connection lost at ${at.done} of ${at.total}. Trying again…")? }
+            std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled { .. } => return }
+            .Getting { progress: at }
+        } }
+    }
+    if is_shown && is_terminal { show_bar("")? }
+    let n = entry_count(s)
+    note("This computer is in the vault, with $n ${if n == 1 { "entry" } else { "entries" }}")
+}
+
+priv fn entry_count(s: vault.State) -> u64 {
+    let n: u64 = 0
+    for e in s.entries.values() { if !e.is_trashed() { n += 1 } }
+    n
+}
+
+/// 24 characters, filled as far as it is.
+priv fn bar_of(at: sync.Progress) -> str {
+    let filled = if at.total == 0 { 0 } else { std.num.min(at.done * 24 / at.total, 24) }
+    let out = ""
+    for i in 0..24u64 { out.push(if i < filled { "━" } else { "─" }) }
+    out
+}
+
+/// Writes over the line before.
+priv fn show_bar(text: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r\u{1b}[2K$text")) catch { std.sys.IoError { .. } => fail failure("Cannot write") }
 }
 
 /// A line that someone types, or `usual` when it is empty.

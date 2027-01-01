@@ -60,7 +60,14 @@ nonisolated struct Core: Sendable {
 
     // MARK: Vault
 
-    func sync() async throws { try await run("sync") }
+    /// Takes page after page. `report` hears how far it is when there is more than one.
+    func sync(_ report: @MainActor (Progress?) -> Void = { _ in }) async throws {
+        while true {
+            let step: Synced = try await call("sync")
+            guard step.hasMore else { return await report(nil) }
+            await report(step.progress)
+        }
+    }
     /// Returns after a change on the primary, or after 25 seconds.
     func wait() async throws -> Bool { try await (call("wait") as Changed).hasChanged }
     func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
@@ -167,10 +174,13 @@ nonisolated struct Core: Sendable {
 
     struct JoinPoll: Codable {
         let isDone: Bool
+        /// Once an approver let this iPhone in, until it has all of the vault.
+        var progress: Progress? = nil
         /// Absent when this device cannot approve.
         let keys: String?
     }
 
+    private struct Synced: Decodable { let hasMore: Bool, progress: Progress }
     private struct Words: Decodable { let words: [String] }
     private struct Keyed: Decodable { let keys: String }
     private struct Changed: Decodable { let hasChanged: Bool }

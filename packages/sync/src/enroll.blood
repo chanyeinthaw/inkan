@@ -95,7 +95,14 @@ priv fn exchange_at(mut s: vault.State, url: str, token: str) needs { crypto.Cry
 }
 
 @derive(std.Json)
-priv struct Joining { priv url: str, priv id: str, priv secret: str }
+priv struct Joining {
+    priv url: str
+    priv id: str
+    priv secret: str
+    /// Once an approver let this device in: its session, and the locked secrets if it may approve too.
+    priv token: str = ""
+    priv secrets: str = ""
+}
 
 /// What an approver sends back.
 @derive(std.Json)
@@ -119,28 +126,63 @@ pub fn is_joining() -> bool needs { vault.Log } fails { Trouble } { !note("join"
 
 pub struct Joining.Done { pub keys: Option<vault.Keys> }
 
-/// Looks whether an approver let this device in. It then has the vault, and with `keys` may approve too.
-pub fn finish_joining(mut s: vault.State) -> Option<Joining.Done> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let waiting = vault.read<Joining>(note("join")?) catch { _ => fail Trouble { message: "This device did not ask to join" } }
-    let reply = call_at<Id, Joined>(waiting.url, "joined", "", Id { id: waiting.id.clone() })?.sealed
-    if reply.is_empty() { return .None }
+/// Whether an approver let it in, and only the vault has to come.
+pub fn is_let_in() -> bool needs { vault.Log } fails { Trouble } {
+    let text = note("join")?
+    !text.is_empty() && !(vault.read<Joining>(text) catch { e => fail trouble(e) }).token.is_empty()
+}
+
+/// Where joining stands. `Getting` has part of the vault, and the next step goes on from there.
+pub enum Joining.State { Waiting, Getting { progress: Progress }, Done { done: Joining.Done } }
+
+/// Looks whether an approver let this device in, and then takes the vault a page at a time. When one fails, the same
+/// call again goes on.
+pub fn join_step(mut s: vault.State) -> Joining.State needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let j = vault.read<Joining>(note("join")?) catch { _ => fail Trouble { message: "This device did not ask to join" } }
     let .Some(mine) = me()? else { fail Trouble { message: "This device did not ask to join" } }
-    let w = open_sealed<Welcome>(waiting.secret, reply, "joined|${waiting.id}")?
-    let item = vault.State.new().check(w.item, false) catch { _ => fail Trouble { message: "The answer is not valid" } }
-    if !s.known.contains(item.id) {
-        vault.Log.put([vault.Row { seq: 0, id: item.id.clone(), signed: w.item.clone() }]) catch { e => fail trouble(e) }
-        s.apply(item)
-    }
     let secret = vault.unbase64(mine.sign) catch { e => fail trouble(e) }
-    exchange_at(mut s, waiting.url, sign_in(waiting.url, mine.device, secret)?)?
+    if j.token.is_empty() {
+        let reply = call_at<Id, Joined>(j.url, "joined", "", Id { id: j.id.clone() })?.sealed
+        if reply.is_empty() { return .Waiting }
+        let w = open_sealed<Welcome>(j.secret, reply, "joined|${j.id}")?
+        let item = vault.State.new().check(w.item, false) catch { _ => fail Trouble { message: "The answer is not valid" } }
+        if !s.known.contains(item.id) {
+            vault.Log.put([vault.Row { seq: 0, id: item.id.clone(), signed: w.item.clone() }]) catch { e => fail trouble(e) }
+            s.apply(item)
+        }
+        j.secrets = w.secrets.clone()
+        j.token = sign_in(j.url, mine.device, secret)?
+        set_note("join", std.json.encode(j))?
+    }
+    let push = next_push()?
+    let pull = call_at<Push, Pull>(j.url, "sync", j.token, push) catch { t => {
+        if t.status != 401 { fail t }
+        // The session ended while this device was away.
+        j.token = sign_in(j.url, mine.device, secret)?
+        set_note("join", std.json.encode(j))?
+        call_at<Push, Pull>(j.url, "sync", j.token, push)?
+    } }
+    let (_, has_more) = take_pull(mut s, mine.device, push, pull) catch { e => fail trouble(e) }
+    if has_more { return .Getting { progress: progress_of(pull)? } }
     let keys: Option<vault.Keys> = .None
-    if !w.secrets.is_empty() {
-        let (box, lock) = try { (vault.unbase64(mine.box)?, vault.unbase64(w.secrets)?) } catch { e => fail trouble(e) }
+    if !j.secrets.is_empty() {
+        let (box, lock) = try { (vault.unbase64(mine.box)?, vault.unbase64(j.secrets)?) } catch { e => fail trouble(e) }
         let both = crypto.Crypto.unlock(box, lock, std.bytes.of_str("secrets|${mine.device}")) catch { e => fail failure(e) }
         keys = .Some(vault.Keys.from_text(vault.base64(both)) catch { e => fail trouble(e) })
     }
     set_note("join", "")?
-    .Some(Joining.Done { keys })
+    .Done { done: Joining.Done { keys } }
+}
+
+/// The same with all of the vault at once.
+pub fn finish_joining(mut s: vault.State) -> Option<Joining.Done> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    loop {
+        match join_step(mut s)? {
+            .Waiting => return .None,
+            .Getting { .. } => {},
+            .Done { done } => return .Some(done),
+        }
+    }
 }
 
 priv fn open_sealed<T: std.Json>(secret: str, sealed: str, context: str) -> T needs { crypto.Crypto } fails { Trouble } {

@@ -31,6 +31,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, fetch.H
                 match name {
                     "sync" | "wait" => {
                         let done = call(name, input)?
+                        if name == "sync" && read<Synced>(done)?.has_more { return done }
                         send_files()?
                         sweep(std.path.join(dir, "blobs"))?
                         done

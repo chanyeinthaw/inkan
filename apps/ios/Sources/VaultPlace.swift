@@ -15,7 +15,16 @@ struct VaultPlace: View {
                 .scrollDismissesKeyboard(.immediately)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, isUnder in isScrolled = isUnder }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    KindTabs(kind: $kind)
+                    VStack(spacing: 0) {
+                        if let progress = vault.progress {
+                            VStack(spacing: 8) {
+                                HStack { Text("Updating"); Spacer(); Text(progress.text).monospacedDigit() }.font(.footnote).foregroundStyle(.secondary)
+                                ProgressBar(share: progress.share, height: 3)
+                            }
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                        }
+                        KindTabs(kind: $kind)
+                    }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
                 }

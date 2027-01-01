@@ -155,6 +155,18 @@ struct WideButton: View {
     private var back: Color { look == .main ? .primary : look == .link ? .clear : .fill }
 }
 
+/// Only moves when something came.
+struct ProgressBar: View {
+    let share: Double
+    var height: CGFloat = 6
+
+    var body: some View {
+        Capsule().fill(Color.fill).frame(height: height)
+            .overlay(alignment: .leading) { GeometryReader { Capsule().fill(.primary).frame(width: $0.size.width * share) } }
+            .accessibilityElement().accessibilityLabel("Progress").accessibilityValue(share.formatted(.percent.precision(.fractionLength(0))))
+    }
+}
+
 /// How a view gets the icon of a website: a file in the app's folder, or none. Unset where there is no vault, as in
 /// AutoFill, and then a login shows its first letter.
 private struct SiteIconKey: EnvironmentKey { static let defaultValue: (@Sendable (String) async -> URL?)? = nil }

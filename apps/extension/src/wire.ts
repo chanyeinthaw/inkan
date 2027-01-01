@@ -1,6 +1,6 @@
 /** What the parts of the extension say to each other. */
 import { Schema } from 'effect'
-import { Entry, Past, Value } from './core/core.ts'
+import { Entry, Past, Progress, Value } from './core/core.ts'
 
 /** Which kinds of fields a page shows. */
 const Wants = Schema.Struct({
@@ -146,6 +146,8 @@ export const View = Schema.Struct({
   /** The host of the page, or empty when it is not a website. */
   host: Schema.String,
   joining: Schema.NullOr(Schema.Struct({ link: Schema.String, fingerprint: Schema.String })),
+  /** The vault on its way. `is_stuck` when the last try failed. */
+  getting: Schema.NullOr(Schema.Struct({ progress: Progress, is_stuck: Schema.Boolean })),
   entries: Schema.Array(Entry),
   matches: Schema.Array(Schema.String),
   pin: Schema.Literals(['off', 'locked', 'open']),

@@ -33,8 +33,14 @@ export type Entry = typeof Entry.Type
 export const Past = Schema.Struct({ id: Schema.String, at: Schema.Finite })
 export type Past = typeof Past.Type
 
+/** How much of the vault is here. */
+export const Progress = Schema.Struct({ done: Schema.Finite, total: Schema.Finite })
+export type Progress = typeof Progress.Type
+
 export const Status = Schema.Struct({
   stage: Schema.Literals(['new', 'joining', 'ready', 'removed']),
+  /** While joining: an approver said yes, and the vault is on its way. */
+  is_let_in: Schema.optional(Schema.Boolean),
   name: Schema.optional(Schema.String),
   url: Schema.optional(Schema.String),
 })
@@ -56,8 +62,12 @@ const replies = {
   status: Status,
   forget: Nothing,
   'join.start': Schema.Struct({ link: Schema.String, fingerprint: Schema.String }),
-  'join.poll': Schema.Struct({ is_done: Schema.Boolean }),
-  sync: Schema.Struct({ has_changed: Schema.Boolean }),
+  'join.poll': Schema.Struct({
+    is_done: Schema.Boolean,
+    /** Once an approver let this browser in, until it has all of the vault. */
+    progress: Schema.optional(Progress),
+  }),
+  sync: Schema.Struct({ has_changed: Schema.Boolean, has_more: Schema.Boolean }),
   entries: Schema.Struct({ entries: Schema.Array(Entry) }),
   'entry.save': Schema.Struct({ id: Schema.String }),
   'entry.read': Schema.Struct({ values: Schema.Array(Value) }),

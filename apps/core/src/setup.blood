@@ -9,11 +9,13 @@ priv struct Status {
     @std.Json(omit_empty) priv url: Option<str> = .None
     @std.Json(omit_empty) priv primary: Option<str> = .None
     priv epoch: u64 = 0
+    /// While joining: an approver said yes, and the vault is on its way.
+    priv is_let_in: bool = false
 }
 
 priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Trouble } {
     let .Some(me) = sync.me()? else { return Status { stage: "new" } }
-    if sync.is_joining()? { return Status { stage: "joining", device: .Some(me.device.clone()) } }
+    if sync.is_joining()? { return Status { stage: "joining", device: .Some(me.device.clone()), is_let_in: sync.is_let_in()? } }
     let s = vault.load()?
     let .Some(d) = s.devices.get_view(me.device) else { return Status { stage: "new" } }
     let is_out = d.is_removed || vault.Log.note(REMOVED)? == .Some("1")
@@ -111,22 +113,32 @@ priv fn start_joining(q: Join) -> Joining needs { crypto.Crypto, sync.Wire, vaul
 @derive(std.Json)
 priv struct Joined {
     priv is_done: bool
+    /// How much of the vault is here, once an approver let this device in.
+    @std.Json(omit_empty) priv progress: Option<sync.Progress> = .None
     @std.Json(omit_empty) priv keys: Option<str> = .None
 }
 
 priv fn poll_joining() -> Joined needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
-    let .Some(done) = sync.finish_joining(mut s)? else { return Joined { is_done: false } }
-    Joined { is_done: true, keys: match done.keys { .Some(k) => .Some(k.to_text()), .None => .None } }
+    match sync.join_step(mut s)? {
+        .Waiting => Joined { is_done: false },
+        .Getting { progress } => Joined { is_done: false, progress: .Some(progress) },
+        .Done { done } => Joined { is_done: true, keys: match done.keys { .Some(k) => .Some(k.to_text()), .None => .None } },
+    }
 }
 
 @derive(Copy, std.Json)
 priv struct Changed { priv has_changed: bool }
 
-priv fn sync_now() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+/// One page. With `has_more` the app asks again, and can show how far it is.
+priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
-    Changed { has_changed: sync.run(mut s, need_me()?)? }
+    let done = sync.step(mut s, need_me()?)?
+    Synced { has_changed: done.has_changed, has_more: done.has_more, progress: done.progress }
 }
+
+@derive(Copy, std.Json)
+priv struct Synced { priv has_changed: bool, priv has_more: bool, priv progress: sync.Progress }
 
 /// Note of the primary's number of requests and joins that this device saw last.
 priv const NEWS: str = "news"

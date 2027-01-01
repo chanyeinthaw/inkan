@@ -118,6 +118,29 @@ const joiningView = (h: H, model: Model, view: View) => {
   )
 }
 
+/** The vault on its way. The bar only moves when something came. */
+const gettingView = (h: H, { progress, is_stuck }: NonNullable<View['getting']>) =>
+  h.main.children(
+    bar(h, 'Inkan', null),
+    h.div.class('mid').children(
+      mark(h, true),
+      h.h2.children(is_stuck ? 'Connection lost' : 'Getting your vault'),
+      h.progress
+        .attrs({ max: String(Math.max(progress.total, 1)), 'aria-label': 'Progress' })
+        .attrs({ value: String(progress.done) }),
+      h.span
+        .class('s')
+        .children(
+          progress.total === 0
+            ? ''
+            : `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`,
+        ),
+      is_stuck
+        ? button(h, 'Try again', 'go', Message.Asked({ what: { ask: 'look', page: '' } }))
+        : null,
+    ),
+  )
+
 // ---- Entries ----
 
 const about = (h: H, entry: Entry) =>
@@ -599,6 +622,7 @@ const askingView = (h: H, view: View, asking: NonNullable<View['asking']>) =>
 export const popupView = (h: H, model: Model) => {
   const { view } = model
   if (view === null) return h.main
+  if (view.stage === 'joining' && view.getting !== null) return gettingView(h, view.getting)
   if (view.stage === 'joining') return joiningView(h, model, view)
   if (view.stage !== 'ready') return joinView(h, model, view)
   if (view.asking !== null && view.asking.state !== 'approved') {

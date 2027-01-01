@@ -222,14 +222,18 @@ pub fn go(mut s: App, page: Page) {
 
 priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.DesktopSys } {
     match move news {
-        .Loaded { state, me, is_joining } => {
+        .Loaded { state, me, is_joining, is_let_in } => {
             let was_new = !(s.standing is .Opening | .Ready)
             s.state = state.clone()
             s.me = me.clone()
             s.items = items_of(s.state)
             let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
             s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
-            if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
+            if s.standing == .Joining && is_let_in {
+                // The app was closed halfway.
+                s.setup.step = .Getting
+                ask_for(mut s, .JoinPoll)
+            } else if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
             if s.standing == .Ready && was_new { ask_for(mut s, .Requests); s.setup = Setup {}; s.phrase = Phrase {} }
             if !s.first_link.is_empty() { followed(mut s, std.mem.replace<str>(mut s.first_link, "")) }
             if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
@@ -271,6 +275,12 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
             }
         },
         .Bridged { id } => s.bridged = id.clone(),
+        .Getting { progress } => {
+            s.setup.step = .Getting
+            s.setup.progress = progress
+            s.setup.is_stuck = false
+            ask_for(mut s, .JoinPoll)
+        },
         .Servers { all } => s.servers = all.clone(),
         .PastMade { all } => s.maker.past = all.clone(),
         .MadeOpened { id, password } => s.maker.shown = .Some(ShownMade { id: id.clone(), password: password.clone(), until: s.now + 30_000 }),
@@ -313,7 +323,10 @@ priv fn failed(mut s: App, place: Place, message: str) {
         .Link => s.link_error = message.clone(),
         .Join => s.joiner.error = message.clone(),
         .Phrase => s.phrase.error = message.clone(),
-        .Quiet => s.settings.is_looking = false,
+        .Quiet => {
+            s.settings.is_looking = false
+            if s.setup.step == .Getting { s.setup.is_stuck = true }
+        },
     }
 }
 
@@ -489,7 +502,7 @@ priv fn tick(mut s: App) {
     if s.shown is .Some(v) && s.now > v.until { s.shown = .None }
     if s.maker.shown is .Some(m) && s.now > m.until { s.maker.shown = .None }
     if s.writes is .Some(v) && s.now > v.until { s.writes = .None }
-    if s.standing == .Joining && s.setup.step == .Waiting && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
+    if s.standing == .Joining && (s.setup.step == .Waiting || (s.setup.step == .Getting && s.setup.is_stuck)) && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
     settings_tick(mut s)
 }
 

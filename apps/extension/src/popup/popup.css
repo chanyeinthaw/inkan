@@ -245,6 +245,25 @@ h2 {
   font-weight: 600;
 }
 
+progress {
+  width: 190px;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  appearance: none;
+  background: var(--fill);
+}
+
+progress::-webkit-progress-bar {
+  background: var(--fill);
+}
+
+progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--btn);
+}
+
 .tile img {
   width: 22px;
   height: 22px;

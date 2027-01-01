@@ -55,9 +55,9 @@ pub struct Numbered { pub seq: u64, pub signed: vault.Signed }
 @derive(std.Json)
 pub struct Push { pub log: str, pub after: u64, pub items: Vec<vault.Signed> }
 
-/// `taken` numbers the items that were sent, `refused` names those that the vault cannot take.
+/// `last` is the number of the newest item. `taken` numbers the items that were sent, `refused` names those that the vault cannot take.
 @derive(std.Json)
-pub struct Pull { pub log: str, pub items: Vec<Numbered>, pub taken: Vec<Taken>, pub refused: Vec<str>, pub more: bool }
+pub struct Pull { pub log: str, pub items: Vec<Numbered>, pub taken: Vec<Taken>, pub refused: Vec<str>, pub more: bool, pub last: u64 = 0 }
 
 @derive(std.Json)
 pub struct Taken { pub id: str, pub seq: u64 }

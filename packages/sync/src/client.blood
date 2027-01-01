@@ -117,16 +117,36 @@ pub fn wait_changes(mut s: vault.State, me: vault.Me, news: u64) -> (bool, u64) 
     (has_changed || w.news != news, w.news)
 }
 
-/// Sends what the primary does not have and takes what this device does not have. Answers whether the vault changed.
+/// How much of the primary's log this device has.
+@derive(Copy, std.Json)
+pub struct Progress { pub done: u64, pub total: u64 }
+
+/// What one exchange did. `has_more` asks for another.
+@derive(Copy)
+pub struct Step { pub has_changed: bool, pub has_more: bool, pub progress: Progress }
+
+/// Sends what the primary does not have and takes what this device does not have, a page at a time.
+pub fn step(mut s: vault.State, me: vault.Me) -> Step needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    let push = next_push()?
+    let pull = call<Push, Pull>(mut s, me, "sync", push)?
+    let (has_changed, has_more) = take_pull(mut s, me.device, push, pull) catch { e => fail trouble(e) }
+    Step { has_changed, has_more, progress: progress_of(pull)? }
+}
+
+/// A primary from before it said how much there is counts as done.
+pub fn progress_of(pull: Pull) -> Progress needs { vault.Log } fails { Trouble } {
+    let done = std.text.parse_u64(note("after")?) ?? 0
+    Progress { done, total: std.num.max(done, pull.last) }
+}
+
+/// Does all steps. Answers whether the vault changed.
 pub fn run(mut s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let has_changed = false
     // Far more than any vault needs. A primary that always says there is more does not hold this up forever.
     for _ in 0..10_000 {
-        let push = next_push()?
-        let pull = call<Push, Pull>(mut s, me, "sync", push)?
-        let (did, more) = take_pull(mut s, me.device, push, pull) catch { e => fail trouble(e) }
-        has_changed = has_changed || did
-        if !more { return has_changed }
+        let done = step(mut s, me)?
+        has_changed = has_changed || done.has_changed
+        if !done.has_more { return has_changed }
     }
     fail Trouble { message: "The primary does not come to an end" }
 }
