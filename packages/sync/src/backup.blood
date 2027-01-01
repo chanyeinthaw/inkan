@@ -117,15 +117,19 @@ pub fn Backup.entries(b: Backup) -> u64 { living(b.state) }
 
 /// Stores the files of a backup here. Answers how many.
 pub fn Backup.keep_files(b: Backup) -> u64 needs { Blobs, crypto.Crypto } fails { vault.Problem } {
-    let n: u64 = 0
-    for i in 1..b.lines.len() {
-        let bytes = if b.key.is_empty() { vault.unbase64(vault.read<OpenLine>(b.lines[i])?.base64)? } else { b.part(i)? }
-        let id = blob_id(bytes)?
-        if !b.key.is_empty() && id != b.files[i - 1] { fail vault.problem("The backup is damaged") }
-        Blobs.put(id, bytes)?
-        n += 1
+    if b.key.is_empty() {
+        for i in 1..b.lines.len() {
+            let bytes = vault.unbase64(vault.read<OpenLine>(b.lines[i])?.base64)?
+            Blobs.put(blob_id(bytes)?, bytes)?
+        }
+        return b.lines.len() - 1
     }
-    n
+    for i in 0..b.files.len() {
+        let bytes = b.part(i + 1)?
+        if blob_id(bytes)? != b.files[i] { fail vault.problem("The backup is damaged") }
+        Blobs.put(b.files[i], bytes)?
+    }
+    b.files.len()
 }
 
 /// What a backup would bring back into the vault of this device.

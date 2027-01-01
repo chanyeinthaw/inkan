@@ -52,7 +52,7 @@ priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.C
     write_private(file, imports.to_bitwarden(entries, values))?
     note("Wrote ${entries.len()} entries to $file. Anyone who has the file can read it")
     let files = sync.blobs_of(h.s).len()
-    if files > 0 { note("It does not have your $files files") }
+    if files > 0 { note("Files are not in it: ${count_of(files, "file")}") }
 }
 
 /// `inkan restore FILE`, for a server that is not in a vault yet.
