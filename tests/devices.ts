@@ -448,6 +448,31 @@ try {
     assert.equal((await ran).out.trim(), '8')
   })
 
+  await step('an SSH key comes back as a file that ssh takes', async () => {
+    const path = `${home}/ssh-key`
+    await new Promise<void>((done, fail) => {
+      const args = ['-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', path]
+      execFile('ssh-keygen', args, error => (error ? fail(error) : done()))
+    })
+    const input = await readFile(path, 'utf8')
+    const added = await inkan('laptop', ['insert', 'demo/ssh'], { input })
+    assert.equal(added.code, 0, added.err)
+    const file = inkan('laptop', [
+      'env',
+      'demo/ssh',
+      '--file',
+      '--',
+      'sh',
+      '-c',
+      'ssh-keygen -y -f "$DEMO_SSH"',
+    ])
+    await approve((await waiting()).id)
+    assert.equal((await file).out.trim(), (await readFile(`${path}.pub`, 'utf8')).trim())
+    const sum = inkan('laptop', ['env', 'demo/ssh', '--stdin', '--', 'sha256sum'])
+    await approve((await waiting()).id)
+    assert.equal((await sum).out.split(' ')[0], createHash('sha256').update(input).digest('hex'))
+  })
+
   await step('a passkey made in the browser signs in from the phone', async () => {
     const may = async (rp: string, origin: string) =>
       (await chrome.call('passkey.allowed', { rp, origin })).is_allowed

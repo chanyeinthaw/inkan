@@ -54,6 +54,7 @@ inkan env stripe/key -- sh -c 'curl -H "Authorization: Bearer $STRIPE_KEY" https
 
 - Output shows `<hidden by inkan>` in place of a secret. The command itself got the real value.
 - `--stdin` gives one value on standard input: `inkan env github/token --stdin -- gh auth login --with-token`
+- An SSH key goes to the SSH agent the same way: `inkan env ssh/github --stdin -- ssh-add -t 8h -`
 - `--file` sets each variable to the path of a private file that holds the value. The file is removed when the command ends.
 - `--terminal` is for programs that need a terminal, such as `psql`. It hides nothing, so do not use it otherwise.
 
