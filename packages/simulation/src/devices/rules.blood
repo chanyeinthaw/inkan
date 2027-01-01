@@ -58,12 +58,17 @@ priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, si
     let seen: Vec<(u64, str)> = []
     for i in [1u64, 2] {
         let _ = act_on(mut w, .Sync { who: i, fault: .None, at: 0 }, folder)?
-        try { provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
-            let s = vault.load()?
-            seen.push((s.epoch(), s.primary.device.clone()))
-        } } catch { _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }
+        seen.push(primary_on(w, i, folder)?)
     }
-    if w.people[1].is_removed || w.people[2].is_removed || seen[0].1 == seen[1].1 { return }
+    // Only one device is left to choose on, and it gets to the other machine by making that the primary.
+    if w.people[1].is_removed || w.people[2].is_removed {
+        let left: u64 = if w.people[1].is_removed { 2 } else { 1 }
+        for m in [0u64, 3] {
+            if !w.people[m].is_removed && primary_on(w, m, folder)?.1 != seen[left - 1].1 && act_on(mut w, .Promote { who: left, machine: m }, folder)? == "ok: promotes" { return }
+        }
+        return
+    }
+    if seen[0].1 == seen[1].1 { return }
     // With the same phrase on both, either device may do it, unless it knows that the machine was removed.
     let first: u64 = if seen[0].0 > seen[1].0 { 0 } else { 1 }
     for with in [first, 1 - first] {
@@ -71,6 +76,14 @@ priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, si
             if w.people[m].device == seen[1 - with].1 && act_on(mut w, .Promote { who: with + 1, machine: m }, folder)? == "ok: promotes" { return }
         }
     }
+}
+
+/// The phrase and the primary that someone knows of.
+priv fn primary_on(w: World, who: u64, folder: str) -> (u64, str) needs { host.Ffi } fails { simulation.Broken } {
+    try { provide { host.Sqlite("$folder/${w.people[who].name}.db", false), db.Log } {
+        let s = vault.load()?
+        (s.epoch(), s.primary.device.clone())
+    } } catch { _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }
 }
 
 priv fn check(mut w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
