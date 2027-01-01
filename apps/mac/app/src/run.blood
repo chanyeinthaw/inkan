@@ -42,7 +42,7 @@ priv fn qr_pixels(q: Qr) -> Vec<u8> {
 
 /// Runs the app until it is quit. `home` is its folder.
 /// With `is_hidden` it starts in the menu bar only.
-pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
+pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, host.Ffi, host.Local, sync.Blobs, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, ui.desktop.DesktopSys } {
     let path = database(home)
     try {
         if !std.sys.Fs.exists(home)? {
@@ -73,6 +73,7 @@ pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 n
         let b: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let c: std.tasks.Task<(), std.tasks.NoError> = fork { job_task(path, jobs, news, opened) }
         let d: std.tasks.Task<(), std.tasks.NoError> = fork { follow_task(path, news) }
+        let f: std.tasks.Task<(), std.tasks.NoError> = fork { bridge_task(path, home, news) }
         let e: std.tasks.Task<(), std.tasks.NoError> = fork { icon_task(path, "$home/icons", sites, icons) }
         let is_replaced = show(home, assets, bell, jobs, news, sites, icons, words.lines(), is_hidden, move driver)
         // Nothing goes on unseen after the app was quit. An update is no end, and the new version goes on with the server.
@@ -85,6 +86,7 @@ pub fn run(home: str, assets: str, is_hidden: bool, move driver: Driver) -> u8 n
         std.tasks.Task.join_ok<()>(move c)
         std.tasks.Task.join_ok<()>(move d)
         std.tasks.Task.join_ok<()>(move e)
+        std.tasks.Task.join_ok<()>(move f)
     }
     0
 }

@@ -110,7 +110,7 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, host.Ffi, host.Http, host.Local.Live, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
         let stage = std.sys.Env.var("INKAN_STAGE") ?? ""
         let home = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/inkan-stage-${std.sys.Clock.wall().ns}"
         std.sys.Fs.create_dir_mode(home, 0o700) catch { std.sys.IoError { .. } => return 1 }

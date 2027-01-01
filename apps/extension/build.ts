@@ -32,6 +32,8 @@ const websites = ['http://*/*', 'https://*/*']
 const manifest = {
   manifest_version: 3,
   name: 'Inkan',
+  // Gives it the same ID everywhere, by which the Mac app knows it: see `EXTENSION` in apps/mac.
+  key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxS1RwrY/cvS9jkZhe7JAmShFm0Pps7yQS5owGOjkSsvutPEowuiL4NrT7N0XmfbCMMi6K9VtfRYZyznXTzyBK8prgZv/c6HN5nu91Nd0IYdWd9HnJ5gUR1Wx5syrrWY2HmrCo4KpmmRgaXPNX/PvRWS/3fekRtpsWXVSVepBxeCg8rl8R8tOZNNXjRfezFaC2T+l9T7foYS2PiiMTtWxnHduge0HfxyDsTX8E/i1I2WRKpySJVOQk01/flCw/DvWRkZsg9J7+7qGIQWHvwtzcwC24lbKvOtSikuwKgrtglh6eHr8ppRH6MVKD7Qi9UzG7ItECV0t0IBAUe44qRcTuwIDAQAB',
   // Chrome takes numbers only.
   version: version.split('-')[0] === '0.0.0' ? '0.0.0.1' : version.split('-')[0],
   version_name: version,
@@ -46,7 +48,14 @@ const manifest = {
     },
   },
   background: { service_worker: 'background.js', type: 'module' },
-  permissions: ['alarms', 'clipboardWrite', 'idle', 'storage', 'unlimitedStorage'],
+  permissions: [
+    'alarms',
+    'clipboardWrite',
+    'idle',
+    'nativeMessaging',
+    'storage',
+    'unlimitedStorage',
+  ],
   host_permissions: websites,
   content_scripts: [
     { matches: websites, js: ['page.js'], run_at: 'document_idle', all_frames: true },

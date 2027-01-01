@@ -4,7 +4,15 @@ import type { Value } from './core.ts'
 import * as database from './database.ts'
 
 export type Input = Readonly<
-  Record<string, string | number | boolean | ReadonlyArray<string> | ReadonlyArray<Value>>
+  Record<
+    string,
+    | string
+    | number
+    | boolean
+    | ReadonlyArray<string>
+    | ReadonlyArray<Value>
+    | Readonly<{ text: string; sig: string }>
+  >
 >
 export type Reply = Readonly<{ isRefused: boolean; text: string }>
 

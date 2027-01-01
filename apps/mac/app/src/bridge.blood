@@ -1,0 +1,111 @@
+/// Approving what the browser extension on this Mac asks for, with Touch ID and without the way through the primary.
+///
+/// Chrome starts this program for each message (see `bridge`), and that passes it to the app over a socket. Neither has
+/// to be trusted: the extension's device signs what it asks for, and the answer is locked to that request.
+namespace app
+
+/// Chrome's name for the extension, which follows from `key` in its manifest. Chrome lets no other one in.
+priv const EXTENSION: str = "imekajblagempipibkdnfggocohooijp"
+pub const ORIGIN: str = "chrome-extension://$EXTENSION/"
+priv const HOST: str = "app.inkan.bridge"
+/// Until Touch ID is over. A request is good for no longer either.
+priv const PATIENCE: u64 = 300_000
+priv const MOST: u64 = 1_048_576
+
+/// Where browsers look for the programs that extensions may talk to, in the user's folder of each.
+priv const BROWSERS: [str; 5] = ["Google/Chrome", "Google/Chrome Beta", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser"]
+
+priv fn socket_of(home: str) -> str { "$home/bridge/app.sock" }
+
+@derive(std.Json)
+priv struct HostFile { priv name: str, priv description: str, priv path: str, priv type: str, priv allowed_origins: Vec<str> }
+
+/// Tells each browser on this Mac where the program is.
+pub fn introduce_bridge(program: str, user: str) needs { std.sys.Fs } {
+    let text = std.json.encode(HostFile { name: HOST, description: "Inkan", path: program.clone(), type: "stdio", allowed_origins: [ORIGIN.clone()] })
+    for b in BROWSERS {
+        let folder = "$user/Library/Application Support/$b"
+        if !(std.sys.Fs.exists(folder) ?? false) { continue }
+        let file = "$folder/NativeMessagingHosts/$HOST.json"
+        if (std.sys.Fs.read_text(file) ?? "") == text { continue }
+        std.sys.Fs.make_dir_all("$folder/NativeMessagingHosts") ?? ()
+        std.sys.write_text(file, text) ?? ()
+    }
+}
+
+@derive(std.Json)
+priv struct Reply { @std.Json(omit_empty) priv answer: Option<vault.Signed> = .None, @std.Json(omit_empty) priv error: str = "" }
+
+/// What Chrome starts: takes one message from it, asks the app, and gives the answer back.
+pub fn bridge(home: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let input = std.os.from_raw(0)
+    let text = read_message(input)
+    let _ = std.os.into_raw(move input)
+    if text.is_empty() { return 1 }
+    let reply = host.call_local(socket_of(home), text, PATIENCE) catch { host.Failure { message, .. } => std.json.encode(Reply { error: message }) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(reply.len().to_u32())
+    out.push_str(reply)
+    if (std.sys.Stdio.write_out_or_broken_pipe(out.view_of()) ?? false) { 0 } else { 1 }
+}
+
+/// A message is its length in four bytes, and then JSON. Empty when there is none.
+priv fn read_message(input: std.os.Fd) -> str needs { std.os.Libc } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        if all.len() >= 4 {
+            let r = std.bytes.Reader.new(all.clone())
+            let size = (r.u32_le() ?? 0).to_u64()
+            if size > MOST { return "" }
+            if all.len() >= 4 + size { return std.text.from_utf8_lossy(all.view_of()[4..4 + size]) }
+        }
+        if (all.read_from_fd(input, 65536) ?? 0) == 0 { return "" }
+    }
+}
+
+/// Listens for the bridge while the app runs, and answers one request after the other, as there is one finger.
+pub fn bridge_task(path: str, home: str, news: std.sync.Channel<News>) needs { Enclave, Native, crypto.Crypto, host.Ffi, host.Local, sync.Wire, std.sys.Clock, std.sys.Stdio } {
+    host.Local.start(socket_of(home)) catch { host.Failure { message, .. } => return std.sys.Stdio.eprintln(message) }
+    while host.Local.next() is .Some(q) {
+        let reply = try { provide { host.Sqlite(path, false), db.Log } { reply_to(news, q.text) } } catch { e => {
+            std.sys.Stdio.eprintln("The vault does not open: $e")
+            Reply { error: "The vault does not open" }
+        } }
+        // The browser may have given up.
+        host.Local.answer(q.id, std.json.encode(reply)) ?? ()
+        if reply.answer is .Some(signed) { pass_on(path, news, signed) }
+    }
+}
+
+priv fn reply_to(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } {
+    approve_here(news, text) catch { vault.Problem { message } | sync.Trouble { message, .. } => Reply { error: message } }
+}
+
+priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+    let signed = vault.read<sync.Carried>(text)?.signed
+    let me = need_me()?
+    let s = vault.load()?
+    let _ = sync.run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
+    let r = approval.read_request(s, signed)?
+    let is_browser = s.devices.get_view(r.device) is .Some(d) && d.kind == "extension"
+    if r.want != "read" || !is_browser { fail vault.problem("Only reading can be approved this way") }
+    if r.at + approval.WAIT_MS < vault.now() { fail vault.problem("This request is too old") }
+    // The list of requests needs no alert for it.
+    tell(news, .Bridged { id: r.id.clone() })
+    let a = ask_of(s, sync.Ticket { request: r.clone(), at: r.at, outcome: .Waiting })
+    let keys = keys_for(s, me, "give ${a.title} to ${a.device}${if r.site.is_empty() { "" } else { " for ${r.site}" }}")?
+    Reply { answer: .Some(approval.approve(mut s, me, keys, r, a.hours)?) }
+}
+
+/// The primary learns of the answer too, so that it shows on all devices and can be revoked there.
+priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, std.sys.Stdio } {
+    try { provide { host.Sqlite(path, false), db.Log } {
+        let s = vault.load()?
+        let me = need_me()?
+        let _ = sync.call<sync.Carried, sync.Empty>(mut s, me, "answer", sync.Carried { signed: signed.clone() })?
+        tell_asks(news, mut s, me)?
+    } } catch {
+        vault.Problem { message } | sync.Trouble { message, .. } => std.sys.Stdio.eprintln("The primary does not know of an approval: $message"),
+        _ => std.sys.Stdio.eprintln("The vault does not open"),
+    }
+}

@@ -90,6 +90,8 @@ pub enum News {
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
     MadeOpened { id: str, password: str }
+    /// The extension on this Mac asked for this, and Touch ID shows for it.
+    Bridged { id: str }
     Serving { now: Option<Serving> }
     Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
@@ -111,7 +113,7 @@ pub enum News {
     Idle
 }
 
-priv fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
+pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
     let _ = d.try_send(move news)
     Native.ring()
 }
@@ -151,7 +153,7 @@ priv fn place_of(job: Job) -> Place {
     }
 }
 
-priv fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
+pub fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
     let .Some(me) = sync.me()? else { fail sync.Trouble { message: "This Mac is not in a vault" } }
     me
 }
@@ -162,7 +164,7 @@ priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native
 }
 
 /// The secrets of the phrase, after asking the owner. Those of a phrase that another device replaced are renewed.
-priv fn keys_for(s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log } fails { vault.Problem } {
+pub fn keys_for(s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log } fails { vault.Problem } {
     let keys = Enclave.open(reason)?
     if vault.Log.note(KEPT)? == .Some("${s.epoch()}") { return keys }
     let new = s.renew(me, keys)?
@@ -456,7 +458,7 @@ priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { 
     s.set_value(me, vault.new_id()?, entry, field, vault.Value { open: .Some("") })?
 }
 
-priv fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
+pub fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
     let found = sync.tickets(mut s, me)?
     tell(d, .Asked { all: [ask_of(s, t) for t in found] })
 }

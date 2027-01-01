@@ -122,16 +122,19 @@ priv fn revoke_request(q: Ref) -> Nothing needs { crypto.Crypto, sync.Wire, vaul
 priv struct Asked { priv request: str, priv link: str }
 
 @derive(std.Json)
-priv struct Ask { priv id: str, priv names: Vec<str>, priv site: str }
+priv struct Ask { priv id: str, priv names: Vec<str>, priv site: str, priv is_local: bool = false }
 
 /// Asks for the current versions of an entry's fields, after a sync that brings them.
 priv fn ask(q: Ask) -> Asked needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
-    let _ = sync.run(mut s, me)?
+    let _ = sync.run(mut s, me) catch { t => if q.is_local && t.is_offline() { false } else { fail t } }
     let reads = approval.reads_of(s, q.id, q.names)?
     if reads.is_empty() { fail vault.problem("There is nothing to ask for") }
-    send_request(mut s, me, approval.ask(s, me, reads, [], "", "", q.site)?)?
+    let p = approval.ask(s, me, reads, [], "", "", q.site)?
+    if !q.is_local { return send_request(mut s, me, p)? }
+    // An approver on this computer answers it without the primary.
+    try { send_request(mut s, me, p)? } catch { t => if t.is_offline() { Asked { request: std.json.encode(p), link: "" } } else { fail t } }
 }
 
 @derive(std.Json)
@@ -192,12 +195,29 @@ priv fn poll_ask(q: Poll) -> Polled needs { crypto.Crypto, sync.Wire, vault.Log,
     let .Some(answer) = found.answer else { return Polled { state: found.state.clone() } }
     // What an approver wrote for this device is there after a sync.
     if p.request.want == "write" { let _ = sync.run(mut s, me)? }
+    approved_of(s, p, answer)?
+}
+
+/// What an approval lets this device have.
+priv fn approved_of(s: vault.State, p: approval.Pending, answer: approval.Answer) -> Polled needs { crypto.Crypto } fails { vault.Problem } {
     let values: Vec<vault.Plain> = []
     for key in p.keys(answer)? { values.push(vault.Plain { name: key.read.field.clone(), value: key.open(s)? }) }
     Polled {
-        state: found.state.clone(), values: .Some(values), hours: answer.hours,
+        state: "approved", values: .Some(values), hours: answer.hours,
         until: if answer.hours > 0 { .Some(answer.at + answer.hours.to_i64() * 3_600_000) } else { .None }
     }
+}
+
+@derive(std.Json)
+priv struct Taken { priv request: str, priv answer: vault.Signed }
+
+/// Takes an answer that an approver on this computer gave directly. It is checked like one from the primary.
+priv fn take_answer(q: Taken) -> Polled needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let s = vault.load()?
+    let p = read<approval.Pending>(q.request)?
+    let answer = approval.read_answer(s, p.request.id, q.answer)?
+    if !answer.approved { return Polled { state: "denied" } }
+    approved_of(s, p, answer)?
 }
 
 @derive(std.Json)

@@ -3,7 +3,8 @@
  * A page is told only what belongs to the address that the browser gives for it.
  */
 import { Clock, Effect, Option } from 'effect'
-import { Core, CoreError, type Entry, type Past, type Status, type Value } from './core/core.ts'
+import { approveHere } from './bridge.ts'
+import { type Answered, Core, CoreError, type Entry, type Past, type Status, type Value } from './core/core.ts'
 import { Icons } from './icons.ts'
 import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
 import {
@@ -97,6 +98,7 @@ export const makeHub = Effect.gen(function* () {
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
   let isWatching = false
+  let isAskingMac = false
 
   const keep = (part: Partial<Session>) =>
     Effect.suspend(() => {
@@ -195,6 +197,27 @@ export const makeHub = Effect.gen(function* () {
     return started
   })
 
+  /** Has the Mac app on this computer ask for Touch ID, if there is one. Otherwise other devices may still answer. */
+  const approveOnMac = (asking: Asking, hasOthers: boolean) =>
+    Effect.suspend(() => {
+      // Its question still shows.
+      if (isAskingMac) return Effect.void
+      isAskingMac = true
+      const { request } = asking
+      return approveHere(request).pipe(
+        Effect.flatMap(answer => core.call('ask.take', { request, answer })),
+        Effect.catch(() => Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired', hours: 0 })),
+        Effect.flatMap(answer => settle(asking, answer)),
+        Effect.ignore,
+        Effect.ensuring(
+          Effect.sync(() => {
+            isAskingMac = false
+          }),
+        ),
+        Effect.forkIn(scope),
+      )
+    })
+
   /** The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. */
   const obtain = Effect.fn('Hub.obtain')(function* (
     entry: Entry,
@@ -214,9 +237,15 @@ export const makeHub = Effect.gen(function* () {
     if (old?.state === 'waiting' && old.want === 'read' && old.entry === entry.id) {
       const asking = { ...old, target: target ?? old.target }
       yield* keep({ asking })
+      yield* approveOnMac(asking, true)
       return { is: 'asking', asking } satisfies Found
     }
-    const { request } = yield* core.call('ask', { id: entry.id, names, site })
+    const { request, link } = yield* core.call('ask', {
+      id: entry.id,
+      names,
+      site,
+      is_local: true,
+    })
     const asking = yield* begin({
       want: 'read',
       entry: entry.id,
@@ -226,6 +255,8 @@ export const makeHub = Effect.gen(function* () {
       target,
       pin: '',
     })
+    // Whoever answers first, this Mac or another device, ends it.
+    yield* approveOnMac(asking, link !== '')
     return { is: 'asking', asking } satisfies Found
   })
 
@@ -263,28 +294,20 @@ export const makeHub = Effect.gen(function* () {
 
   // ---- Waiting for an answer ----
 
-  /** One look at the request that waits. */
-  const poll = Effect.fn('Hub.poll')(function* (asking: Asking) {
-    /** Another request may have taken its place meanwhile. */
-    const end = (state: Asking['state']) =>
-      Effect.suspend(() =>
-        session.asking?.request === asking.request
-          ? keep({ asking: { ...session.asking, state, pin: '' } })
-          : Effect.void,
-      )
-    if (asking.want === 'vault') {
-      const answer = yield* core.call('ask.vault.poll', { request: asking.request })
-      if (answer.state === 'waiting') return
-      if (answer.keys !== undefined && session.asking?.request === asking.request) {
-        const { locked } = yield* core.call('pin.lock', { pin: asking.pin, keys: answer.keys })
-        yield* store.setPin({ locked, tries: 0 })
-        yield* keep({ keys: answer.keys, grants: [] })
-      }
-      return yield* end(answer.state === 'revoked' ? 'denied' : answer.state)
-    }
-    const answer = yield* core.call('ask.poll', { request: asking.request })
-    if (answer.state === 'waiting') return
-    const target = session.asking?.request === asking.request ? session.asking.target : null
+  const isCurrent = (asking: Asking) =>
+    session.asking?.request === asking.request && session.asking.state === 'waiting'
+
+  const end = (asking: Asking, state: Asking['state']) =>
+    Effect.suspend(() =>
+      session.asking?.request === asking.request
+        ? keep({ asking: { ...session.asking, state, pin: '' } })
+        : Effect.void,
+    )
+
+  /** Does what an answer allows, once. Another request may have taken its place meanwhile. */
+  const settle = Effect.fn('Hub.settle')(function* (asking: Asking, answer: Answered) {
+    if (answer.state === 'waiting' || !isCurrent(asking)) return
+    const target = session.asking?.target ?? null
     if (answer.state === 'approved' && asking.want === 'read') {
       const now = yield* Clock.currentTimeMillis
       const grant = {
@@ -294,21 +317,36 @@ export const makeHub = Effect.gen(function* () {
         until: answer.until ?? now + ONCE_MS,
         isOnce: answer.until === undefined,
       }
-      if (session.asking?.request !== asking.request) return
+      if (!isCurrent(asking)) return
       yield* keep({
         grants: [...session.grants.filter(kept => kept.entry !== asking.entry), grant],
+        asking: { ...asking, target, state: 'approved', pin: '' },
       })
-      yield* end('approved')
       const entry = find(asking.entry)
       if (target !== null && entry !== undefined) yield* deliver(entry, grant.values, target)
       return
     }
     if (answer.state === 'approved') yield* refresh
-    yield* end(answer.state === 'revoked' ? 'denied' : answer.state)
+    yield* end(asking, answer.state === 'revoked' ? 'denied' : answer.state)
     if (target !== null && answer.state !== 'approved') {
       const message = answer.state === 'expired' ? 'Nobody answered' : 'Denied'
       yield* tell(target.tab, target.document, { order: 'refused', message })
     }
+  })
+
+  /** One look at the request that waits. */
+  const poll = Effect.fn('Hub.poll')(function* (asking: Asking) {
+    if (asking.want === 'vault') {
+      const answer = yield* core.call('ask.vault.poll', { request: asking.request })
+      if (answer.state === 'waiting') return
+      if (answer.keys !== undefined && session.asking?.request === asking.request) {
+        const { locked } = yield* core.call('pin.lock', { pin: asking.pin, keys: answer.keys })
+        yield* store.setPin({ locked, tries: 0 })
+        yield* keep({ keys: answer.keys, grants: [] })
+      }
+      return yield* end(asking, answer.state === 'revoked' ? 'denied' : answer.state)
+    }
+    yield* settle(asking, yield* core.call('ask.poll', { request: asking.request }))
   })
 
   const watching = Effect.gen(function* () {

@@ -73,6 +73,7 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
         "ask" => encode(ask(read(input)?)?),
         "ask.write" => encode(ask_write(read(input)?)?),
         "ask.vault" => encode(ask_vault()?),
+        "ask.take" => encode(take_answer(read(input)?)?),
         "ask.poll" => encode(poll_ask(read(input)?)?),
         "ask.vault.poll" => encode(poll_vault(read(input)?)?),
         "pin.lock" => encode(lock_with_pin(read(input)?)?),

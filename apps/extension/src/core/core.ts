@@ -44,6 +44,14 @@ const Nothing = Schema.Struct({})
 const Asked = Schema.Struct({ request: Schema.String, link: Schema.String })
 const state = Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired'])
 
+const Answered = Schema.Struct({
+  state,
+  values: Schema.optional(Schema.Array(Value)),
+  hours: Schema.Finite,
+  until: Schema.optional(Schema.Finite),
+})
+export type Answered = typeof Answered.Type
+
 const replies = {
   status: Status,
   forget: Nothing,
@@ -64,12 +72,8 @@ const replies = {
   ask: Asked,
   'ask.write': Asked,
   'ask.vault': Asked,
-  'ask.poll': Schema.Struct({
-    state,
-    values: Schema.optional(Schema.Array(Value)),
-    hours: Schema.Finite,
-    until: Schema.optional(Schema.Finite),
-  }),
+  'ask.poll': Answered,
+  'ask.take': Answered,
   'ask.vault.poll': Schema.Struct({ state, keys: Schema.optional(Schema.String) }),
   'pin.lock': Schema.Struct({ locked: Schema.String }),
   'pin.open': Schema.Struct({ is_right: Schema.Boolean, keys: Schema.optional(Schema.String) }),

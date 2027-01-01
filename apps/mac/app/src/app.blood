@@ -115,6 +115,8 @@ pub struct App {
     /// The words that passphrases are made of.
     pub words: Vec<str> = []
     pub maker: Maker = Maker {}
+    /// The request that the extension on this Mac made last.
+    pub bridged: str = ""
     /// The machines that run a server beside the primary.
     pub servers: Vec<sync.Server> = []
 }
@@ -268,6 +270,7 @@ priv fn took(mut s: App, move news: News) needs { std.sys.Stdio, ui.desktop.Desk
                 s.setup.token = ""
             }
         },
+        .Bridged { id } => s.bridged = id.clone(),
         .Servers { all } => s.servers = all.clone(),
         .PastMade { all } => s.maker.past = all.clone(),
         .MadeOpened { id, password } => s.maker.shown = .Some(ShownMade { id: id.clone(), password: password.clone(), until: s.now + 30_000 }),

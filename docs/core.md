@@ -123,8 +123,9 @@ Request = {
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `ask` ⇅ | `id`, `names`, `site` | `{ request, link }`. `request` is a text with the secret that opens the answer: keep it in memory only |
+| `ask` ⇅ | `id`, `names`, `site`, `is_local` | `{ request, link }`. `request` is a text with the secret that opens the answer: keep it in memory only |
 | `ask.poll` ⇅ | `request` | `{ state, values?, hours, until? }`. Asking again after an approval tells whether it was revoked |
+| `ask.take` | `request`, `answer` | The same as `ask.poll`, from the signed answer of an approver on the same computer |
 | `ask.write` ⇅ | `id`, `fields: [{ name, value }]`, `site` | `{ request, link }`. `ask.poll` tells when it is done |
 | `ask.vault` ⇅ | | `{ request, link }`, for the PIN |
 | `ask.vault.poll` ⇅ | `request` | `{ state, keys? }`, the vault secret only. Calls that read take it as `keys` |

@@ -27,7 +27,7 @@ pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { std.sys.Stdio, ui.deskt
         for o in s.asks { if o.id() == a.id() { old = .Some(o.clone()) } }
         // What was chosen for it stays.
         if a.ticket.outcome == .Waiting && old is .Some(o) { all[i].hours = o.hours }
-        if old.is_none() && s.has_asks && a.is_waiting(s.now) && !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
+        if old.is_none() && a.id() != s.bridged && s.has_asks && a.is_waiting(s.now) && !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
     }
     s.has_asks = true
     s.asks = all
