@@ -3,6 +3,8 @@
 
 mod crypto;
 #[cfg(feature = "host")]
+mod harden;
+#[cfg(feature = "host")]
 mod http;
 #[cfg(feature = "host")]
 mod icon;

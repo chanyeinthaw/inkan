@@ -4,6 +4,7 @@ namespace main
 pub fn main() -> u8 {
     let args = provide { std.sys.SystemEnv } { std.os.args() }
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks, host.Ffi, native.Ffi } {
+        host.harden()
         let is_hidden = args == [app.MENU_BAR.clone()]
         // Chrome starts the program with who asks.
         if !args.is_empty() && args[0] == app.ORIGIN { return app.bridge("${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/Inkan") }

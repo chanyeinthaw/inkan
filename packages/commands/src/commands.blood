@@ -18,8 +18,9 @@ Sessions
   session status|end
 
 Read, which asks the owner unless a session or unattended grant allows it
-  env REF... [--file|--stdin] -- COMMAND
-                                    Run a command with secrets in its environment.
+  env REF... [--file|--stdin] [--terminal] -- COMMAND
+                                    Run a command with secrets in its environment, and hide them in what
+                                    it writes. --terminal does not hide them, for programs like psql.
                                     REF is NAME, NAME:FIELD or VARIABLE=NAME:FIELD
   show NAME[:FIELD]                 Print a secret
   otp NAME                          Print a one-time code
@@ -68,7 +69,7 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--terminal" | "--json" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
         "--collection" | "--for" | "--kind" | "--field" | "--format" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" => .Some(1),
         "--pair" => .Some(2),
         _ => .None,
@@ -114,6 +115,7 @@ priv fn read_secret(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fai
 
 /// Runs a command and answers the exit code. `main` provides `std.sys.Env.Snapshot`, because the server's tasks share it.
 pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
+    host.harden()
     let command = args.get_cloned(0) ?? "help"
     let rest = if args.is_empty() { args.clone() } else { args.slice(1, args.len()) }
     if command == "serve" || command == "launcher" || command == "keeper" { host.hold_signals() }
@@ -276,7 +278,7 @@ priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cry
     for i in 0..texts.len() { print(if texts.len() == 1 { "${texts[i]}\n" } else { "${short_name(reads[i].field)}=${texts[i]}\n" })? }
 }
 
-/// `inkan env REF... -- COMMAND`: the values never show in the output or in the list of processes.
+/// `inkan env REF... -- COMMAND`: the values do not show in the list of processes, and are hidden in what it writes.
 priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     if (w.plain.is_empty() && !w.has("--collection")) || w.rest.is_empty() { fail failure("Write: inkan env NAME -- COMMAND") }
     let reads: Vec<approval.Read> = []
@@ -299,11 +301,12 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
     let texts = read_fields(mut h, dir, reads, purpose(w.rest))?
     if w.has("--stdin") {
         if texts.len() != 1 { fail failure("--stdin passes one value") }
-        return feed(w.rest, texts[0])?
+        if w.has("--terminal") { fail failure("--stdin hides the value, so it does not go with --terminal") }
     }
     let env: Vec<(str, str)> = []
     let files: Vec<str> = []
     for i in 0..texts.len() {
+        if w.has("--stdin") { break }
         if w.has("--file") {
             let file = "$dir/${vault.new_id()?}"
             write_private(file, texts[i])?
@@ -311,7 +314,8 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
             env.push((names[i].clone(), file))
         } else { env.push((names[i].clone(), texts[i].clone())) }
     }
-    let ended = try host.run_program(w.rest[0], w.rest.slice(1, w.rest.len()), env)
+    let (program, rest) = (w.rest[0].clone(), w.rest.slice(1, w.rest.len()))
+    let ended = if w.has("--terminal") { try host.run_program(program, rest, env) } else { try host.run_hiding(program, rest, env, if w.has("--stdin") { .Some(texts[0].clone()) } else { .None }, texts) }
     for f in files { std.sys.Fs.remove(f) ?? () }
     let code = match ended { .Ok(code) => code, .Err(e) => fail failure(e.message) }
     std.num.clamp(code, 0i64, 255i64).to_u8()
@@ -323,18 +327,6 @@ priv fn write_private(file: str, text: str) needs { std.sys.Fs } fails { Failure
     let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
     std.sys.Fs.close_quiet(move fd)
     if done.is_err() { fail bad }
-}
-
-/// Runs a program that reads the value from its standard input.
-priv fn feed(line: Vec<str>, text: str) -> u8 needs { std.sys.Process } fails { Failure } {
-    let bad = failure("Cannot run ${line[0]}")
-    let command = std.sys.command(line[0])
-    command.args = line.slice(1, line.len())
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { _ => fail bad }
-    // A program may end without reading it all.
-    child.write_all(std.bytes.of_str(text)) ?? ()
-    child.close_stdin()
-    match std.sys.IoChild.wait(move child) catch { _ => fail bad } { .Code { code } => std.num.clamp(code.to_i64(), 0i64, 255i64).to_u8(), _ => 1 }
 }
 
 /// `inkan insert NAME`

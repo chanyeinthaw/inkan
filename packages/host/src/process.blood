@@ -1,5 +1,8 @@
-/// Running other programs.
+/// Running other programs, and what protects this one.
 namespace host
+
+/// Keeps this program's memory out of core dumps. Call it before there is a secret in it.
+pub fn harden() needs { Ffi } { Ffi.harden() }
 
 pub struct Captured { pub code: i64, pub output: str, pub errors: str }
 
@@ -17,6 +20,47 @@ pub fn run_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> i64 ne
     }
     exit_code(std.sys.IoChild.wait(move child) catch { e => fail not_started(program, e) })
 }
+
+/// The same, but with `input` if there is one, and what it writes goes through `hide` first, so that none of `secrets` shows. The program sees pipes in
+/// place of a terminal.
+pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Option<str>, secrets: Vec<str>) -> i64 needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Failure } {
+    let options = std.sys.SpawnOptions { stdin: if input.is_some() { .Pipe } else { .Inherit }, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command_of(program, args, env), options) catch { e => fail not_started(program, e) }
+    let interrupt = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), std.sys.SIG_IGN)
+    let quit = std.sys.ProcSys.signal(SIGQUIT, std.sys.SIG_IGN)
+    defer {
+        let _ = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), interrupt)
+        let _ = std.sys.ProcSys.signal(SIGQUIT, quit)
+    }
+    if input is .Some(text) {
+        // A program that does not read it may be gone.
+        std.sys.IoChild.write_all(mut child, std.bytes.of_str(text)) ?? ()
+        std.sys.IoChild.close_stdin(mut child)
+    }
+    let forms = forms_of(secrets)
+    let (out, err) = (Hider { forms: forms.clone() }, Hider { forms })
+    let (is_out, is_err, is_quiet) = (true, true, false)
+    while is_out || is_err {
+        let (a, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        if is_out { is_out = more_of(try std.sys.IoChild.read_stdout_within(mut child, mut a, if is_err { 20 * MS } else { 200 * MS })) }
+        if is_err { is_err = more_of(try std.sys.IoChild.read_stderr_within(mut child, mut b, if is_out { 0 } else { 200 * MS })) }
+        let is_still = a.is_empty() && b.is_empty()
+        // A question without a line end is shown once the program waits.
+        let (x, y) = (if is_still && !is_quiet || !is_out { held_back(mut out) } else { [] }, if is_still && !is_quiet || !is_err { held_back(mut err) } else { [] })
+        if !a.is_empty() { x = hidden_in(mut out, a.view_of()) }
+        if !b.is_empty() { y = hidden_in(mut err, b.view_of()) }
+        // Whoever read this may be gone. The program goes on to its end.
+        if !x.is_empty() { std.sys.Stdio.write_out(x) ?? () }
+        if !y.is_empty() { std.sys.Stdio.write_err_bytes(y) ?? () }
+        // Something that it left running may keep the pipes open.
+        if is_still && is_quiet && (std.sys.IoChild.try_wait(mut child) ?? Option<std.sys.Exit>.None).is_some() { break }
+        is_quiet = is_still
+    }
+    exit_code(std.sys.IoChild.wait(move child) catch { e => fail not_started(program, e) })
+}
+
+/// Whether a stream goes on after a read.
+priv fn more_of(read: std.Result<u64, std.sys.IoError>) -> bool { match read { .Ok(n) => n > 0, .Err(e) => e.kind is .TimedOut } }
 
 /// Runs a program without input and returns its exit code and what it wrote, up to 64 MB.
 pub fn capture_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> Captured needs { std.sys.Process, std.sys.ProcSys } fails { Failure } {

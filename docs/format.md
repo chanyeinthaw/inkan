@@ -27,6 +27,8 @@ A public key's fingerprint is the first 4 bytes of its SHA-256, shown as `7F2A 9
 
 **Seal** encrypts with a 32-byte key: `nonce (24, random) || XChaCha20-Poly1305(key, nonce, data, header)`.
 
+A field's text is padded before it is sealed: `text || 0xFF || zeros`, so that the sealed form does not tell how long it is. The size is at least 256 bytes, and above that the next of eight steps to the double. Text without the `0xFF`, which is never in UTF-8, is from before there was padding.
+
 **Lock** encrypts to a box public key:
 
 ```

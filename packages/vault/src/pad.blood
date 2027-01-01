@@ -1,0 +1,27 @@
+/// Hides how long a value is: without this, its encrypted form would tell a PIN from a key.
+namespace vault
+
+/// Never part of UTF-8, so the text ends at the last one.
+priv const END: u8 = 0xff
+priv const LEAST: u64 = 256
+
+/// The text, `END` and zeros, up to a size that many lengths share: at least 256 bytes, and then the next of eight
+/// steps to the double.
+priv fn padded(text: str) -> Vec<u8> {
+    let out = std.bytes.of_str(text)
+    out.push(END)
+    let (size, step) = (LEAST, LEAST / 8)
+    while size < out.len() {
+        if size == step * 16 { step *= 2 }
+        size += step
+    }
+    while out.len() < size { out.push(0) }
+    out
+}
+
+/// A value from before there was padding is as it is.
+priv fn unpadded(plain: Vec<u8>) -> Vec<u8> {
+    let end = plain.len()
+    while end > 0 && plain[end - 1] == 0 { end -= 1 }
+    if end > 0 && plain[end - 1] == END { plain.slice(0, end - 1) } else { plain.clone() }
+}

@@ -40,6 +40,8 @@ inkan session end
 unset INKAN_SESSION
 ```
 
+`inkan env` hides the secrets that it gave in what the command writes, also in base64 and as parts of addresses. Use `--terminal` for programs that need a terminal, such as `psql`: then nothing is hidden.
+
 Start and add wait for approval. You can name entries instead of a collection. If the command is stopped while it waits, run it again within an hour: it takes the answer that came meanwhile. The owner can approve a part of the request, change the secrets later or end the session in an app. Adding secrets keeps the deadline. When a value has changed since the approval, the next read asks for the new one. Each read checks with the primary. In a session, a command can read what is in it and what is unattended for that computer, and nothing else.
 
 Start prints only the path of a private file. Pass that path in `INKAN_SESSION` to chosen subagents on the same device. Any process that can read the file and use that device's Inkan account can use the session. Keep it out of source control and chat.

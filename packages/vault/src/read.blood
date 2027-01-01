@@ -73,5 +73,5 @@ pub fn State.unattended_key(s: State, me: Me, entry: str, field: str, v: Version
 pub fn State.open(s: State, entry: str, field: str, v: Version, key: [u8]) -> str needs { crypto.Crypto } fails { Problem } {
     let sealed = unbase64(v.value.sealed)?
     let plain = crypto.Crypto.open(key, sealed, s.context(entry, field, v)) catch { e => fail broken(e) }
-    std.text.from_utf8(plain) catch { _ => fail problem("The data is damaged") }
+    std.text.from_utf8(unpadded(plain)) catch { _ => fail problem("The data is damaged") }
 }

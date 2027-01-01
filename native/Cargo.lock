@@ -938,6 +938,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hkdf",
  "image",
+ "libc",
  "ml-dsa",
  "ml-kem",
  "qrcode",

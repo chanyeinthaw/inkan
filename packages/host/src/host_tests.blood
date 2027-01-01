@@ -122,3 +122,12 @@ test "a program gets the added environment and its exit code comes back" {
         assert done.code == 3 && done.output == "yes\n" && done.errors == "no\n"
     }
 }
+
+test "a secret is hidden whole, in pieces and encoded, and what only looks like one is left" {
+    let h = Hider { forms: forms_of(["s3cret/+"]) }
+    assert std.text.from_utf8_lossy(hidden_in(mut h, b"a s3c")) == "a "
+    assert std.text.from_utf8_lossy(hidden_in(mut h, b"ret/+ b")) == "$HIDDEN b"
+    assert std.text.from_utf8_lossy(hidden_in(mut h, b"s3cret%2F%2B czNjcmV0Lys=")) == "$HIDDEN $HIDDEN="
+    assert std.text.from_utf8_lossy(hidden_in(mut h, b"s3creS s3cr")) == "s3creS "
+    assert std.text.from_utf8_lossy(held_back(mut h)) == "s3cr"
+}

@@ -161,7 +161,7 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
     let value = Value { open: t.open.clone() }
     try {
         let key = crypto.Crypto.random(32)?
-        value.sealed = base64(crypto.Crypto.seal(key, std.bytes.of_str(t.text), context)?)
+        value.sealed = base64(crypto.Crypto.seal(key, padded(t.text), context)?)
         value.locks.push(Lock { to: "vault:${s.epoch()}", box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
         let allowed = match s.entries.get_view(entry) { .Some(e) => e.allowed_devices(), .None => [] }
         for device in allowed {

@@ -1,0 +1,91 @@
+/// Takes secrets out of what a program writes, also when a secret comes in two pieces or in another form.
+namespace host
+
+priv const HIDDEN: str = "<hidden by inkan>"
+/// Anything shorter is in ordinary text too often.
+priv const SHORTEST: u64 = 4
+priv const SHORTEST_LINE: u64 = 16
+
+/// A secret as it is, escaped for an address or JSON, and in base64, also as a part of something longer. Of a text with
+/// lines, such as a private key, each long line counts too. The longest come first.
+priv fn forms_of(secrets: Vec<str>) -> Vec<Vec<u8>> {
+    let texts: Vec<str> = []
+    for s in secrets {
+        texts.push(s.trim().clone())
+        let lines = s.lines()
+        if lines.len() > 1 { for l in lines { if l.trim().len() >= SHORTEST_LINE { texts.push(l.trim().clone()) } } }
+    }
+    let out: Vec<Vec<u8>> = []
+    for text in texts {
+        if text.len() < SHORTEST { continue }
+        let json = std.json.encode<str>(text)
+        for form in [text.clone(), json[1..json.len() - 1].clone(), percent(text)] { add_form(mut out, std.bytes.of_str(form)) }
+        for before in 0..3u64 {
+            let bytes: Vec<u8> = Vec.filled(before, 0)
+            for b in std.bytes.of_str(text) { bytes.push(b) }
+            // Letters that also hold bits of what is around it differ.
+            let (from, to) = ((before * 8 + 5) / 6, bytes.len() * 8 / 6)
+            for alphabet in [std.enc.Base64.Standard, std.enc.Base64.UrlNoPad] { if to > from + SHORTEST { add_form(mut out, std.bytes.of_str(std.enc.base64_str(bytes, alphabet)[from..to])) } }
+        }
+    }
+    out.sort_by { a, b => b.len().cmp(a.len()) }
+    out
+}
+
+priv fn add_form(mut all: Vec<Vec<u8>>, form: Vec<u8>) { if !all.any({ x => x == form }) { all.push(form.clone()) } }
+
+priv fn percent(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        let is_plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if is_plain { out.push_char(std.text.Char(b.to_u32())) } else { out.push("%${std.text.ascii_upper_str(std.enc.hex_str([b]))}") }
+    }
+    out
+}
+
+/// One stream. `held` may be the start of a secret.
+priv struct Hider { priv forms: Vec<Vec<u8>>, priv held: Vec<u8> = [] }
+
+/// What can be written now of `more`.
+priv fn hidden_in(mut h: Hider, more: [u8]) -> Vec<u8> {
+    for b in more { h.held.push(b) }
+    let text = std.mem.replace<Vec<u8>>(mut h.held, [])
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let size: u64 = 0
+        let may_follow = false
+        for form in h.forms {
+            if text[at] != form[0] { continue }
+            let n = std.num.min(form.len(), text.len() - at)
+            let same: u64 = 1
+            while same < n && text[at + same] == form[same] { same += 1 }
+            if same < n { continue }
+            if n == form.len() { size = std.num.max(size, n) } else { may_follow = true }
+        }
+        if may_follow {
+            h.held = text.slice(at, text.len())
+            return out
+        }
+        if size > 0 {
+            for b in std.bytes.of_str(HIDDEN) { out.push(b) }
+            at += size
+        } else {
+            out.push(text[at])
+            at += 1
+        }
+    }
+    out
+}
+
+/// What is left when nothing follows: it only looked like the start of one.
+priv fn held_back(mut h: Hider) -> Vec<u8> {
+    let rest = std.mem.replace<Vec<u8>>(mut h.held, [])
+    if rest.is_empty() { return [] }
+    // A whole shorter form may be in it.
+    let forms = [f.clone() for f in h.forms if f.len() <= rest.len()]
+    let last = Hider { forms }
+    let out = hidden_in(mut last, rest)
+    for b in last.held { out.push(b) }
+    out
+}
