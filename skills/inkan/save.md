@@ -1,0 +1,47 @@
+# Save and change secrets
+
+
+```sh
+openssl rand -hex 32 | inkan insert atlas/signing-key --hint "Signs Atlas webhooks" --format "64 hex characters"
+inkan generate atlas/admin 32                  # a new password, which is not shown
+inkan insert atlas/postgres --env < .env       # several values of one secret, a NAME=value on each line
+```
+
+- Name it `service/what-it-is`, in lowercase with hyphens. Look with `inkan ls` first, because the same name changes what is there.
+- Values that are used together are one secret, such as a host, user and password. Others are separate.
+- Add `--hint` for what it is for and `--format` for what it looks like. Both are public, so never put a part of the value there.
+- A new secret is saved at once. A change waits for approval: `inkan insert atlas/postgres:PGPASSWORD` changes or adds one value.
+- After you save a `.env` file, ask before you delete it.
+- `inkan generate NAME --words 5` makes a password of words, for what a person has to type.
+
+## Logins, cards and notes
+
+A new entry is a secret unless you say `--kind login`, `card` or `note`. `--username` or `--url` makes it a login.
+
+```sh
+inkan generate github --username mika --url github.com
+inkan insert github:otp < totp-uri             # a one-time code, which `inkan otp github` prints
+inkan insert github:note < note.txt
+inkan insert github:"Backup email" --visible   # a field of its own. Apps hide it without --visible
+```
+
+| Kind | Fields |
+| --- | --- |
+| login | `password`, `otp`, `note` |
+| card | `number`, `holder`, `expiry`, `cvv`, `note` |
+| note | `note` |
+
+## Change what is public
+
+Names, titles, usernames, websites, tags and hints change without the value. This asks the user.
+
+```sh
+inkan edit stripe/key --title "Stripe" --hint "Live key of the shop"
+inkan edit stripe/key --rename stripe/live     # its variable is then STRIPE_LIVE
+inkan edit atlas/postgres --remove PGHOST      # takes a field away
+```
+
+- An empty text clears: `--hint ""`. `--url` and `--tag` replace all that were there, and can be repeated.
+- Look for a name in scripts before you rename it.
+
+For more than one entry, use [JSON](json.md): it is one approval.
