@@ -108,10 +108,13 @@ await Promise.all([
 ])
 await cp(`${here}/public`, dist, { recursive: true })
 await cp(`${here}/icons`, `${dist}/icons`, { recursive: true })
+// The same icons as in the other apps.
 await Promise.all(
-  ['search', 'settings'].map(name =>
-    cp(`${here}/../../icons/line/${name}.svg`, `${dist}/icons/${name}.svg`),
-  ),
+  [
+    ...['search', 'secrets', 'settings'].map(name => `icons/line/${name}.svg`),
+    ...['card', 'note', 'vault'].map(name => `apps/ios/icons/line/${name}.svg`),
+    ...['generator', 'star'].map(name => `apps/mac/icons/${name}.svg`),
+  ].map(file => cp(`${here}/../../${file}`, `${dist}/icons/${file.split('/').at(-1)}`)),
 )
 await cp(`${here}/src/popup/popup.html`, `${dist}/popup.html`)
 await cp(`${here}/src/popup/popup.css`, `${dist}/popup.css`)

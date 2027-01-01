@@ -28,6 +28,8 @@ export const Model = Schema.Struct({
   /** The entry that shows, or that the form changes. Empty for a new one. */
   id: Schema.String,
   search: Schema.String,
+  /** The kind of entries that the list shows, or empty for all. */
+  kind: Schema.String,
   address: Schema.String,
   pin: Schema.String,
   draft: Draft,
@@ -64,6 +66,7 @@ export const Message = UiSchema.TaggedEnum({
   Answered: { ask: Schema.String, view: Schema.NullOr(View) },
   Opened: { page: Page, id: Schema.String },
   Searched: { value: Schema.String },
+  Picked: { kind: Schema.String },
   TypedAddress: { value: Schema.String },
   TypedPin: { value: Schema.String },
   Drafted: {

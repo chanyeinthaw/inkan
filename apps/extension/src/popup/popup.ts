@@ -11,6 +11,7 @@ const START: Model = {
   page: 'list',
   id: '',
   search: '',
+  kind: '',
   address: '',
   pin: '',
   draft: EMPTY,
@@ -159,6 +160,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       return page === 'generator' ? $.set(next).run(generate(next)) : $.set(next)
     },
     Searched: ($, { value }) => $.evolve({ search: value }),
+    Picked: ($, { kind }) => $.evolve({ kind }),
     TypedAddress: ($, { value }) => $.evolve({ address: value, error: null }),
     TypedPin: ($, { value }) => {
       const pin = value.replaceAll(/\D/g, '').slice(0, 6)
