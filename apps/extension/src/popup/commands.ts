@@ -87,3 +87,25 @@ export const Close = Command.make('popup/Close', {}, () =>
     return Message.Ticked()
   }),
 )
+
+const KEY = 'view'
+
+/** Keeps what everybody may see of the vault while the browser runs, so that the next popup opens with it. */
+export const Remember = Command.make('popup/Remember', { args: { view: View } }, ({ view }) =>
+  Effect.promise(() =>
+    chrome.storage.session.set({ [KEY]: { ...view, value: null, error: null, asking: null } }),
+  ).pipe(Effect.as(Message.Ignored())),
+)
+
+export const Recall = Command.make('popup/Recall', {}, () =>
+  Effect.promise(() => chrome.storage.session.get(KEY)).pipe(
+    Effect.map(kept => Message.Remembered({ view: Option.getOrNull(decode(kept[KEY])) })),
+  ),
+)
+
+/** Opens this same popup as a page with more room. */
+export const OpenTab = Command.make('popup/OpenTab', {}, () =>
+  Effect.promise(() => chrome.tabs.create({ url: chrome.runtime.getURL('popup.html#page') })).pipe(
+    Effect.as(Message.Ignored()),
+  ),
+)

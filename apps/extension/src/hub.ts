@@ -5,6 +5,8 @@
 import { Clock, Effect, Option } from 'effect'
 import { approveHere } from './bridge.ts'
 import {
+  type Device,
+  type Request,
   type Answered,
   Core,
   CoreError,
@@ -91,6 +93,26 @@ type Found =
   | Readonly<{ is: 'asking'; asking: Asking }>
   | Readonly<{ is: 'locked' }>
 
+/** An entry with the changes that everybody may see. */
+function withOpen(entry: Entry, fields: ReadonlyArray<Value>): Entry {
+  const now = new Map(fields.map(({ name, value }) => [name, value]))
+  const lines = (name: string, old: ReadonlyArray<string>) =>
+    now
+      .get(name)
+      ?.split('\n')
+      .filter(line => line !== '') ?? old
+  return {
+    ...entry,
+    title: now.get('title') ?? entry.title,
+    key: now.get('key') ?? entry.key,
+    username: now.get('username') ?? entry.username,
+    hint: now.get('hint') ?? entry.hint,
+    urls: lines('urls', entry.urls),
+    tags: lines('tags', entry.tags),
+    is_trashed: now.has('trashed') ? now.get('trashed') === '1' : entry.is_trashed,
+  }
+}
+
 export const makeHub = Effect.gen(function* () {
   const core = yield* Core
   const store = yield* Store
@@ -102,12 +124,19 @@ export const makeHub = Effect.gen(function* () {
     .pipe(Effect.orElseSucceed((): Status => ({ stage: 'new' })))
   let entries: ReadonlyArray<Entry> = []
   let made: ReadonlyArray<Past> = []
+  let trashed: ReadonlyArray<Entry> = []
+  let devices: ReadonlyArray<Device> = []
+  let requests: ReadonlyArray<Request> = []
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
   let isListening = false
   let isOffline = false
   let getting: View['getting'] = null
   let isAskingMac = false
+  /** What the last request to change something would write. */
+  let changes:
+    | Readonly<{ request: string; entry: string; fields: ReadonlyArray<Value> }>
+    | undefined
 
   const keep = (part: Partial<Session>) =>
     Effect.suspend(() => {
@@ -117,10 +146,10 @@ export const makeHub = Effect.gen(function* () {
 
   const refresh = Effect.gen(function* () {
     status = yield* core.call('status')
-    entries =
-      status.stage === 'ready'
-        ? (yield* core.call('entries')).entries.filter(entry => !entry.is_trashed)
-        : []
+    const all = status.stage === 'ready' ? (yield* core.call('entries')).entries : []
+    entries = all.filter(entry => !entry.is_trashed)
+    trashed = all.filter(entry => entry.is_trashed)
+    devices = status.stage === 'ready' ? (yield* core.call('devices')).devices : []
     known = new Map()
     made = status.stage === 'ready' ? (yield* core.call('generator.history')).items : []
   })
@@ -172,7 +201,7 @@ export const makeHub = Effect.gen(function* () {
     status.stage === 'ready' ? sync.pipe(Effect.ignore, Effect.forkIn(scope)) : Effect.void,
   )
 
-  const find = (id: string) => entries.find(entry => entry.id === id)
+  const find = (id: string) => [...entries, ...trashed].find(entry => entry.id === id)
 
   const matchesOf = Effect.fn('Hub.matchesOf')(function* (origin: string) {
     const kept = known.get(origin)
@@ -352,7 +381,16 @@ export const makeHub = Effect.gen(function* () {
       if (target !== null && entry !== undefined) yield* deliver(entry, grant.values, target)
       return
     }
-    if (answer.state === 'approved') yield* refresh
+    if (answer.state === 'approved' && changes?.request === asking.request) {
+      // It shows at once. The written change comes with the next sync, which the primary tells of.
+      const { entry: id, fields } = changes
+      const all = [...entries, ...trashed].map(entry =>
+        entry.id === id ? withOpen(entry, fields) : entry,
+      )
+      entries = all.filter(entry => !entry.is_trashed)
+      trashed = all.filter(entry => entry.is_trashed)
+      known = new Map()
+    }
     yield* end(asking, answer.state === 'revoked' ? 'denied' : answer.state)
     if (target !== null && answer.state !== 'approved') {
       const message = answer.state === 'expired' ? 'Nobody answered' : 'Denied'
@@ -518,7 +556,8 @@ export const makeHub = Effect.gen(function* () {
     site: string,
   ) {
     const { request } = yield* core.call('ask.write', { id: entry.id, fields, site })
-    yield* begin({
+    changes = { request, entry: entry.id, fields }
+    const asking = yield* begin({
       want: 'write',
       entry: entry.id,
       title: entry.title,
@@ -527,6 +566,7 @@ export const makeHub = Effect.gen(function* () {
       target: null,
       pin: '',
     })
+    yield* approveOnMac(asking, true)
   })
 
   const add = Effect.fn('Hub.add')(function* (fields: ReadonlyArray<Value>) {
@@ -667,6 +707,7 @@ export const makeHub = Effect.gen(function* () {
     name: string,
     host: string,
     isApproval: boolean,
+    isRaw: boolean,
   ) {
     const entry = find(id)
     if (entry === undefined) return null
@@ -674,7 +715,7 @@ export const makeHub = Effect.gen(function* () {
     if (found.is !== 'values') return null
     const value = valueOf(found.values, name) ?? null
     yield* use(id)
-    return name === 'otp' && value !== null ? yield* codeOf(value) : value
+    return name === 'otp' && value !== null && !isRaw ? yield* codeOf(value) : value
   })
 
   const forget = Effect.gen(function* () {
@@ -718,7 +759,20 @@ export const makeHub = Effect.gen(function* () {
         yield* turnOnPin(ask.pin)
         return null
       case 'read':
-        return yield* read(ask.id, ask.name, host, ask.is_approval)
+        return yield* read(ask.id, ask.name, host, ask.is_approval, ask.is_raw)
+      case 'code': {
+        const { code, seconds_left } = yield* core.call('otp.code', { address: ask.address })
+        return `${code} ${seconds_left}`
+      }
+      case 'sync':
+        yield* sync
+        yield* refresh
+        return null
+      case 'requests': {
+        const { waiting, cached: kept, past } = yield* core.call('requests')
+        requests = [...waiting, ...kept, ...past]
+        return null
+      }
       case 'generate': {
         const { ask: _, page: _page, ...options } = ask
         return (yield* core.call('generate', options)).password
@@ -775,7 +829,9 @@ export const makeHub = Effect.gen(function* () {
       joining: session.joining,
       getting,
       is_offline: isOffline,
-      entries,
+      entries: [...entries, ...trashed],
+      devices,
+      requests,
       matches,
       made,
       pin: !isPinSet ? 'off' : session.keys === null ? 'locked' : 'open',

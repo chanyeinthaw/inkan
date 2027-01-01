@@ -173,7 +173,7 @@ struct CopyButton: View {
     var body: some View {
         RowButton("Copy \(label)", isDone ? "check" : "copy") {
             action.run {
-                copy(try await value())
+                copyText(try await value())
                 (isDone, copies) = (true, copies + 1)
             }
         }

@@ -11,7 +11,7 @@ struct VaultPlace: View {
 
     var body: some View {
         Pages(place: .vault) {
-            ScrollView { EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair }) }
+            EntryList(entries: vault.entries.found(search).filter { kind == nil || $0.kind == kind || kind == .secret && $0.kind == .pair })
                 .refreshable { await vault.pull() }
                 // What is on top is solid, with a line under it.
                 .scrollEdgeEffectHidden(true, for: .top)
@@ -63,15 +63,90 @@ struct VaultPlace: View {
 
 extension EntryKind: Identifiable { var id: Self { self } }
 
+/// Entries, with what people do most behind a swipe, and everything behind a long press.
 struct EntryList: View {
+    private struct Editing: Identifiable { let entry: Entry, values: [String: String]; var id: String { entry.id } }
+
     let entries: [Entry]
+    @Environment(Vault.self) private var vault
+    @Environment(\.openURL) private var openURL
+    @State private var editing: Editing?
+    @State private var copies = 0
+    @State private var action = Action()
 
     var body: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(entries) { entry in NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry) } }
+        List(entries) { entry in
+            NavigationLink(value: Navigator.Page.entry(entry.id)) { EntryRow(entry: entry) }
+                .buttonStyle(.plain)
+                .navigationLinkIndicatorVisibility(.hidden)
+                .listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .swipeActions(edge: .leading) {
+                    if vault.keys.isHere, let main = entry.main { button("Copy \(fieldName(main))", "copy") { copy(entry, main) }.tint(Color.swipe) }
+                    if let page = entry.page { button("Open Website", "globe") { openURL(page) }.tint(.gray) }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if vault.keys.isHere {
+                        button("Move to Trash", "trash", role: .destructive) { trash(entry) }
+                        Button("Edit") { edit(entry) }.tint(.gray)
+                    }
+                }
+                .contextMenu { menu(entry) }
         }
-        .buttonStyle(.plain)
+        .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0)
         .overlay(alignment: .top) { if entries.isEmpty { Text("No Entries").foregroundStyle(.secondary).padding(.top, 60) } }
+        .sheet(item: $editing) { EntryForm(entry: $0.entry, values: $0.values) }
+        .sensoryFeedback(.success, trigger: copies)
+        .acting(action)
+    }
+
+    @ViewBuilder private func menu(_ entry: Entry) -> some View {
+        Section {
+            if vault.keys.isHere { ForEach(entry.copied, id: \.self) { field in button("Copy \(fieldName(field))", "copy") { copy(entry, field) } } }
+            if !entry.username.isEmpty { button("Copy Username", "copy") { copyText(entry.username); copies += 1 } }
+            if !entry.key.isEmpty { button("Copy Key", "copy") { copyText(entry.key); copies += 1 } }
+            if let page = entry.page { button("Open Website", "globe") { openURL(page) } }
+        }
+        if vault.keys.isHere {
+            Section { button("Edit", "note") { edit(entry) } }
+            Section { button("Move to Trash", "trash", role: .destructive) { trash(entry) } }
+        }
+    }
+
+    private func button(_ name: String, _ icon: String, role: ButtonRole? = nil, _ work: @escaping () -> Void) -> some View {
+        Button(name, image: ImageResource(name: "line-\(icon)", bundle: .main), role: role, action: work)
+    }
+
+    /// Copies an encrypted field, after Face ID. Of a one-time code it copies the code of now.
+    private func copy(_ entry: Entry, _ field: String) {
+        action.run {
+            let value = try await vault.read(entry.id, [field], reason: "Copy \(fieldName(field))")[field] ?? ""
+            copyText(field == "otp" ? try await vault.core.code(value).code : value)
+            copies += 1
+        }
+    }
+
+    private func edit(_ entry: Entry) {
+        action.run {
+            let names = entry.fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+            editing = Editing(entry: entry, values: names.isEmpty ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
+        }
+    }
+
+    private func trash(_ entry: Entry) { vault.act { $0.entry(entry.id) { $0.isTrashed = true } } _: { try await $0.trash(entry.id) } }
+}
+
+extension Entry {
+    /// What people copy of it, the most wanted first.
+    var copied: [String] {
+        let names = fields.filter { $0.isSealed && !$0.name.hasPrefix("file:") }.map(\.name)
+        return ["password", "value", "number", "otp", "cvv"].filter(names.contains) + names.filter { $0.hasPrefix("part:") }.sorted()
+    }
+    var main: String? { copied.first ?? (fields.contains { $0.name == "note" && $0.isSealed } ? "note" : nil) }
+
+    /// Its first website, as an address to open.
+    var page: URL? {
+        guard let url = urls.first?.replacing(/^(host|exact|never):/, with: "") else { return nil }
+        return URL(string: url.contains("://") ? url : "https://\(url)").flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil }
     }
 }
 

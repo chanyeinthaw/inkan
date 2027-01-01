@@ -1,6 +1,6 @@
 /** What the parts of the extension say to each other. */
 import { Schema } from 'effect'
-import { Entry, Past, Progress, Value } from './core/core.ts'
+import { Device, Entry, Past, Progress, Request, Value } from './core/core.ts'
 
 /** Which kinds of fields a page shows. */
 const Wants = Schema.Struct({
@@ -86,7 +86,17 @@ const plain = Schema.Array(Value)
 
 export const PopupAsk = Schema.Union([
   Schema.Struct({
-    ask: Schema.Literals(['open', 'look', 'forget', 'cancel', 'lock', 'unpin', 'clear']),
+    ask: Schema.Literals([
+      'open',
+      'look',
+      'forget',
+      'cancel',
+      'lock',
+      'unpin',
+      'clear',
+      'sync',
+      'requests',
+    ]),
     page: Schema.String,
   }),
   Schema.Struct({ ask: Schema.Literal('join'), page: Schema.String, url: Schema.String }),
@@ -98,7 +108,11 @@ export const PopupAsk = Schema.Union([
     name: Schema.String,
     /** Asks the owner although a PIN is set. */
     is_approval: Schema.Boolean,
+    /** Of a one-time code its address instead, which makes the codes that follow too. */
+    is_raw: Schema.Boolean,
   }),
+  /** The code of an address now, and its seconds left. */
+  Schema.Struct({ ask: Schema.Literal('code'), page: Schema.String, address: Schema.String }),
   Schema.Struct({
     ask: Schema.Literal('generate'),
     page: Schema.String,
@@ -149,7 +163,10 @@ export const View = Schema.Struct({
   /** The vault on its way. `is_stuck` when the last try failed. */
   getting: Schema.NullOr(Schema.Struct({ progress: Progress, is_stuck: Schema.Boolean })),
   is_offline: Schema.Boolean,
+  /** Those in the trash too. */
   entries: Schema.Array(Entry),
+  devices: Schema.Array(Device),
+  requests: Schema.Array(Request),
   matches: Schema.Array(Schema.String),
   pin: Schema.Literals(['off', 'locked', 'open']),
   asking: Schema.NullOr(

@@ -11,7 +11,6 @@ pub struct Draft {
     pub username: str = ""
     pub urls: Vec<str> = []
     pub tags: Vec<str> = []
-    pub is_favourite: bool = false
     /// What is encrypted, and custom fields.
     pub fields: Vec<vault.Plain> = []
     pub files: Vec<File> = []
@@ -118,7 +117,7 @@ pub fn Draft.texts(d: Draft, tag: str) -> Vec<vault.Text> {
     let out: Vec<vault.Text> = [vault.text_of("kind", d.kind, ""), vault.text_of("title", d.title, "")]
     let tags = [t.clone() for t in d.tags]
     if !tags.contains(tag) { tags.push(tag.clone()) }
-    for f in [("username", d.username.clone()), ("urls", std.text.join(d.urls, "\n")), ("tags", std.text.join(tags, "\n")), ("favourite", if d.is_favourite { "1" } else { "" })] {
+    for f in [("username", d.username.clone()), ("urls", std.text.join(d.urls, "\n")), ("tags", std.text.join(tags, "\n"))] {
         if !f.1.is_empty() { out.push(vault.text_of(f.0, f.1, "")) }
     }
     for f in d.fields { out.push(vault.text_of(f.name, f.value, f.kind)) }

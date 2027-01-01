@@ -6,15 +6,17 @@ struct MorePlace: View {
 
     var body: some View {
         Pages(place: .more) {
-            ScrollView {
+            Group {
                 if search.isEmpty {
-                    LazyVGrid(columns: [GridItem(spacing: 12), GridItem()], spacing: 12) {
-                        tile(.devices, "Devices", "devices")
-                        tile(.generator, "Generator", "generator")
-                        tile(.unattended, "Unattended", "server")
-                        tile(.trash, "Trash", "trash")
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(spacing: 12), GridItem()], spacing: 12) {
+                            tile(.devices, "Devices", "devices")
+                            tile(.generator, "Generator", "generator")
+                            tile(.unattended, "Unattended", "server")
+                            tile(.trash, "Trash", "trash")
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 8)
                 } else { EntryList(entries: vault.entries.found(search)) }
             }
             .background(Color.page.ignoresSafeArea())

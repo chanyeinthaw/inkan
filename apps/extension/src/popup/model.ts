@@ -2,7 +2,19 @@ import { Schema } from 'effect'
 import { UiSchema } from 'effect/ui'
 import { PopupAsk, View } from '../wire.ts'
 
-const Page = Schema.Literals(['list', 'entry', 'form', 'generator', 'settings', 'pin', 'leave'])
+const Page = Schema.Literals([
+  'list',
+  'entry',
+  'form',
+  'generator',
+  'more',
+  'devices',
+  'approvals',
+  'trash',
+  'settings',
+  'pin',
+  'leave',
+])
 export type Page = typeof Page.Type
 
 /** What to do with a value once it is there, which may take an approval. */
@@ -10,17 +22,23 @@ export const Pending = Schema.Struct({
   id: Schema.String,
   /** The field to copy, or empty to fill the page. */
   name: Schema.String,
+  /** Shows it instead. */
+  is_show: Schema.Boolean,
 })
 export type Pending = typeof Pending.Type
 
-const Draft = Schema.Struct({
-  title: Schema.String,
-  username: Schema.String,
-  password: Schema.String,
-  url: Schema.String,
-})
+/** What is typed into the form, by field. */
+const Draft = Schema.Record(Schema.String, Schema.String)
 export type Draft = typeof Draft.Type
-export const EMPTY: Draft = { title: '', username: '', password: '', url: '' }
+
+/** A field of one's own in the form. `old` is its name in the entry, or empty for a new one. */
+const Extra = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(['text', 'hidden', 'boolean']),
+  value: Schema.String,
+  old: Schema.String,
+})
+export type Extra = typeof Extra.Type
 
 export const Model = Schema.Struct({
   view: Schema.NullOr(View),
@@ -33,6 +51,14 @@ export const Model = Schema.Struct({
   address: Schema.String,
   pin: Schema.String,
   draft: Draft,
+  extras: Schema.Array(Extra),
+  /** The kind of a new entry, and whether the choice of one is open. */
+  kindOfNew: Schema.String,
+  isChoosing: Schema.Boolean,
+  /** The values of the entry that show, for how many seconds more, and its code with the seconds left. */
+  values: Schema.Record(Schema.String, Schema.String),
+  seconds: Schema.Finite,
+  code: Schema.String,
   length: Schema.Finite,
   has_numbers: Schema.Boolean,
   has_symbols: Schema.Boolean,
@@ -69,10 +95,20 @@ export const Message = UiSchema.TaggedEnum({
   Picked: { kind: Schema.String },
   TypedAddress: { value: Schema.String },
   TypedPin: { value: Schema.String },
-  Drafted: {
-    name: Schema.Literals(['title', 'username', 'password', 'url']),
-    value: Schema.String,
+  Drafted: { name: Schema.String, value: Schema.String },
+  /** Changes the field of one's own at `at`. */
+  Extended: { at: Schema.Finite, extra: Schema.NullOr(Extra) },
+  Choosing: { is: Schema.Boolean },
+  ChoseKind: { kind: Schema.String },
+  /** The view from before, which shows until the background answers. */
+  Remembered: { view: Schema.NullOr(View) },
+  HidValue: { name: Schema.String },
+  Marked: {
+    id: Schema.String,
+    is: Schema.Boolean,
   },
+  OpenedTab: {},
+  Ignored: {},
   ChangedLength: { value: Schema.Finite },
   Toggled: {
     name: Schema.Literals([

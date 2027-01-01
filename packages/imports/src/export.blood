@@ -23,7 +23,6 @@ priv struct OutItem {
     priv type: u64
     priv name: str
     priv notes: Option<str>
-    priv favorite: bool
     priv fields: Vec<OutField>
     @std.Json(omit_empty) priv login: Option<OutLogin> = .None
     @std.Json(omit_empty) priv card: Option<OutCard> = .None
@@ -55,7 +54,7 @@ priv fn out_item(mut folders: Vec<OutFolder>, e: vault.Entry, values: Map<str, s
     }
     let kind = e.open("kind")
     let note = text_in(values, e.id, "note")
-    let item = OutItem { id: e.id.clone(), folderId: folder, type: match kind { "login" => 1, "card" => 3, _ => 2 }, name: e.open("title"), notes: if note.is_empty() { .None } else { .Some(note) }, favorite: e.open("favourite") == "1", fields: [] }
+    let item = OutItem { id: e.id.clone(), folderId: folder, type: match kind { "login" => 1, "card" => 3, _ => 2 }, name: e.open("title"), notes: if note.is_empty() { .None } else { .Some(note) }, fields: [] }
     let own: Vec<str> = match kind { "login" => ["password", "otp", "note"], "card" => ["holder", "number", "expiry", "cvv", "note"], _ => ["note"] }
     match kind {
         "login" => {

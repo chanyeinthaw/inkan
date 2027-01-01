@@ -111,10 +111,19 @@ await cp(`${here}/icons`, `${dist}/icons`, { recursive: true })
 // The same icons as in the other apps.
 await Promise.all(
   [
-    ...['search', 'secrets', 'settings'].map(name => `icons/line/${name}.svg`),
-    ...['card', 'note', 'vault'].map(name => `apps/ios/icons/line/${name}.svg`),
-    ...['generator', 'star'].map(name => `apps/mac/icons/${name}.svg`),
+    ...['more', 'search', 'secrets', 'settings'].map(name => `icons/line/${name}.svg`),
+    ...['card', 'eye', 'note', 'trash', 'vault'].map(name => `apps/ios/icons/line/${name}.svg`),
+    'apps/mac/icons/generator.svg',
   ].map(file => cp(`${here}/../../${file}`, `${dist}/icons/${file.split('/').at(-1)}`)),
+)
+await mkdir(`${dist}/icons/color`, { recursive: true })
+await Promise.all(
+  [
+    ...['attention', 'browser', 'devices', 'general', 'laptop', 'server'].map(
+      name => `icons/color/${name}.svg`,
+    ),
+    'apps/ios/icons/color/trash.svg',
+  ].map(file => cp(`${here}/../../${file}`, `${dist}/icons/color/${file.split('/').at(-1)}`)),
 )
 await cp(`${here}/src/popup/popup.html`, `${dist}/popup.html`)
 await cp(`${here}/src/popup/popup.css`, `${dist}/popup.css`)

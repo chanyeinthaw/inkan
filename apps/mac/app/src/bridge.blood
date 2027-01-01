@@ -88,13 +88,15 @@ priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { E
     let _ = sync.run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
     let r = approval.read_request(s, signed)?
     let is_browser = s.devices.get_view(r.device) is .Some(d) && d.kind == "extension"
-    if r.want != "read" || !is_browser { fail vault.problem("Only reading can be approved this way") }
+    if r.want == "vault" || !is_browser { fail vault.problem("This cannot be approved this way") }
     if r.at + approval.WAIT_MS < vault.now() { fail vault.problem("This request is too old") }
     // The list of requests needs no alert for it.
     tell(news, .Bridged { id: r.id.clone() })
     let a = ask_of(s, sync.Ticket { request: r.clone(), at: r.at, outcome: .Waiting })
-    let keys = keys_for(s, me, "give ${a.title} to ${a.device}${if r.site.is_empty() { "" } else { " for ${r.site}" }}")?
-    Reply { answer: .Some(approval.approve(mut s, me, keys, r, a.hours)?) }
+    let site = if r.site.is_empty() { "" } else { " for ${r.site}" }
+    let reason = if r.want == "write" { "let ${a.device} change ${changed_fields(r)} of ${a.title}" } else { "give ${a.title} to ${a.device}$site" }
+    let keys = keys_for(s, me, reason)?
+    Reply { answer: .Some(approval.approve(mut s, me, keys, r, if r.want == "write" { 0 } else { a.hours })?) }
 }
 
 /// The primary learns of the answer too, so that it shows on all devices and can be revoked there.
@@ -102,6 +104,8 @@ priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) n
     try { provide { host.Sqlite(path, false), db.Log } {
         let s = vault.load()?
         let me = need_me()?
+        // What was approved to be written goes first.
+        let _ = sync.run(mut s, me)?
         let _ = sync.call<sync.Carried, sync.Empty>(mut s, me, "answer", sync.Carried { signed: signed.clone() })?
         tell_asks(news, mut s, me)?
     } } catch {

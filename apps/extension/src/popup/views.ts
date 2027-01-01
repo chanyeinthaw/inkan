@@ -3,7 +3,8 @@ import type { Html } from 'effect/ui/html'
 import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
 import { siteOf, type View } from '../wire.ts'
-import { type Draft, Message, type Model, type Page } from './model.ts'
+import { formOf, kindName, KINDS as NEW } from './form.ts'
+import { type Extra, Message, type Model, type Page } from './model.ts'
 
 type H = Html.H<Message>
 type Name =
@@ -12,14 +13,16 @@ type Name =
   | 'check'
   | 'copy'
   | 'edit'
+  | 'eye'
   | 'generator'
+  | 'more'
   | 'note'
   | 'plus'
   | 'refresh'
   | 'search'
   | 'secrets'
   | 'settings'
-  | 'star'
+  | 'trash'
   | 'vault'
   | 'x'
 
@@ -70,7 +73,7 @@ const bar = (h: H, title: string, left: Side, right: Side = null) =>
 const PLACES = [
   ['list', 'vault', 'Vault'],
   ['generator', 'generator', 'Generator'],
-  ['settings', 'settings', 'Settings'],
+  ['more', 'more', 'More'],
 ] as const
 
 const places = (h: H, now: (typeof PLACES)[number][0]) =>
@@ -110,14 +113,23 @@ const input = (
   type: 'text' | 'url' | 'password',
   value: string,
   onTyped: (value: string) => Message,
+  { hint = '', isLong = false }: Readonly<{ hint?: string; isLong?: boolean }> = {},
 ) =>
-  h.label.class('field').children(
-    h.span.children(label),
-    h.input
-      .attrs({ type, autocomplete: 'off', spellcheck: 'false' })
-      .value(value)
-      .on('input', typed => onTyped(typed.value)),
-  )
+  h.label
+    .key(label)
+    .class('field', isLong && 'tall')
+    .children(
+      h.span.children(label),
+      isLong
+        ? h.textarea
+            .attrs({ rows: '3', autocomplete: 'off', spellcheck: 'false', placeholder: hint })
+            .value(value)
+            .on('input', typed => onTyped(typed.value))
+        : h.input
+            .attrs({ type, autocomplete: 'off', spellcheck: 'false', placeholder: hint })
+            .value(value)
+            .on('input', typed => onTyped(typed.value)),
+    )
 
 // ---- Joining ----
 
@@ -165,7 +177,7 @@ const joiningView = (h: H, model: Model, view: View) => {
       h.button
         .attrs({ type: 'button' })
         .class('no')
-        .on('click', Message.Chose({ what: { id: '', name: 'link' } }))
+        .on('click', Message.Chose({ what: { id: '', name: 'link', is_show: false } }))
         .children(model.copied === 'link' ? 'Copied' : 'Copy link'),
       problem(h, model),
     ),
@@ -199,21 +211,25 @@ const gettingView = (h: H, { progress, is_stuck }: NonNullable<View['getting']>)
 
 // ---- Entries ----
 
+/** What a row says under its title. */
+const aboutOf = ({ username, key, hint, fields, kind }: Entry) =>
+  username || key || hint || fields.find(({ name }) => name === 'number')?.open || kindName(kind)
+
 const about = (h: H, entry: Entry) =>
   h.span
     .class('grow')
     .children(
       h.span.class('t').children(entry.title),
-      entry.username === '' ? null : h.span.class('s').children(entry.username),
+      aboutOf(entry) === '' ? null : h.span.class('s').children(aboutOf(entry)),
       entry.added_by === undefined
         ? null
         : h.span.class('s', 'warn').children(`Added by ${entry.added_by}`),
     )
 
-const isFavourite = ({ fields }: Entry) =>
-  fields.some(({ name, open: value }) => name === 'favourite' && value === '1')
-
 const COLORS = 6
+
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const TIME = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 
 /** An entry's picture, as on the iPhone: the icon of its website, a letter, or what kind it is. */
 const tile = (h: H, model: Model, entry: Entry) => {
@@ -243,11 +259,13 @@ const row = (h: H, model: Model, entry: Entry, isMatch: boolean) =>
         .on('click', open('entry', entry.id))
         .children(tile(h, model, entry), about(h, entry)),
       entry.is_unsent ? h.span.attrs({ title: 'Not sent yet' }).class('up').children('↑') : null,
-      isFavourite(entry)
-        ? h.span.attrs({ title: 'Favourite' }).class('star').children(icon(h, 'star'))
-        : null,
       isMatch
-        ? button(h, 'Fill', 'fill', Message.Chose({ what: { id: entry.id, name: '' } }))
+        ? button(
+            h,
+            'Fill',
+            'fill',
+            Message.Chose({ what: { id: entry.id, name: '', is_show: false } }),
+          )
         : null,
     )
 
@@ -273,23 +291,36 @@ const kinds = (h: H, model: Model) =>
     ),
   )
 
+/** What can be new, under the button for it. */
+const newMenu = (h: H) =>
+  h.div
+    .class('over')
+    .on('click', Message.Choosing({ is: false }))
+    .children(
+      h.div
+        .class('menu')
+        .children(
+          NEW.map(([kind, label]) => button(h, label, 'choose', Message.ChoseKind({ kind }))),
+        ),
+    )
+
 const listView = (h: H, model: Model, view: View) => {
   const words = model.search.trim().toLowerCase()
   const found = view.entries
     .filter(
       entry =>
+        !entry.is_trashed &&
         isKind(entry, model.kind) &&
-        [entry.title, entry.username, ...entry.urls].some(text =>
-          text.toLowerCase().includes(words),
+        [entry.title, entry.username, entry.key, entry.hint, ...entry.tags, ...entry.urls].some(
+          text => text.toLowerCase().includes(words),
         ),
     )
-    .toSorted(
-      (a, b) => Number(isFavourite(b)) - Number(isFavourite(a)) || a.title.localeCompare(b.title),
-    )
+    .toSorted((a, b) => a.title.localeCompare(b.title))
   const matching = found.filter(({ id }) => view.matches.includes(id))
   const others = found.filter(({ id }) => !view.matches.includes(id))
   return h.main.children(
-    bar(h, 'Vault', null, [h, 'plus', 'New login', open('form')]),
+    bar(h, 'Vault', null, [h, 'plus', 'New', Message.Choosing({ is: !model.isChoosing })]),
+    model.isChoosing ? newMenu(h) : null,
     standing(h, view),
     kinds(h, model),
     problem(h, model),
@@ -327,7 +358,7 @@ const copyLine = (h: H, model: Model, id: string, name: string, label: string, t
     h.button
       .attrs({ type: 'button' })
       .class('line')
-      .on('click', Message.Chose({ what: { id, name } }))
+      .on('click', Message.Chose({ what: { id, name, is_show: false } }))
       .children(
         h.span.children(label),
         h.span.class('v', 't').children(text),
@@ -342,87 +373,406 @@ function saidOf(value: string | undefined) {
   return undefined
 }
 
-const entryView = (h: H, model: Model, view: View, entry: Entry) =>
-  h.main.children(
+const ORDER = ['holder', 'number', 'expiry', 'cvv', 'password', 'otp', 'value', 'note']
+
+/** An encrypted field: its value or dots, and buttons to show and copy it. */
+const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string | undefined) => {
+  const value = model.values[name]
+  const [code = '', left = ''] = model.code.split(' ')
+  const shown =
+    name === 'otp' && value !== undefined ? `${code.slice(0, 3)} ${code.slice(3)}` : value
+  const isLong =
+    shown !== undefined && name !== 'otp' && (shown.length > 22 || shown.includes('\n'))
+  return h.li
+    .key(name)
+    .class('sealed')
+    .children(
+      h.div
+        .class('line')
+        .children(
+          h.span.children(labelOf(name)),
+          h.span
+            .class('v', 't', shown !== undefined && 'mono')
+            .children(isLong ? '' : (shown ?? hint ?? '••••••••')),
+          name === 'otp' && value !== undefined ? h.span.class('left').children(left) : null,
+          iconButton(
+            h,
+            'eye',
+            value === undefined ? `Show ${labelOf(name)}` : `Hide ${labelOf(name)}`,
+            value === undefined
+              ? Message.Chose({ what: { id: entry.id, name, is_show: true } })
+              : Message.HidValue({ name }),
+          ),
+          iconButton(
+            h,
+            model.copied === name ? 'check' : 'copy',
+            `Copy ${labelOf(name)}`,
+            Message.Chose({ what: { id: entry.id, name, is_show: false } }),
+          ),
+        ),
+      isLong ? h.p.class('long', 'mono').children(shown) : null,
+    )
+}
+
+const fact = (h: H, label: string, value: string) =>
+  h.li
+    .key(label)
+    .class('line')
+    .children(h.span.children(label), h.span.class('v', 't').children(value))
+
+const agentsOf = ({ agents }: Entry, view: View) => {
+  if (agents.startsWith('cache:')) return `Ask, then cache ${agents.slice('cache:'.length)} h`
+  if (!agents.startsWith('unattended:')) return 'Ask'
+  const ids = agents.slice('unattended:'.length).split(',')
+  return `Unattended: ${ids.map(id => view.devices.find(device => device.id === id)?.name ?? 'Removed').join(', ')}`
+}
+
+const entryView = (h: H, model: Model, view: View, entry: Entry) => {
+  const sealed = entry.fields.filter(
+    ({ name, is_sealed }) => is_sealed && !name.startsWith('file:'),
+  )
+  const known = ORDER.flatMap(name => sealed.find(field => field.name === name) ?? [])
+  const others = sealed
+    .filter(({ name }) => !ORDER.includes(name))
+    .toSorted((one, other) => one.name.localeCompare(other.name))
+  const said = entry.fields.flatMap(({ name, open: value }) => {
+    const text = name.startsWith('x:') ? saidOf(value) : undefined
+    return text === undefined ? [] : [[labelOf(name), text] as const]
+  })
+  const brand = entry.fields.find(({ name }) => name === 'brand')?.open ?? ''
+  const hasMore = entry.urls.length > 0 || entry.tags.length > 0 || entry.files.length > 0
+  return h.main.children(
     bar(
       h,
       '',
-      [h, 'back', 'Back', open('list')],
-      entry.kind === 'login' ? [h, 'edit', 'Edit', open('form', entry.id)] : null,
+      [h, 'back', 'Back', open(entry.is_trashed ? 'trash' : 'list')],
+      entry.is_trashed ? null : [h, 'edit', 'Edit', open('form', entry.id)],
     ),
     problem(h, model),
     h.div.class('scroll', 'pad').children(
       h.div.class('head').children(tile(h, model, entry), h.h2.children(entry.title)),
-      h.ul.class('card').children(
-        entry.username === ''
-          ? null
-          : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
-        entry.fields
-          .filter(({ name, open: value, is_sealed }) =>
-            name.startsWith('x:') ? is_sealed || saidOf(value) !== undefined : is_sealed,
-          )
-          .map(({ name, open: hint }) => {
-            const said = name.startsWith('x:') ? saidOf(hint) : undefined
-            if (said !== undefined) {
-              return h.li
-                .key(name)
-                .class('line')
-                .children(h.span.children(labelOf(name)), h.span.class('v', 't').children(said))
-            }
-            const shown = name.startsWith('x:') ? undefined : hint
-            return copyLine(h, model, entry.id, name, labelOf(name), shown ?? '••••••••')
-          }),
-      ),
-      entry.added_by === undefined
-        ? null
-        : h.p.class('s', 'warn').children(`Added by ${entry.added_by}`),
       view.matches.includes(entry.id)
-        ? button(h, 'Fill', 'go', Message.Chose({ what: { id: entry.id, name: '' } }))
+        ? button(
+            h,
+            'Fill',
+            'go',
+            Message.Chose({ what: { id: entry.id, name: '', is_show: false } }),
+          )
         : null,
+      h.ul
+        .class('card')
+        .children(
+          entry.key === '' ? null : copyLine(h, model, entry.id, 'key', 'Key', entry.key),
+          entry.username === ''
+            ? null
+            : copyLine(h, model, entry.id, 'username', 'Username', entry.username),
+          brand === '' ? null : fact(h, 'Brand', brand),
+          ...[...known, ...others].map(({ name, open: hint }) =>
+            sealedLine(h, model, entry, name, name.startsWith('x:') ? undefined : hint),
+          ),
+          ...said.map(([label, value]) => fact(h, label, value)),
+        ),
+      hasMore
+        ? h.ul.class('card').children(
+            ...entry.urls.map(url => {
+              const address = url.replace(/^(host|exact|never):/, '')
+              const href = address.includes('://') ? address : `https://${address}`
+              return h.li
+                .key(url)
+                .class('line')
+                .children(
+                  h.span.children('Website'),
+                  /^https?:/.test(href)
+                    ? h.a
+                        .attrs({ href, target: '_blank', rel: 'noreferrer' })
+                        .class('v', 't')
+                        .children(address.replace(/^https?:\/\//, ''))
+                    : h.span.class('v', 't').children(address),
+                )
+            }),
+            entry.tags.length === 0 ? null : fact(h, 'Tags', entry.tags.join(', ')),
+            ...entry.files.map(({ name }) => fact(h, 'File', name)),
+          )
+        : null,
+      h.ul
+        .class('card')
+        .children(
+          entry.hint === '' ? null : fact(h, 'Hint', entry.hint),
+          entry.added_by === undefined ? null : fact(h, 'Added by', entry.added_by),
+          fact(h, 'Agents', agentsOf(entry, view)),
+          fact(h, 'Changed', WHEN.format(entry.changed_at)),
+        ),
+      h.div.class('card').children(
+        entry.is_trashed
+          ? button(h, 'Restore', 'line', Message.Marked({ id: entry.id, is: false }))
+          : h.button
+              .attrs({ type: 'button' })
+              .class('line', 'warn')
+              .on('click', Message.Marked({ id: entry.id, is: true }))
+              .children('Move to Trash'),
+      ),
     ),
   )
+}
 
-const drafted = (name: keyof Draft) => (value: string) => Message.Drafted({ name, value })
+const drafted = (name: string) => (value: string) => Message.Drafted({ name, value })
 
-const formView = (h: H, model: Model) => {
-  const { title, username, password, url } = model.draft
-  const isNew = model.id === ''
+const EXTRAS = [
+  ['text', 'Text'],
+  ['hidden', 'Hidden'],
+  ['boolean', 'Yes or no'],
+] as const
+
+/** A field of one's own: what it is called, its kind and its value. */
+const extraCard = (h: H, extra: Extra, at: number) => {
+  const change = (part: Partial<Extra>) => Message.Extended({ at, extra: { ...extra, ...part } })
+  return h.div
+    .key(`extra-${at}`)
+    .class('card')
+    .children(
+      h.div.class('with').children(
+        input(h, 'Name', 'text', extra.name, name => change({ name })),
+        iconButton(h, 'x', 'Remove', Message.Extended({ at, extra: null })),
+      ),
+      h.div
+        .class('choices')
+        .children(
+          EXTRAS.map(([kind, label]) =>
+            choice(h, label, extra.kind === kind, change({ kind, value: '' })),
+          ),
+        ),
+      extra.kind === 'boolean'
+        ? toggle(
+            h,
+            extra.name || 'Value',
+            extra.value === 'true',
+            change({ value: extra.value === 'true' ? 'false' : 'true' }),
+          )
+        : input(h, 'Value', 'text', extra.value, value => change({ value }), {
+            hint: extra.old === '' ? '' : 'Unchanged',
+          }),
+    )
+}
+
+const formView = (h: H, model: Model, view: View) => {
+  const entry = view.entries.find(({ id }) => id === model.id)
+  const kind = entry?.kind ?? model.kindOfNew
+  const isNew = entry === undefined
   return h.main.children(
-    bar(h, isNew ? 'New Login' : 'Edit', [
+    bar(
       h,
-      'back',
-      'Back',
-      isNew ? open('list') : open('entry', model.id),
-    ]),
+      isNew ? `New ${kindName(kind)}` : 'Edit',
+      [h, 'back', 'Back', isNew ? open('list') : open('entry', model.id)],
+      [h, 'check', isNew ? 'Save' : 'Ask to change', Message.Submitted()],
+    ),
     h.form
       .on('submit', Message.Submitted())
       .class('scroll', 'pad')
       .children(
-        h.div
-          .class('card')
-          .children(
-            input(h, 'Title', 'text', title, drafted('title')),
-            input(h, 'Username', 'text', username, drafted('username')),
-            h.div
-              .class('with')
-              .children(
-                input(
-                  h,
-                  isNew ? 'Password' : 'New password',
-                  'text',
-                  password,
-                  drafted('password'),
-                ),
-                iconButton(h, 'refresh', 'Generate a password', Message.UsedGenerated()),
-              ),
-            input(h, 'Website', 'text', url, drafted('url')),
-          ),
         problem(h, model),
+        h.div.class('card').children(
+          formOf(kind).map(({ name, label, isSealed, isLong, hint }) => {
+            const line = input(h, label, 'text', model.draft[name] ?? '', drafted(name), {
+              hint: isSealed && !isNew ? 'Unchanged' : (hint ?? ''),
+              isLong: isLong === true,
+            })
+            return name === 'password'
+              ? h.div
+                  .key(name)
+                  .class('with')
+                  .children(
+                    line,
+                    iconButton(h, 'refresh', 'Generate a password', Message.UsedGenerated()),
+                  )
+              : line
+          }),
+        ),
+        ...(kind === 'pair'
+          ? ['1', '2'].map(at =>
+              h.div
+                .key(`part-${at}`)
+                .class('card')
+                .children(
+                  isNew
+                    ? input(
+                        h,
+                        'Name',
+                        'text',
+                        model.draft[`part-name-${at}`] ?? '',
+                        drafted(`part-name-${at}`),
+                        { hint: at === '1' ? 'AWS_ACCESS_KEY_ID' : 'AWS_SECRET_ACCESS_KEY' },
+                      )
+                    : null,
+                  input(
+                    h,
+                    isNew ? 'Value' : (model.draft[`part-name-${at}`] ?? 'Value'),
+                    'text',
+                    model.draft[`part-${at}`] ?? '',
+                    drafted(`part-${at}`),
+                    { hint: isNew ? '' : 'Unchanged' },
+                  ),
+                ),
+            )
+          : []),
+        ...model.extras.map((extra, at) => extraCard(h, extra, at)),
+        button(
+          h,
+          'Add Field',
+          'no',
+          Message.Extended({
+            at: model.extras.length,
+            extra: { name: '', kind: 'text', value: '', old: '' },
+          }),
+        ),
         h.button
           .attrs({ type: 'submit' })
           .class('go')
-          .children(isNew ? 'Save' : 'Ask to change'),
+          .children(isNew ? 'Save' : 'Ask to Change'),
       ),
+  )
+}
+
+// ---- More ----
+
+const TILES = [
+  ['approvals', 'attention', 'Approvals'],
+  ['devices', 'devices', 'Devices'],
+  ['trash', 'trash', 'Trash'],
+  ['settings', 'general', 'Settings'],
+] as const
+
+const moreView = (h: H) =>
+  h.main.children(
+    bar(h, 'More', null),
+    h.div.class('scroll', 'pad').children(
+      h.div.class('tiles').children(
+        TILES.map(([page, name, label]) =>
+          h.button
+            .attrs({ type: 'button' })
+            .class('place-tile')
+            .on('click', open(page))
+            .children(
+              h.span.children(label),
+              h.img.attrs({ src: `icons/color/${name}.svg`, width: '30', height: '30', alt: '' }),
+            ),
+        ),
+      ),
+      h.div.class('card').children(button(h, 'Open in a Tab', 'line', Message.OpenedTab())),
+    ),
+    places(h, 'more'),
+  )
+
+const DEVICES = {
+  mac: ['laptop', 'Mac app'],
+  iphone: ['devices', 'iPhone app'],
+  cli: ['server', 'Command line'],
+  extension: ['browser', 'Browser extension'],
+} as const
+
+const devicesView = (h: H, view: View) =>
+  h.main.children(
+    bar(h, 'Devices', [h, 'back', 'Back', open('more')]),
+    h.div.class('scroll', 'pad').children(
+      h.ul.class('card').children(
+        view.devices
+          // The server of a Mac shows with the Mac.
+          .filter(device => device.kind !== 'cli' || device.twin === undefined)
+          .map(device => {
+            const [name, label] = DEVICES[device.kind]
+            const twin = view.devices.find(({ id }) => id === device.twin)
+            const server = twin ?? device
+            const role = device.is_this
+              ? 'This browser'
+              : server.is_primary
+                ? 'Primary'
+                : server.url === undefined
+                  ? ''
+                  : 'Standby'
+            const what = twin === undefined ? label : 'Mac app and server'
+            return h.li
+              .key(device.id)
+              .class('line', 'device')
+              .children(
+                h.img.attrs({ src: `icons/color/${name}.svg`, width: '28', height: '28', alt: '' }),
+                h.span
+                  .class('grow')
+                  .children(
+                    h.span.class('t').children(device.name),
+                    h.span.class('s').children(device.is_approver ? `${what} · Approves` : what),
+                  ),
+                role === '' ? null : h.span.class('role').children(role),
+              )
+          }),
+      ),
+    ),
+  )
+
+const STATES = {
+  waiting: 'Waiting',
+  approved: 'Approved',
+  denied: 'Denied',
+  revoked: 'Revoked',
+  expired: 'Nobody answered',
+} as const
+
+const approvalsView = (h: H, model: Model, view: View) =>
+  h.main.children(
+    bar(h, 'Approvals', [h, 'back', 'Back', open('more')]),
+    problem(h, model),
+    h.div.class('scroll', 'pad').children(
+      view.requests.length === 0
+        ? h.p.class('empty').children('No requests')
+        : h.ul.class('card').children(
+            view.requests.map(({ id, titles, device, want, state, until, at, answered_at }) => {
+              const isCached = until !== undefined && until > Date.now()
+              const title = want === 'vault' ? 'Turn on PIN' : titles.join(', ')
+              return h.li
+                .key(id)
+                .class('line', 'device')
+                .children(
+                  h.span
+                    .class('grow')
+                    .children(
+                      h.span.class('t').children(title),
+                      h.span
+                        .class('s')
+                        .children(
+                          `${want === 'write' ? 'Change' : 'Read'} · ${device} · ${WHEN.format(answered_at ?? at)}`,
+                        ),
+                    ),
+                  h.span
+                    .class('role')
+                    .children(isCached ? `Until ${TIME.format(until)}` : STATES[state]),
+                )
+            }),
+          ),
+    ),
+  )
+
+const trashView = (h: H, model: Model, view: View) => {
+  const gone = view.entries.filter(entry => entry.is_trashed)
+  return h.main.children(
+    bar(h, 'Trash', [h, 'back', 'Back', open('more')]),
+    problem(h, model),
+    h.div.class('scroll').children(
+      gone.length === 0
+        ? h.p.class('empty').children('The trash is empty')
+        : h.ul.children(
+            gone.map(entry =>
+              h.li
+                .key(entry.id)
+                .class('row')
+                .children(
+                  h.button
+                    .attrs({ type: 'button' })
+                    .class('entry')
+                    .on('click', open('entry', entry.id))
+                    .children(tile(h, model, entry), about(h, entry)),
+                  button(h, 'Restore', 'fill', Message.Marked({ id: entry.id, is: false })),
+                ),
+            ),
+          ),
+    ),
   )
 }
 
@@ -508,8 +858,6 @@ const phraseChoices = (h: H, model: Model) =>
       toggle(h, 'Number', model.has_number, Message.Toggled({ name: 'has_number' })),
     )
 
-const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-
 /** What was made and used. Only the PIN opens one, so without a PIN there is nothing to show. */
 const madeView = (h: H, model: Model, view: View) =>
   view.pin !== 'open' || view.made.length === 0
@@ -540,7 +888,7 @@ const madeView = (h: H, model: Model, view: View) =>
                       h,
                       model.copied === 'shown' ? 'check' : 'copy',
                       'Copy',
-                      Message.Chose({ what: { id: '', name: 'shown' } }),
+                      Message.Chose({ what: { id: '', name: 'shown', is_show: false } }),
                     ),
               )
           }),
@@ -587,7 +935,7 @@ const generatorView = (h: H, model: Model, view: View) => {
               h,
               model.copied === 'generated' ? 'Copied' : 'Copy',
               'go',
-              Message.Chose({ what: { id: '', name: 'generated' } }),
+              Message.Chose({ what: { id: '', name: 'generated', is_show: false } }),
             ),
             button(h, 'Regenerate', 'no', Message.UsedGenerated()),
           ),
@@ -616,7 +964,7 @@ const generatorView = (h: H, model: Model, view: View) => {
 const settingsView = (h: H, model: Model, view: View) => {
   const has = view.pin !== 'off'
   return h.main.children(
-    bar(h, 'Settings', null),
+    bar(h, 'Settings', [h, 'back', 'Back', open('more')]),
     problem(h, model),
     h.div.class('scroll', 'pad').children(
       h.div
@@ -632,6 +980,16 @@ const settingsView = (h: H, model: Model, view: View) => {
               h.span.class('v', 't').children(view.server.replace(/^https?:\/\//, '')),
             ),
         ),
+      h.div.class('card').children(
+        h.button
+          .attrs({ type: 'button' })
+          .class('line')
+          .on('click', Message.Asked({ what: { ask: 'sync', page: '' } }))
+          .children(
+            h.span.children('Sync now'),
+            h.span.class('v').children(view.is_offline ? 'Offline' : 'Synced'),
+          ),
+      ),
       h.div.class('card').children(
         toggle(
           h,
@@ -651,7 +1009,7 @@ const settingsView = (h: H, model: Model, view: View) => {
         h.button
           .attrs({ type: 'button' })
           .class('line')
-          .on('click', Message.Chose({ what: { id: '', name: 'log' } }))
+          .on('click', Message.Chose({ what: { id: '', name: 'log', is_show: false } }))
           .children(model.copied === 'log' ? 'Copied' : 'Copy log'),
         h.button
           .attrs({ type: 'button' })
@@ -660,7 +1018,6 @@ const settingsView = (h: H, model: Model, view: View) => {
           .children('Leave the vault'),
       ),
     ),
-    places(h, 'settings'),
   )
 }
 
@@ -774,7 +1131,15 @@ export const popupView = (h: H, model: Model) => {
     case 'generator':
       return generatorView(h, model, view)
     case 'form':
-      return formView(h, model)
+      return isLocked ? lockedView(h, model) : formView(h, model, view)
+    case 'more':
+      return moreView(h)
+    case 'devices':
+      return devicesView(h, view)
+    case 'approvals':
+      return approvalsView(h, model, view)
+    case 'trash':
+      return trashView(h, model, view)
     case 'entry': {
       const entry = view.entries.find(({ id }) => id === model.id)
       if (entry !== undefined && !isLocked) return entryView(h, model, view, entry)

@@ -71,7 +71,7 @@ priv fn entry_of(s: vault.State, e: vault.Entry, unsent: Set<str>) -> Entry {
         out.versions += f.versions.len()
         for v in f.versions { out.changed_at = std.num.max(out.changed_at, v.at) }
         if sync.file_note(e, name) is .Some(about) { out.files.push(EntryFile { id: name["file:".len()..].clone(), name: about.name.clone(), size: about.size }) }
-        if (vault.is_open_field(name) && !name.starts_with(vault.FORMAT) && name != "brand" && name != "favourite") || name.starts_with("file:") { continue }
+        if (vault.is_open_field(name) && !name.starts_with(vault.FORMAT) && name != "brand") || name.starts_with("file:") { continue }
         let .Some(v) = f.current() else { continue }
         // One that was emptied is not there anymore.
         if v.value.sealed.is_empty() && v.value.open == .Some("") { continue }

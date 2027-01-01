@@ -10,7 +10,7 @@ priv fn read_bitwarden(mut found: Found, j: Json, files: Vec<File>) fails { Unre
     for kind in ["folders", "collections"] { for f in j.at(kind).list() { names.insert(f.at("id").text(), f.at("name").text()) } }
     for i in j.at("items").list() {
         let type = i.at("type").text()
-        let d = Draft { kind: match type { "1" => "login", "3" => "card", _ => "note" }, title: i.at("name").text(), is_favourite: i.at("favorite").is_true() }
+        let d = Draft { kind: match type { "1" => "login", "3" => "card", _ => "note" }, title: i.at("name").text() }
         if names.get_view(i.at("folderId").text()) is .Some(name) { d.tag(name) }
         for id in i.at("collectionIds").list() { if names.get_view(id.text()) is .Some(name) { d.tag(name) } }
         match type {
@@ -104,7 +104,7 @@ priv fn read_1password(mut found: Found, j: Json, files: Vec<File>) {
             for i in v.at("items").list() {
                 let (about, details) = (i.at("overview"), i.at("details"))
                 let category = i.at("categoryUuid").text()
-                let d = Draft { kind: match category { "001" | "005" => "login", "002" => "card", "112" => "secret", _ => "note" }, title: about.at("title").text(), is_favourite: (std.text.parse_u64(i.at("favIndex").text()) ?? 0) > 0 }
+                let d = Draft { kind: match category { "001" | "005" => "login", "002" => "card", "112" => "secret", _ => "note" }, title: about.at("title").text() }
                 if vaults.len() > 1 { d.tag(v.at("attrs").at("name").text()) }
                 for t in about.at("tags").list() { d.tag(t.text()) }
                 if i.at("state").text() == "archived" { d.tag("archived") }
@@ -184,7 +184,7 @@ priv fn read_proton(mut found: Found, j: Json) {
             if i.at("state").text() == "2" { continue }
             let (data, c) = (i.at("data"), i.at("data").at("content"))
             let type = data.at("type").text()
-            let d = Draft { kind: match type { "login" => "login", "creditCard" => "card", _ => "note" }, title: data.at("metadata").at("name").text(), is_favourite: i.at("pinned").is_true() }
+            let d = Draft { kind: match type { "login" => "login", "creditCard" => "card", _ => "note" }, title: data.at("metadata").at("name").text() }
             if vaults.len() > 1 { d.tag(v.at("name").text()) }
             match type {
                 "login" => {

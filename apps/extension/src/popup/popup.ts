@@ -1,9 +1,10 @@
 import { Effect, Layer, Stream } from 'effect'
 import { Subscription } from 'effect/ui'
 import { BrowserHost, Html } from 'effect/ui/html'
-import type { Value } from '../core/core.ts'
-import { Ask, Close, Copy, Fill, Icons } from './commands.ts'
-import { EMPTY, Message, Model, type Pending } from './model.ts'
+import type { Entry, Value } from '../core/core.ts'
+import { Ask, Close, Copy, Fill, Icons, OpenTab, Recall, Remember } from './commands.ts'
+import { formOf } from './form.ts'
+import { type Extra, Message, Model, type Pending } from './model.ts'
 import { popupView } from './views.ts'
 
 const START: Model = {
@@ -14,7 +15,13 @@ const START: Model = {
   kind: '',
   address: '',
   pin: '',
-  draft: EMPTY,
+  draft: {},
+  extras: [],
+  kindOfNew: 'login',
+  isChoosing: false,
+  values: {},
+  seconds: 0,
+  code: '',
   length: 20,
   has_numbers: true,
   has_symbols: true,
@@ -63,7 +70,7 @@ const generate = (model: Model) => {
 const entryOf = (model: Model, id: string) => model.view?.entries.find(entry => entry.id === id)
 
 /** Copies what is known, and asks the background for the rest. */
-function pursue(model: Model, { id, name }: Pending) {
+function pursue(model: Model, { id, name, is_show }: Pending) {
   if (name === '') return Fill.make({ id, is_approval: model.isApproval })
   if (name === 'link') return Copy.make({ name, text: model.view?.joining?.link ?? '' })
   if (name === 'log') return Copy.make({ name, text: '' })
@@ -71,37 +78,110 @@ function pursue(model: Model, { id, name }: Pending) {
   if (name === 'shown') return Copy.make({ name, text: model.shown?.password ?? '' })
   const entry = entryOf(model, id)
   if (name === 'username') return Copy.make({ name, text: entry?.username ?? '' })
+  if (name === 'key') return Copy.make({ name, text: entry?.key ?? '' })
   const field = entry?.fields.find(kept => kept.name === name)
   return field?.is_sealed === false
     ? Copy.make({ name, text: field.open ?? '' })
-    : Ask.make({ what: { ask: 'read', page: '', id, name, is_approval: model.isApproval } })
+    : Ask.make({
+        what: { ask: 'read', page: '', id, name, is_approval: model.isApproval, is_raw: is_show },
+      })
 }
 
 /** The page's address without what follows its host. */
 const originOf = (model: Model) => (model.view?.host ? `https://${model.view.host}` : '')
 
-/** The form's fields that say something new. */
-function draftOf(model: Model): ReadonlyArray<Value> {
-  const { title, username, password, url } = model.draft
-  const entry = entryOf(model, model.id)
-  const all = [
-    { name: 'title', value: title.trim(), old: entry?.title },
-    { name: 'username', value: username, old: entry?.username },
-    { name: 'urls', value: url.trim(), old: entry?.urls.join('\n') },
-    { name: 'password', value: password, old: '' },
-  ]
-  return all
-    .filter(({ value, old }) => value !== (old ?? ''))
-    .map(({ name, value }) => ({ name, value }))
+const linesOf = (text: string, by: string) =>
+  text
+    .split(by)
+    .map(line => line.trim())
+    .filter(line => line !== '')
+    .join('\n')
+
+/** What the form says in the open about an entry now. */
+function openOf(entry: Entry | undefined): Record<string, string> {
+  if (entry === undefined) return {}
+  const { title, username, key, hint, urls, tags, fields } = entry
+  const brand = fields.find(({ name }) => name === 'brand')?.open ?? ''
+  return { title, username, key, hint, urls: urls.join('\n'), tags: tags.join(', '), brand }
 }
 
+const kindOfExtra = (open: string | undefined): Extra['kind'] =>
+  open?.startsWith('boolean:') ? 'boolean' : open === 'hidden' ? 'hidden' : 'text'
+
+const extrasOf = (entry: Entry | undefined): ReadonlyArray<Extra> =>
+  (entry?.fields ?? [])
+    .filter(({ name, open }) => name.startsWith('x:') && !open?.startsWith('linked:'))
+    .map(({ name, open }) => ({
+      name: name.slice(2),
+      old: name.slice(2),
+      kind: kindOfExtra(open),
+      value: open?.startsWith('boolean:') ? open.slice('boolean:'.length) : '',
+    }))
+
+/** The form's fields that say something new. An encrypted one that was left empty stays as it is. */
+function draftOf(model: Model): ReadonlyArray<Value> {
+  const entry = entryOf(model, model.id)
+  const before = openOf(entry)
+  const { draft, extras } = model
+  const changed = formOf(entry?.kind ?? model.kindOfNew)
+    .filter(({ name, isSealed }) => {
+      const now = draft[name] ?? ''
+      return isSealed ? now !== '' : now.trim() !== (before[name] ?? '')
+    })
+    .map(({ name }) => {
+      const now = draft[name] ?? ''
+      if (name === 'urls') return { name, value: linesOf(now, '\n') }
+      if (name === 'tags') return { name, value: linesOf(now, ',') }
+      return { name, value: now }
+    })
+  const own = extras.flatMap(({ name, kind, value, old }): ReadonlyArray<Value> => {
+    const clean = name.trim()
+    if (clean === '' || (value === '' && (old === '' || kind !== 'boolean'))) return []
+    return [{ name: `x:${clean}`, value, kind }]
+  })
+  const wasThere = extrasOf(entry)
+  const gone = wasThere
+    .filter(({ old }) => !extras.some(extra => extra.name.trim() === old))
+    .map(({ old }) => ({ name: `x:${old}`, value: '', kind: 'text' }))
+  const same = (one: Value) =>
+    wasThere.some(
+      extra =>
+        `x:${extra.old}` === one.name && extra.kind === 'boolean' && extra.value === one.value,
+    )
+  // A pair has two values with names of their own.
+  const parts = ['1', '2'].flatMap(at => {
+    const [name, value] = [draft[`part-name-${at}`]?.trim() ?? '', draft[`part-${at}`] ?? '']
+    return name === '' || value === '' ? [] : [{ name: `part:${name}`, value }]
+  })
+  return [...changed, ...parts, ...own.filter(one => !same(one)), ...gone]
+}
+
+const partsOf = (entry: Entry | undefined) =>
+  (entry?.fields ?? [])
+    .filter(({ name }) => name.startsWith('part:'))
+    .map(({ name }) => name.slice(5))
+
+const wait = { values: {}, seconds: 0, code: '' } as const
+
 const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).make({
-  init: $ => $.set(START).run(Ask.make({ what: { ask: 'open', page: '' } })),
+  init: $ => $.set(START).run(Recall.make(), Ask.make({ what: { ask: 'open', page: '' } })),
   subscriptions: () => [
     Subscription.make('look', Stream.tick('1 second').pipe(Stream.as(Message.Ticked()))),
   ],
   update: {
-    Ticked: $ => ($.model.page === 'list' ? $.run(look, Icons.make()) : $.run(look)),
+    Ticked: $ => {
+      const seconds = Math.max($.model.seconds - 1, 0)
+      // What was shown hides after half a minute.
+      const next = $.model.seconds === 0 ? $ : $.evolve(seconds === 0 ? wait : { seconds })
+      const address = seconds > 0 ? $.model.values['otp'] : undefined
+      if (address !== undefined) {
+        return next.run(look, Ask.make({ what: { ask: 'code', page: '', address } }))
+      }
+      return $.model.page === 'list' ? next.run(look, Icons.make()) : next.run(look)
+    },
+    Ignored: $ => $.model,
+    Remembered: ($, { view }) =>
+      $.model.view === null && view !== null ? $.evolve({ view }) : $.model,
     Asked: ($, { what }) => $.evolve({ error: null }).run(Ask.make({ what })),
     Answered: ($, { ask, view }) => {
       if (view === null) return $.model
@@ -116,46 +196,65 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
           ? $.set({ ...next, draft: { ...next.draft, password: view.value } })
           : $.set({ ...next, generated: view.value, copied: '' })
       }
+      if (ask === 'code') return $.set({ ...next, code: view.value ?? '' })
+      if (ask === 'read' && view.value !== null && pending?.is_show === true) {
+        const values = { ...next.values, [pending.name]: view.value }
+        const shown = { ...next, pending: null, values, seconds: 30 }
+        return pending.name === 'otp'
+          ? $.set(shown).run(Ask.make({ what: { ask: 'code', page: '', address: view.value } }))
+          : $.set(shown)
+      }
       if (ask === 'read' && view.value !== null && pending !== null) {
         return $.set({ ...next, pending: null }).run(
           Copy.make({ name: pending.name, text: view.value }),
         )
       }
       if (ask === 'add' && view.error === null)
-        return $.set({ ...next, page: 'list', draft: EMPTY })
+        return $.set({ ...next, page: 'list', draft: {}, extras: [] }).run(Remember.make({ view }))
       if (ask === 'pin')
         return $.set({ ...next, pin: '', page: view.error === null ? 'settings' : 'pin' })
       // Entered the PIN, or the approval came: what was wanted before goes on.
       const isUnlocked = ask === 'unlock' && view.pin === 'open'
       const isApproved = before?.state === 'waiting' && view.asking?.state === 'approved'
       if (ask === 'unlock') next.pin = ''
-      if (isApproved && view.asking?.want === 'write') return $.set({ ...next, page: 'entry' })
-      if (pending === null || !(isUnlocked || isApproved)) return $.set(next)
+      if (isApproved && view.asking?.want === 'write') {
+        const isGone = view.entries.find(entry => entry.id === next.id)?.is_trashed === true
+        return $.set({ ...next, page: isGone || next.page === 'trash' ? 'list' : 'entry' }).run(
+          Remember.make({ view }),
+        )
+      }
+      if (pending === null || !(isUnlocked || isApproved)) {
+        return ask === 'look' ? $.set(next) : $.set(next).run(Remember.make({ view }))
+      }
       // The background fills by itself once it may.
       if (isApproved && pending.name === '') return $.set(next).run(Close.make())
       return $.set(next).run(pursue(next, pending))
     },
     Opened: ($, { page, id }) => {
       const entry = entryOf($.model, id)
-      const draft =
+      const names = partsOf(entry)
+      const draft: Record<string, string> =
         entry === undefined
-          ? { ...EMPTY, title: $.model.view?.host ?? '', url: originOf($.model) }
-          : {
-              title: entry.title,
-              username: entry.username,
-              password: '',
-              url: entry.urls.join('\n'),
-            }
+          ? $.model.kindOfNew === 'login'
+            ? { title: $.model.view?.host ?? '', urls: originOf($.model) }
+            : {}
+          : { ...openOf(entry), 'part-name-1': names[0] ?? '', 'part-name-2': names[1] ?? '' }
       const next = {
         ...$.model,
         page,
         id,
         draft,
+        extras: page === 'form' ? extrasOf(entry) : [],
+        isChoosing: false,
+        ...wait,
         pin: '',
         copied: '',
         error: null,
         pending: null,
         shown: null,
+      }
+      if (page === 'approvals') {
+        return $.set(next).run(Ask.make({ what: { ask: 'requests', page: '' } }))
       }
       return page === 'generator' ? $.set(next).run(generate(next)) : $.set(next)
     },
@@ -169,6 +268,42 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       return pin.length === 6 ? next.run(Ask.make({ what: { ask, page: '', pin } })) : next
     },
     Drafted: ($, { name, value }) => $.evolve({ draft: { ...$.model.draft, [name]: value } }),
+    Extended: ($, { at, extra }) => {
+      const extras = [...$.model.extras]
+      if (extra === null) extras.splice(at, 1)
+      else extras[at] = extra
+      return $.evolve({ extras })
+    },
+    Choosing: ($, { is }) => $.evolve({ isChoosing: is }),
+    ChoseKind: ($, { kind }) => {
+      const draft: Record<string, string> =
+        kind === 'login' ? { title: $.model.view?.host ?? '', urls: originOf($.model) } : {}
+      return $.evolve({
+        kindOfNew: kind,
+        isChoosing: false,
+        page: 'form',
+        id: '',
+        draft,
+        extras: [],
+        error: null,
+      })
+    },
+    HidValue: ($, { name }) => {
+      const { [name]: _, ...values } = $.model.values
+      return $.evolve({ values, code: name === 'otp' ? '' : $.model.code })
+    },
+    Marked: ($, { id, is }) =>
+      $.evolve({ id, error: null }).run(
+        Ask.make({
+          what: {
+            ask: 'change',
+            page: '',
+            id,
+            fields: [{ name: 'trashed', value: is ? '1' : '' }],
+          },
+        }),
+      ),
+    OpenedTab: $ => $.run(OpenTab.make()),
     ChangedLength: ($, { value }) =>
       $.evolve({ length: value }).run(generate({ ...$.model, length: value })),
     Toggled: ($, { name }) => {
@@ -202,10 +337,16 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       return model.id === ''
         ? $.run(
             Ask.make({
-              what: { ask: 'add', page: '', fields: [{ name: 'kind', value: 'login' }, ...fields] },
+              what: {
+                ask: 'add',
+                page: '',
+                fields: [{ name: 'kind', value: model.kindOfNew }, ...fields],
+              },
             }),
           )
-        : $.run(Ask.make({ what: { ask: 'change', page: '', id: model.id, fields } }))
+        : fields.length === 0
+          ? $.evolve({ page: 'entry' })
+          : $.run(Ask.make({ what: { ask: 'change', page: '', id: model.id, fields } }))
     },
     Chose: ($, { what }) =>
       $.evolve({ pending: what, error: null, copied: '' }).run(pursue($.model, what)),
@@ -232,6 +373,9 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
   },
   view: (h, model) => popupView(h, model),
 })
+
+// In a tab of its own it has the room of a page.
+if (location.hash === '#page') document.body.classList.add('page')
 
 const root = document.querySelector('#root')
 if (root !== null) Effect.runFork(Layer.launch(BrowserHost.mount(Popup, {}, root)))

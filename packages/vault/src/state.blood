@@ -64,7 +64,7 @@ pub const PART: str = "part:"
 
 /// Everything that is stored in the open. The rest is encrypted.
 pub fn is_open_field(field: str) -> bool {
-    match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "agents" | "trashed" | "brand" | "favourite" => true, _ => field.starts_with(FORMAT) }
+    match field { "kind" | "title" | "key" | "username" | "hint" | "urls" | "tags" | "agents" | "trashed" | "brand" => true, _ => field.starts_with(FORMAT) }
 }
 
 /// Reads an item from elsewhere and checks that its author wrote it and may do so. It is not applied yet.

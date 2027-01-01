@@ -161,7 +161,7 @@ priv fn waiting_of(s: App) -> Vec<Ask> { [a.clone() for a in s.asks if a.is_wait
 
 priv fn rows_height(n: u64) -> f32 { if n == 0 { 0.0 } else { HEADING + std.num.min(n, MOST_ROWS).to_f64().to_f32() * ROW + 1.0 } }
 
-/// The entries that fit the search: favourites first, as in the list.
+/// The entries that fit the search: by title, as in the list.
 priv fn pop_entries(s: App) -> Vec<Item> {
     let words = std.text.ascii_lower_str(s.pop_search.trim())
     let out: Vec<Item> = []

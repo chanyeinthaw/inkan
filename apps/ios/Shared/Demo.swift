@@ -224,7 +224,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
 
     // MARK: Made-up data
 
-    private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags", "brand", "favourite"]
+    private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags", "brand"]
     private static let keys = Data("made-up keys".utf8).base64EncodedString()
     private static let phrase = "orbit velvet canoe amber ladder frost pigeon mellow anchor tunnel harvest quiz".split(separator: " ").map(String.init)
     private static let words = (phrase + "abandon ability able about above absent absorb acid across actor adapt banana barrel basket beach bicycle bridge cabin camera candle castle dolphin dragon eagle engine fabric falcon garden giraffe hammer island jacket jungle kitchen lady lake lamp laptop large later lemon magnet marble napkin ocean olive panda pencil rabbit river saddle salmon table ticket umbrella valley window zebra".split(separator: " ").map(String.init)).sorted()
@@ -291,7 +291,6 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         for (name, value, kind) in [("Security question", "Blue kettle", "hidden"), ("Region", "eu-west", "text"), ("Remember me", "true", "boolean"), ("Sign-in name", "username", "linked")] {
             set(Value(name: "x:\(name)", value: value, kind: kind), in: 0, device: "iPhone", at: .now)
         }
-        set(Value(name: "favourite", value: "1"), in: 0, device: "iPhone", at: .now)
         stored[0].entry.agents = .cache(8)
         let codes = Data("made-up-code-1\nmade-up-code-2\n".utf8)
         let file = Entry.File(id: Self.id(), name: "recovery-codes.txt", size: codes.count)

@@ -59,7 +59,7 @@ struct EntryForm: View {
         id = entry.id
         let formats = entry.fields.filter { $0.name.hasPrefix("format:") }.map { ($0.name, $0.open ?? "") }
         let open = ["title": entry.title, "key": entry.key, "username": entry.username, "urls": entry.urls.joined(separator: "\n"), "tags": entry.tags.joined(separator: "\n"),
-                    "favourite": entry.fields.first { $0.name == "favourite" }?.open ?? "", "brand": entry.fields.first { $0.name == "brand" }?.open ?? ""]
+                    "brand": entry.fields.first { $0.name == "brand" }?.open ?? ""]
         let was = values.merging(formats) { $1 }.merging(open) { $1 }
         before = was
         fields = was.merging(["tags": entry.tags.joined(separator: ", ")]) { $1 }
@@ -126,7 +126,6 @@ struct EntryForm: View {
                     ForEach($extras) { extraRow($0) }
                     Button { extras.append(Extra()) } label: { Line("Add Field", icon: "plus") }.buttonStyle(.plain)
                 }
-                Card { Toggle("Favourite", isOn: .init { self["favourite"] == "1" } set: { fields["favourite"] = $0 ? "1" : "" }).tint(.green).padding(.horizontal, 16).frame(minHeight: 50) }
             }
             .acting(action)
             .navigationTitle(id == nil ? "New \(kind.name)" : "Edit \(kind.name)").navigationBarTitleDisplayMode(.inline)
@@ -425,7 +424,7 @@ struct GeneratorPage: View {
     /// Copying is using, and what was used is kept in the history.
     private func use() {
         guard !made.isEmpty else { return }
-        copy(made)
+        copyText(made)
         copies += 1
         guard made != kept else { return }
         kept = made
@@ -463,7 +462,7 @@ struct GeneratorHistoryPage: View {
                             }
                             Spacer(minLength: 0)
                             if let word = shown[item.id] {
-                                RowButton("Copy", "copy") { copy(word) }
+                                RowButton("Copy", "copy") { copyText(word) }
                                 RowButton("Hide", "eye") { shown[item.id] = nil }
                             } else {
                                 RowButton("Show", "eye") { reveal(item) }

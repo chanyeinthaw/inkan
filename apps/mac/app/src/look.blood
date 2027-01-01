@@ -33,7 +33,6 @@ pub const I_PLUS: u32 = 0xf124
 pub const I_REFRESH: u32 = 0xf125
 pub const I_SORT: u32 = 0xf126
 pub const I_STAMP: u32 = 0xf127
-pub const I_STAR: u32 = 0xf128
 pub const I_TRASH: u32 = 0xf129
 pub const I_VAULT: u32 = 0xf12a
 pub const I_X: u32 = 0xf12b

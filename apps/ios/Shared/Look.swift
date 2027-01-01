@@ -30,6 +30,8 @@ extension Color {
     static let raised = either(.white, UIColor(red: 0.102, green: 0.102, blue: 0.11, alpha: 1))
     static let edge = either(UIColor(white: 0, alpha: 0.1), UIColor(white: 1, alpha: 0.13))
     static let fill = either(UIColor(red: 0.925, green: 0.925, blue: 0.933, alpha: 1), UIColor(red: 0.173, green: 0.173, blue: 0.184, alpha: 1))
+    /// Behind a swiped row, under a white icon.
+    static let swipe = either(UIColor(white: 0.08, alpha: 1), UIColor(white: 0.35, alpha: 1))
     /// Only for the seal and what waits for the owner.
     static let seal = either(UIColor(red: 0.835, green: 0.251, blue: 0.169, alpha: 1), UIColor(red: 0.886, green: 0.322, blue: 0.235, alpha: 1))
     static let link = either(UIColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1), UIColor(red: 0.357, green: 0.608, blue: 1, alpha: 1))
@@ -227,7 +229,6 @@ struct EntryRow: View {
             }
             Spacer(minLength: 0)
             if entry.isUnsent { Image(systemName: "arrow.up").font(.footnote).foregroundStyle(.tertiary).accessibilityLabel("Not sent yet") }
-            if entry.isFavourite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Favourite") }
             if !entry.conflicts.isEmpty { Circle().fill(Color.seal).frame(width: 9, height: 9).accessibilityLabel("Conflict") }
         }
         .padding(.horizontal, 18).padding(.vertical, 8)
@@ -260,17 +261,15 @@ extension Entry {
     /// What its row says under its title.
     var about: String { [username, key, hint, fields.first { $0.name == "number" }?.open ?? ""].first { !$0.isEmpty } ?? kind.name }
 
-    var isFavourite: Bool { fields.contains { $0.name == "favourite" && $0.open == "1" } }
-
     func matches(_ search: String) -> Bool {
         search.isEmpty || ([title, username, key, hint] + urls + tags).contains { $0.localizedStandardContains(search) }
     }
 }
 
 extension [Entry] {
-    /// Those that are not in the trash and fit the search: favourites first, then by title.
+    /// Those that are not in the trash and fit the search: by title.
     func found(_ search: String) -> [Entry] {
-        filter { !$0.isTrashed && $0.matches(search) }.sorted { $0.isFavourite == $1.isFavourite ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : $0.isFavourite }
+        filter { !$0.isTrashed && $0.matches(search) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 }
 

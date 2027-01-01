@@ -8,16 +8,27 @@ export class CoreError extends Schema.TaggedError<CoreError>()('CoreError', {
   message: Schema.String,
 }) {}
 
-export const Value = Schema.Struct({ name: Schema.String, value: Schema.String })
+/** `kind` is for a field of one's own: `text`, `hidden` or `boolean`. */
+export const Value = Schema.Struct({
+  name: Schema.String,
+  value: Schema.String,
+  kind: Schema.optional(Schema.String),
+})
 export type Value = typeof Value.Type
 
 export const Entry = Schema.Struct({
   id: Schema.String,
   kind: Schema.String,
   title: Schema.String,
+  /** The path that commands use. */
+  key: Schema.String,
   username: Schema.String,
+  hint: Schema.String,
   urls: Schema.Array(Schema.String),
+  tags: Schema.Array(Schema.String),
   agents: Schema.String,
+  changed_at: Schema.Finite,
+  files: Schema.Array(Schema.Struct({ name: Schema.String })),
   /** Who added it, while the owner has not changed it: it may imitate another login. */
   added_by: Schema.optional(Schema.String),
   is_trashed: Schema.Boolean,
@@ -35,6 +46,32 @@ export type Entry = typeof Entry.Type
 
 export const Past = Schema.Struct({ id: Schema.String, at: Schema.Finite })
 export type Past = typeof Past.Type
+
+export const Device = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(['mac', 'iphone', 'cli', 'extension']),
+  fingerprint: Schema.String,
+  is_approver: Schema.Boolean,
+  is_this: Schema.Boolean,
+  is_primary: Schema.Boolean,
+  url: Schema.optional(Schema.String),
+  twin: Schema.optional(Schema.String),
+})
+export type Device = typeof Device.Type
+
+/** Something that was asked of the owner, by this browser or, if it may approve, by any device. */
+export const Request = Schema.Struct({
+  id: Schema.String,
+  device: Schema.String,
+  at: Schema.Finite,
+  want: Schema.Literals(['read', 'write', 'vault']),
+  titles: Schema.Array(Schema.String),
+  state: Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired']),
+  until: Schema.optional(Schema.Finite),
+  answered_at: Schema.optional(Schema.Finite),
+})
+export type Request = typeof Request.Type
 
 /** How much of the vault is here. */
 export const Progress = Schema.Struct({ done: Schema.Finite, total: Schema.Finite })
@@ -73,6 +110,12 @@ const replies = {
   sync: Schema.Struct({ has_changed: Schema.Boolean, has_more: Schema.Boolean }),
   hear: Schema.Struct({ has_changed: Schema.Boolean }),
   entries: Schema.Struct({ entries: Schema.Array(Entry) }),
+  devices: Schema.Struct({ devices: Schema.Array(Device) }),
+  requests: Schema.Struct({
+    waiting: Schema.Array(Request),
+    cached: Schema.Array(Request),
+    past: Schema.Array(Request),
+  }),
   'entry.save': Schema.Struct({ id: Schema.String }),
   'entry.read': Schema.Struct({ values: Schema.Array(Value) }),
   match: Schema.Struct({ entries: Schema.Array(Schema.String) }),

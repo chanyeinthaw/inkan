@@ -16,8 +16,6 @@ pub struct Form {
     pub extras: Vec<Extra> = []
     /// Names of custom fields that were removed.
     pub gone: Vec<str> = []
-    pub is_favourite: bool = false
-    pub was_favourite: bool = false
     pub is_generating: bool = false
     pub options: logins.Options = logins.Options {}
     pub is_sliding: bool = false
@@ -43,7 +41,6 @@ pub enum FormMsg {
     ExtraSwitch { at: u64 }
     AddExtra
     DropExtra { at: u64 }
-    Favourite
     New { kind: str }
     Edit
     Type { name: str, text: str }
@@ -104,8 +101,7 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
     }
     s.shown = .None
     let urls = [u.trim().clone() for u in e.open("urls").lines() if !u.trim().is_empty()]
-    let is_favourite = e.open("favourite") == "1"
-    s.form = .Some(Form { id: s.selected.clone(), kind: kind.clone(), before: fields.clone(), fields, parts, urls: urls.clone(), before_urls: urls, extras, is_favourite, was_favourite: is_favourite })
+    s.form = .Some(Form { id: s.selected.clone(), kind: kind.clone(), before: fields.clone(), fields, parts, urls: urls.clone(), before_urls: urls, extras })
 }
 
 pub fn form_failed(mut s: App, message: str) {
@@ -185,7 +181,6 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
             if f.extras[at].old is .Some(o) { f.gone.push(o.0.clone()) }
             let _ = f.extras.try_remove(at)
         },
-        .Favourite => f.is_favourite = !f.is_favourite,
         .Numbers => {
             f.options.has_numbers = !f.options.has_numbers
             make_again(mut f)
@@ -218,7 +213,6 @@ priv fn form_save(mut s: App) {
     }
     let urls = [u.trim().clone() for u in f.urls if !u.trim().is_empty()]
     if urls != f.before_urls { changes.push(Change { name: "urls", value: std.text.join(urls, "\n") }) }
-    if f.is_favourite != f.was_favourite { changes.push(Change { name: "favourite", value: if f.is_favourite { "1" } else { "" } }) }
     extra_changes(mut f, mut changes)
     part_changes(mut f, mut changes)
     if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
@@ -332,12 +326,6 @@ pub fn form_draw(s: App, mut v: ui.View<Msg>, f: Form) {
             }
         }
         extras_draw(k, mut v, f)
-        card(k, mut v, "favourite") { mut v =>
-            row(k, mut v, "fav", true) { mut v =>
-                line_fill(mut v, "n", "Favourite", 13.0, SANS, k.ink)
-                toggle(k, mut v, "on", f.is_favourite, .Form { m: .Favourite })
-            }
-        }
     }
 }
 

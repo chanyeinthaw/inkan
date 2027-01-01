@@ -198,6 +198,6 @@ final class Vault {
 }
 
 /// Copies a value for this iPhone only, and for a minute.
-func copy(_ text: String) {
+func copyText(_ text: String) {
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(60)])
 }

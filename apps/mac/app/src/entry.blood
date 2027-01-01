@@ -38,7 +38,7 @@ pub fn fields_of(kind: str) -> Vec<str> {
 }
 
 /// Fields that have their own place on the page.
-priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "favourite" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
+priv fn is_placed(name: str) -> bool { name == "kind" || name == "title" || name == "agents" || name == "trashed" || name == "note" || name == "tags" || name.starts_with("file:") || name.starts_with(vault.FORMAT) }
 
 pub fn value_of(values: Vec<Change>, name: str) -> Option<str> {
     for c in values { if c.name == name { return .Some(c.value.clone()) } }

@@ -11,7 +11,6 @@ priv fn meaning(column: str) -> str {
         "note" | "notes" | "extra" | "comments" => "note",
         "totp" | "otpauth" | "login_totp" | "otpurl" | "otpsecret" => "otp",
         "folder" | "grouping" | "group" | "category" | "tags" | "vault" => "tag",
-        "fav" | "favorite" => "favourite",
         "type" => "type",
         "email" => "email",
         "fields" => "fields",
@@ -56,7 +55,6 @@ priv fn read_table(mut found: Found, file: str, rows: Vec<Vec<str>>) {
                 "note" => d.add_note(value),
                 "otp" => d.otp(value),
                 "tag" => for t in (if app == "1password" { value.split(";") } else { value.split("\n") }) { d.tag(t) },
-                "favourite" => d.is_favourite = value == "1" || std.text.lower(value) == "true",
                 "type" => type = value.clone(),
                 "email" => email = value.clone(),
                 // `name: value`, one per line.
