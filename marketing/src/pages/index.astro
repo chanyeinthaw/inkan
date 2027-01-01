@@ -1,6 +1,7 @@
 ---
 import '../styles.css'
 import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url'
+import Activity from '../components/Activity.astro'
 import ApprovalFlow from '../components/ApprovalFlow.astro'
 import Apps from '../components/Apps.astro'
 import Day from '../components/Day.astro'
@@ -54,6 +55,14 @@ const description = 'Approve a set of secrets for one task. Your agent can use t
         <Day />
       </section>
 
+      <section class="wrap">
+        <div class="intro">
+          <h2>See who opened what</h2>
+          <p>Activity lists the device, the command and the time. If a command prints a secret that it got from Inkan, the output hides it.</p>
+        </div>
+        <Activity />
+      </section>
+
       <section class="server">
         <div class="wrap">
           <div class="intro">
@@ -74,8 +83,8 @@ const description = 'Approve a set of secrets for one task. Your agent can use t
 
       <section class="wrap">
         <div class="intro">
-          <h2>Everyday logins</h2>
-          <p>Autofill in your browser. Look up passwords offline. Restore an older login.</p>
+          <h2>Everyday logins and passkeys</h2>
+          <p>Sign in with a password or a passkey in your browser. Look up passwords offline. Restore an older login. Health finds weak and reused passwords.</p>
         </div>
         <Apps />
       </section>
