@@ -35,7 +35,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 
 | Call | Input | Reply |
 | --- | --- | --- |
-| `status` | | `{ stage, device?, name?, url?, primary?, epoch }`. `stage` is `new`, `joining`, `ready` or `removed` |
+| `status` | | `{ stage, device?, name?, url?, primary?, epoch, synced_at }`. `synced_at` is when this device had the same as the primary last, or 0. `stage` is `new`, `joining`, `ready` or `removed` |
 | `forget` | | `{}`. Forgets a vault that this device was removed from, or stops joining one. `vault.create`, `vault.recover` and `join.start` do this too, unless the device is in a vault |
 | `keys.renew` | `keys` | `{ keys }`. When `status` has a higher `epoch` than when the app kept its keys, the phrase was changed on another device: open the old keys, renew them and keep the new ones |
 | `phrase.new` | | `{ words: [12] }` |
@@ -53,7 +53,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `sync` ⇅ | | `{ has_changed, has_more, progress }`. Takes one page: call it again while `has_more` |
 | `wait` ⇅ | | `{ has_changed }`, once the primary tells of a change, or after 10 minutes. Syncs too. New requests and devices that want to join are changes as well |
 | `hear` ⇅ | | The same without the sync, for an app that waits beside its other calls |
-| `entries` | | `{ entries: [Entry] }`, with trash |
+| `entries` | | `{ entries: [Entry] }`, with trash. `is_unsent` marks those with changes that only this device has |
 | `entry.save` | `id?`, `fields: [{ name, value }]` | `{ id }`. Without `id` it makes an entry, which needs `kind` and `title`. Only an approver may change one: the extension uses `ask.write` |
 | `entry.read` | `id`, `names`, `version?`, `keys` | `{ values: [{ name, value }] }` |
 | `entry.trash`, `entry.untrash`, `entry.erase` | `id` | `{}` |

@@ -105,6 +105,7 @@ export const makeHub = Effect.gen(function* () {
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
   let isListening = false
+  let isOffline = false
   let getting: View['getting'] = null
   let isAskingMac = false
 
@@ -141,20 +142,26 @@ export const makeHub = Effect.gen(function* () {
     yield* keep(EMPTY)
   })
 
+  const setOffline = (is: boolean) =>
+    Effect.sync(() => {
+      isOffline = is
+    })
+
   /** Page after page, between which other calls have their turn. */
-  const pages: Effect.Effect<void, CoreError> = core
-    .call('sync')
-    .pipe(
-      Effect.flatMap(({ has_changed, has_more }) =>
-        (has_changed ? refresh : Effect.void).pipe(
-          Effect.andThen(Effect.suspend(() => (has_more ? pages : Effect.void))),
-        ),
+  const pages: Effect.Effect<void, CoreError> = core.call('sync').pipe(
+    Effect.tap(() => setOffline(false)),
+    Effect.flatMap(({ has_changed, has_more }) =>
+      // What was sent does not wait anymore.
+      (has_changed || entries.some(entry => entry.is_unsent) ? refresh : Effect.void).pipe(
+        Effect.andThen(Effect.suspend(() => (has_more ? pages : Effect.void))),
       ),
-    )
+    ),
+  )
   const sync = pages.pipe(
     // A device that was removed learns it here.
     Effect.tapError(() =>
-      refresh.pipe(
+      setOffline(true).pipe(
+        Effect.andThen(refresh),
         Effect.flatMap(() => (status.stage === 'removed' ? wipe : Effect.void)),
         Effect.ignore,
       ),
@@ -384,6 +391,7 @@ export const makeHub = Effect.gen(function* () {
     if (isListening || status.stage !== 'ready') return Effect.void
     isListening = true
     return listening.pipe(
+      Effect.tapError(() => setOffline(true)),
       Effect.ignore,
       // The network may be back at the next try. What this browser wrote meanwhile goes first.
       Effect.andThen(Effect.sleep('5 seconds')),
@@ -766,6 +774,7 @@ export const makeHub = Effect.gen(function* () {
       host,
       joining: session.joining,
       getting,
+      is_offline: isOffline,
       entries,
       matches,
       made,

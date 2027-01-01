@@ -129,25 +129,45 @@ ul {
 }
 
 .mark {
-  display: grid;
   width: 22px;
   height: 22px;
   flex: none;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--seal);
-  color: #fff;
-  font:
-    700 12.3px/1 'Hiragino Mincho ProN',
-    'Noto Serif CJK JP',
-    'Noto Serif JP',
-    serif;
+  border: 1px solid var(--edge);
+  border-radius: 23%;
 }
 
 .mark.big {
   width: 62px;
   height: 62px;
-  font-size: 34.7px;
+}
+
+.standing {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
+.standing::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+  content: '';
+}
+
+.standing.ok::before {
+  background: var(--ok);
+}
+
+.standing.wait::before {
+  background: #e09a2b;
+}
+
+.up {
+  color: var(--dim);
 }
 
 header {

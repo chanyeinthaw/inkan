@@ -1,3 +1,4 @@
+import { SEAL } from '../seal.ts'
 import type { Html } from 'effect/ui/html'
 import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
@@ -17,10 +18,21 @@ const iconButton = (h: H, name: Name, label: string, message: Message) =>
     .children(icon(h, name))
 
 const mark = (h: H, isBig = false) =>
-  h.span
-    .attrs({ 'aria-hidden': 'true' })
+  h.svg
+    .attrs({ viewBox: SEAL.box, 'aria-hidden': 'true' })
     .class('mark', isBig && 'big')
-    .children('印')
+    .children(SEAL.shapes.map(shape => h.path.attrs(shape)))
+
+/** Whether the primary has what this browser has. */
+const standing = (h: H, view: View) => {
+  const count = view.entries.filter(entry => entry.is_unsent).length
+  const [state, text] = view.is_offline
+    ? ['wait', count === 0 ? 'Offline' : `Offline · ${count} to send`]
+    : count > 0
+      ? ['', `Sending ${count}`]
+      : ['ok', 'Synced']
+  return h.span.class('standing', state).children(text)
+}
 
 const button = (h: H, label: string, className: string, message: Message) =>
   h.button.attrs({ type: 'button' }).class(className).on('click', message).children(label)
@@ -28,10 +40,16 @@ const button = (h: H, label: string, className: string, message: Message) =>
 const open = (page: Page, id = '') => Message.Opened({ page, id })
 
 /** The bar on top, whose right end leads somewhere. */
-const bar = (h: H, title: string, end: Parameters<typeof iconButton> | null) =>
+const bar = (
+  h: H,
+  title: string,
+  end: Parameters<typeof iconButton> | null,
+  view: View | null = null,
+) =>
   h.header.children(
     mark(h),
     h.h1.class('grow', 't').children(title),
+    view === null ? null : standing(h, view),
     end === null ? null : iconButton(...end),
   )
 
@@ -180,6 +198,7 @@ const row = (h: H, model: Model, entry: Entry, isMatch: boolean) => {
             ),
           about(h, entry),
         ),
+      entry.is_unsent ? h.span.attrs({ title: 'Not sent yet' }).class('up').children('↑') : null,
       isMatch
         ? button(h, 'Fill', 'fill', Message.Chose({ what: { id: entry.id, name: '' } }))
         : null,
@@ -198,7 +217,7 @@ const listView = (h: H, model: Model, view: View) => {
   const matching = found.filter(({ id }) => view.matches.includes(id))
   const others = found.filter(({ id }) => !view.matches.includes(id))
   return h.main.children(
-    bar(h, view.host || 'Inkan', [h, 'settings', 'Settings', open('settings')]),
+    bar(h, view.host || 'Inkan', [h, 'settings', 'Settings', open('settings')], view),
     problem(h, model),
     h.div
       .class('scroll')

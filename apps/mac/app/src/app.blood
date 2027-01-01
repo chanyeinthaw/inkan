@@ -59,6 +59,9 @@ pub struct App {
     pub me: str = ""
     pub items: Vec<Item> = []
     pub is_online: bool = true
+    /// What only this Mac has, and when it had the same as the primary last.
+    pub unsent: Set<str> = []
+    pub synced_at: i64 = 0
 
     pub page: Page = .All
     pub search: str = ""
@@ -144,6 +147,7 @@ pub enum Msg {
     Clip { text: str }
     Paste
     OpenUrl { url: str }
+    Sync
     Show
     Hide
     CopyField { field: str }
@@ -233,11 +237,13 @@ pub fn go(mut s: App, page: Page) {
 
 priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSys } {
     match move news {
-        .Loaded { state, me, is_joining, is_let_in } => {
+        .Loaded { state, me, is_joining, is_let_in, unsent, synced_at } => {
             let was_new = !(s.standing is .Opening | .Ready)
             s.state = state.clone()
             s.me = me.clone()
             s.items = items_of(s.state)
+            s.unsent = unsent.clone()
+            s.synced_at = synced_at
             let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
             s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
             if s.standing == .Joining && is_let_in {
@@ -418,6 +424,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .CopySecret { text } => s.wishes.push(.CopySecret { text: text.clone() }),
         .Clip { text } => s.wishes.push(.Copy { text: text.clone() }),
         .Paste => s.wishes.push(.Paste),
+        .Sync => ask_for(mut s, .Sync),
         .OpenUrl { url } => s.wishes.push(.OpenUrl { url: url.clone() }),
         .Show => if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Show }) },
         .Hide => s.shown = .None,

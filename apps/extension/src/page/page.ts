@@ -4,7 +4,7 @@
  */
 import type { Filling, Generated, Match, Matches, PageAsk, PageOrder } from '../wire.ts'
 import { fillIn, fillNew, isForNew, kindOf, together, typedIn, wantsOf } from './fields.ts'
-import { box, Floating } from './floating.ts'
+import { box, Floating, seal } from './floating.ts'
 
 /** After an update of the extension this page has the old one until it is loaded again. */
 const send = <T>(ask: PageAsk): Promise<T | undefined> =>
@@ -22,7 +22,7 @@ let filled = ''
 let submitted = ''
 let lastName = ''
 
-const mark = badge.button('mark', () => void (isOpen ? close() : open(true)), '印')
+const mark = badge.button('mark', () => void (isOpen ? close() : open(true)), seal())
 mark.ariaLabel = 'Inkan'
 
 function place() {
@@ -262,7 +262,7 @@ function offer(order: Extract<PageOrder, { order: 'offer' }>) {
       'box',
       box(
         'row',
-        box('mark', '印'),
+        box('mark', seal()),
         line(
           order.is_change ? 'Change the password?' : 'Save this login?',
           order.username || order.host,

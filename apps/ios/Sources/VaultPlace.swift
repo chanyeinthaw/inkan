@@ -23,6 +23,18 @@ struct VaultPlace: View {
                             }
                             .padding(.horizontal, 18).padding(.vertical, 8)
                         }
+                        if vault.isOffline, vault.progress == nil {
+                            Button { Task { await vault.send(); await vault.refresh() } } label: {
+                                HStack(spacing: 8) {
+                                    Circle().fill(.orange).frame(width: 7, height: 7)
+                                    Text("Offline")
+                                    Spacer()
+                                    if vault.unsent > 0 { Text("\(vault.unsent) to send").monospacedDigit() }
+                                }
+                                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 8).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain).accessibilityHint("Tries again")
+                        }
                         KindTabs(kind: $kind)
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }

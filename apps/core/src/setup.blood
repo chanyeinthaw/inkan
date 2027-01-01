@@ -11,6 +11,8 @@ priv struct Status {
     priv epoch: u64 = 0
     /// While joining: an approver said yes, and the vault is on its way.
     priv is_let_in: bool = false
+    /// When this device had the same as the primary last, or 0.
+    priv synced_at: i64 = 0
 }
 
 priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Trouble } {
@@ -21,7 +23,7 @@ priv fn status() -> Status needs { vault.Log } fails { vault.Problem, sync.Troub
     let is_out = d.is_removed || vault.Log.note(REMOVED)? == .Some("1")
     Status {
         stage: if is_out { "removed" } else { "ready" }, device: .Some(d.id.clone()), name: .Some(d.name.clone()),
-        url: .Some(s.primary.url.clone()), primary: .Some(s.primary.device.clone()), epoch: s.epoch()
+        url: .Some(s.primary.url.clone()), primary: .Some(s.primary.device.clone()), epoch: s.epoch(), synced_at: sync.synced_at()?
     }
 }
 
@@ -131,9 +133,10 @@ priv fn poll_joining() -> Joined needs { crypto.Crypto, sync.Wire, vault.Log } f
 priv struct Changed { priv has_changed: bool }
 
 /// One page. With `has_more` the app asks again, and can show how far it is.
-priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn sync_now() -> Synced needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
     let done = sync.step(mut s, need_me()?)?
+    if !done.has_more { sync.mark_synced()? }
     Synced { has_changed: done.has_changed, has_more: done.has_more, progress: done.progress }
 }
 
@@ -144,23 +147,25 @@ priv struct Synced { priv has_changed: bool, priv has_more: bool, priv progress:
 priv const NEWS: str = "news"
 
 /// Waits for the primary to tell of a change, and takes nothing. For an app that syncs by another call.
-priv fn hear() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn hear() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
     let at = sync.next_push()?
     let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
     let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
     vault.Log.set_note(NEWS, "${heard.news}")?
+    if !heard.has_items { sync.mark_synced()? }
     Changed { has_changed: heard.has_items || heard.news != seen }
 }
 
-priv fn wait() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn wait() -> Changed needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
     let me = need_me()?
     let s = vault.load()?
     let at = sync.next_push()?
     let seen = std.text.parse_u64(vault.Log.note(NEWS)? ?? "") ?? 0
     let heard = sync.listen(mut s, me, sync.Wait { log: at.log, after: at.after, news: seen })?
     vault.Log.set_note(NEWS, "${heard.news}")?
+    if !heard.has_items { sync.mark_synced()? }
     if !heard.has_items { return Changed { has_changed: heard.news != seen } }
     // Another call may have changed the vault while this one waited.
     s = vault.load()?

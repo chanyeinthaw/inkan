@@ -34,6 +34,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
 
     func reply(to name: String, with input: Data) throws -> Data {
         let input = try JSONSerialization.jsonObject(with: input) as? [String: Any] ?? [:]
+        if name == "wait", UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
         if name == "wait" { return try wait() }
         if ["vault.create", "vault.recover", "request.answer", "join.approve", "join.open", "request.open"].contains(name) { Thread.sleep(forTimeInterval: 0.4) }
         changed.lock()
@@ -76,11 +77,12 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             stage = .ready
             return try json(Core.JoinPoll(isDone: true, keys: Self.keys))
         case "sync":
+            if UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
             polls += 1
             let isMore = UserDefaults.standard.bool(forKey: "away") && polls < 30
             if isMore { Thread.sleep(forTimeInterval: 0.4) }
             return try json(Synced(hasChanged: false, hasMore: isMore, progress: Progress(done: polls * 70, total: 2100)))
-        case "entries": return try json(["entries": stored.map(\.entry)])
+        case "entries": return try json(["entries": stored.map { var entry = $0.entry; entry.isUnsent = UserDefaults.standard.bool(forKey: "offline") && ["AWS", "Cloudflare API token"].contains(entry.title); return entry }])
         case "entry.save":
             let fields = (input["fields"] as? [[String: String]] ?? []).map { Value(name: $0["name"] ?? "", value: $0["value"] ?? "", kind: $0["kind"]) }
             let made = id.isEmpty ? add(fields) : id

@@ -21,6 +21,8 @@ export const Entry = Schema.Struct({
   /** Who added it, while the owner has not changed it: it may imitate another login. */
   added_by: Schema.optional(Schema.String),
   is_trashed: Schema.Boolean,
+  /** Whether only this browser has its latest changes. */
+  is_unsent: Schema.Boolean,
   fields: Schema.Array(
     Schema.Struct({
       name: Schema.String,

@@ -23,6 +23,8 @@ priv struct Entry {
     priv tags: Vec<str>
     priv agents: str
     priv is_trashed: bool
+    /// Whether only this device has its latest changes.
+    priv is_unsent: bool
     priv changed_at: i64
     priv fields: Vec<EntryField>
     priv files: Vec<EntryFile>
@@ -35,9 +37,10 @@ priv struct Entry {
 @derive(std.Json)
 priv struct Entries { priv entries: Vec<Entry> }
 
-priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem } { 
+priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem, sync.Trouble } {
     let s = vault.load()?
-    Entries { entries: [entry_of(s, e) for e in s.entries.values()] }
+    let unsent = sync.unsent()?
+    Entries { entries: [entry_of(s, e, unsent) for e in s.entries.values()] }
 }
 
 priv fn lines_of(e: vault.Entry, field: str) -> Vec<str> { [l.clone() for l in e.open(field).lines() if !l.trim().is_empty()] }
@@ -56,12 +59,12 @@ priv fn added_by(s: vault.State, e: vault.Entry) -> Option<str> {
     .Some(by)
 }
 
-priv fn entry_of(s: vault.State, e: vault.Entry) -> Entry {
+priv fn entry_of(s: vault.State, e: vault.Entry, unsent: Set<str>) -> Entry {
     let agents = e.open("agents")
     let out = Entry {
         id: e.id.clone(), kind: e.open("kind"), title: e.open("title"), key: e.open("key"), username: e.open("username"), hint: e.open("hint"),
         urls: lines_of(e, "urls"), tags: lines_of(e, "tags"), agents: if agents.is_empty() { "ask" } else { agents },
-        is_trashed: e.is_trashed(), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0, added_by: added_by(s, e)
+        is_trashed: e.is_trashed(), is_unsent: unsent.contains(e.id), changed_at: 0, fields: [], files: [], conflicts: e.conflicts(), versions: 0, added_by: added_by(s, e)
     }
     for name in e.fields.keys() {
         let .Some(f) = e.fields.get_view(name) else { continue }

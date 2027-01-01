@@ -28,7 +28,7 @@ Write
 This computer
   join URL [--name NAME]            Ask to join a vault
   sync                              Take and send changes
-  status                            Which vault and primary this computer uses
+  status [--json]                   Which vault and primary this computer uses, and whether it is in sync
   devices                           The devices of the vault
   logs [server|cli|keeper] [--lines N]
                                     What they did and what went wrong, without any secrets
@@ -183,7 +183,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
-    if command == "status" { status(h)?; return 0 }
+    if command == "status" { status(mut h, w.has("--json"))?; return 0 }
     refresh(mut h)?
     match command {
         "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"))?,
@@ -237,10 +237,23 @@ priv fn inkan_line(args: Vec<str>) -> Vec<str> {
     line
 }
 
-priv fn status(h: Here) needs { std.sys.Stdio, sync.Wire } fails { Failure } {
+/// What `inkan status --json` prints.
+@derive(std.Json)
+priv struct StatusInfo { priv computer: str, priv primary: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str> }
+
+/// `inkan status`
+priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Stdio } fails { Failure, sync.Trouble } {
+    let problem = ""
+    let is_online = try { let _ = sync.run(mut h.s, h.me)?; true } catch { t => { problem = t.message.clone(); false } }
+    if is_online { sync.mark_synced()? }
+    let waiting = sync.unsent()?
+    let unsent = [name_of(e) for e in h.s.entries.values() if waiting.contains(e.id)]
     let name = if h.s.devices.get_view(h.me.device) is .Some(d) { if d.is_removed { "${d.name}, which was removed" } else { d.name.clone() } } else { "waiting for approval" }
-    let reach = match try sync.call_at<sync.Empty, sync.Status>(h.s.primary.url, "status", "", sync.Empty {}) { .Ok(a) => if a.is_primary { "" } else { ", which is a standby now" }, .Err(t) => ", ${t.message}" }
-    print("Computer: $name\nPrimary: ${h.s.primary.url}$reach\nEntries: ${listed(h.s).len()}\n")?
+    let info = StatusInfo { computer: name, primary: h.s.primary.url.clone(), is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent }
+    if is_json { return print("${std.json.encode(info)}\n")? }
+    let last = if info.synced_at == 0 { "never" } else { std.time.format_rfc3339(std.time.Timestamp { ns: info.synced_at / 1000 * 1_000_000_000 }) }
+    print("Computer: ${info.computer}\nPrimary: ${info.primary}\nEntries: ${info.entries}\nSync: ${if is_online { "up to date" } else { "$problem. Last synced $last" }}\n")?
+    if !info.unsent.is_empty() { print("To send: ${std.text.join(info.unsent, ", ")}\n")? }
 }
 
 /// `inkan show NAME[:FIELD]`

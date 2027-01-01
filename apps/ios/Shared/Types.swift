@@ -10,6 +10,8 @@ nonisolated struct Status: Codable, Equatable {
     var stage: Stage
     /// While joining: an approver said yes, and the vault is on its way.
     var isLetIn: Bool? = nil
+    /// When this iPhone had the same as the primary last.
+    var syncedAt: Date? = nil
     var device: String?
     var name: String?
     var url: String?
@@ -40,6 +42,8 @@ nonisolated struct Entry: Codable, Identifiable, Hashable {
     var tags: [String]
     var agents: Agents
     var isTrashed: Bool
+    /// Whether only this iPhone has its latest changes.
+    var isUnsent = false
     var changedAt: Date
     var fields: [Field]
     var files: [File]

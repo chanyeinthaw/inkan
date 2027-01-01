@@ -226,6 +226,7 @@ struct EntryRow: View {
                 Text(entry.about).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if entry.isUnsent { Image(systemName: "arrow.up").font(.footnote).foregroundStyle(.tertiary).accessibilityLabel("Not sent yet") }
             if entry.isFavourite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Favourite") }
             if !entry.conflicts.isEmpty { Circle().fill(Color.seal).frame(width: 9, height: 9).accessibilityLabel("Conflict") }
         }

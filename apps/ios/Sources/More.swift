@@ -72,6 +72,7 @@ struct SettingsPage: View {
             Card {
                 Line("Name", vault.status?.name ?? "")
                 Line("Server", vault.status?.url.flatMap { URL(string: $0)?.host() } ?? "")
+                Line("Last synced", !vault.isOffline ? "Now" : vault.status?.syncedAt.flatMap { $0.timeIntervalSince1970 > 0 ? $0.formatted(.relative(presentation: .named)) : nil } ?? "Never")
             }
             if vault.keys.isHere {
                 Card { Button { isChanging = true } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain) }

@@ -26,6 +26,8 @@ final class Vault {
     private(set) var problem = ""
     /// How far it is with many changes, after this iPhone was away for a while.
     private(set) var progress: Progress?
+    private(set) var isOffline = false
+    var unsent: Int { entries.count { $0.isUnsent } }
     var asked: Asked?
     private var waiting: Task<Void, any Error>?
     /// Opening a link.
@@ -61,6 +63,14 @@ final class Vault {
         try await wait.value
     }
 
+    /// Sends and takes what there is, and learns whether the primary is there.
+    func send(_ report: @MainActor (Progress?) -> Void = { _ in }) async {
+        do {
+            try await core.sync(report)
+            isOffline = false
+        } catch { isOffline = true }
+    }
+
     /// Keeps up with the primary until the task ends.
     func follow() async {
         defer { progress = nil }
@@ -69,13 +79,17 @@ final class Vault {
             if status?.stage == .ready {
                 if !hasCaughtUp {
                     hasCaughtUp = true
-                    try? await core.sync { self.progress = $0 }
+                    await send { self.progress = $0 }
                     progress = nil
                     await refresh()
                     Task { [core] in try? await WeeklyFolder.save(core) }
                 }
                 await refreshRequests()
-                do { try await hear() } catch {
+                do {
+                    try await hear()
+                    isOffline = false
+                } catch {
+                    isOffline = true
                     // What was written while the connection was gone goes first.
                     hasCaughtUp = false
                     try? await Task.sleep(for: .seconds(5))
@@ -90,7 +104,10 @@ final class Vault {
         try await work(core)
         await refresh()
         // Sends it now. Offline, `follow` does that later.
-        Task { [core] in try? await core.sync() }
+        Task {
+            await send()
+            await refresh()
+        }
         await refreshRequests()
     }
 

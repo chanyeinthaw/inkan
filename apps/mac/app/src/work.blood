@@ -85,7 +85,7 @@ pub enum Place { Notice, Setup, Edit, Link, Join, Phrase, Quiet }
 
 pub enum News {
     /// The vault as it is now, and this Mac's id in it. Both are empty before there is one.
-    Loaded { state: vault.State, me: str, is_joining: bool, is_let_in: bool }
+    Loaded { state: vault.State, me: str, is_joining: bool, is_let_in: bool, unsent: Set<str>, synced_at: i64 }
     /// An approver let this Mac in, and this much of the vault is here.
     Getting { progress: sync.Progress }
     Asked { all: Vec<Ask> }
@@ -177,7 +177,7 @@ pub fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
 
 priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
     let me = match sync.me()? { .Some(m) => m.device.clone(), .None => "" }
-    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()?, is_let_in: sync.is_let_in()? })
+    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()?, is_let_in: sync.is_let_in()?, unsent: sync.unsent()?, synced_at: sync.synced_at()? })
 }
 
 /// The secrets of the phrase, after asking the owner. Those of a phrase that another device replaced are renewed.
@@ -198,8 +198,9 @@ priv fn keep_keys(s: vault.State, keys: vault.Keys) needs { Enclave, vault.Log }
 }
 
 /// Sends what was just written, and has the vault that came back shown.
-priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, sync.Blobs, vault.Log, sync.Wire } fails { sync.Trouble, vault.Problem } {
+priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, sync.Blobs, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let _ = sync.run(mut s, me)?
+    sync.mark_synced()?
     sync.send_files(mut s, me)?
     tell(d, .Online { is_online: true })
     tell_state(d, s)?
@@ -583,8 +584,14 @@ priv fn follow_once(d: std.sync.Channel<News>, news: u64, was_off: bool) -> u64 
     let s = vault.load()?
     if s.id.is_empty() || sync.is_joining()? { return 0 }
     // What was written while the connection was gone goes first.
-    if was_off && sync.run(mut s, me)? { tell_state(d, s)? }
+    if was_off {
+        let _ = sync.run(mut s, me)?
+        sync.mark_synced()?
+        tell(d, .Online { is_online: true })
+        tell_state(d, s)?
+    }
     let (has_changed, heard) = sync.wait_changes(mut s, me, news)?
+    sync.mark_synced()?
     tell(d, .Online { is_online: true })
     if has_changed { tell_state(d, s)? }
     if heard != news { tell_asks(d, mut s, me)? }

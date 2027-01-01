@@ -133,7 +133,8 @@ pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
             moving_rows(s, mut v)
             server_draw(s, mut v)
             card(k, mut v, "version") { mut v =>
-                row(k, mut v, "r", true) { mut v =>
+                fact(k, mut v, "synced", true, "Last synced", if s.is_online { "Now" } else if s.synced_at == 0 { "Never" } else { moment(s, s.synced_at) }, SANS)
+                row(k, mut v, "r", false) { mut v =>
                     line_fill(mut v, "n", "Version", 13.0, SANS, k.ink)
                     line(mut v, "v", VERSION, 13.0, SANS, k.dim)
                     if s.settings.is_updating && is_busy(s) { line(mut v, "wait", "Updating…", 13.0, SANS, k.dim) } else if has_update(s) { small_button(k, mut v, "update", "Update to ${s.settings.latest}", .Settings { m: .Update }) } else if s.settings.is_looking { line(mut v, "wait", "Looking…", 13.0, SANS, k.dim) } else { small_button(k, mut v, "look", "Look for Updates", .Settings { m: .Look }) }

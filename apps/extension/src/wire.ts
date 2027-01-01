@@ -148,6 +148,7 @@ export const View = Schema.Struct({
   joining: Schema.NullOr(Schema.Struct({ link: Schema.String, fingerprint: Schema.String })),
   /** The vault on its way. `is_stuck` when the last try failed. */
   getting: Schema.NullOr(Schema.Struct({ progress: Progress, is_stuck: Schema.Boolean })),
+  is_offline: Schema.Boolean,
   entries: Schema.Array(Entry),
   matches: Schema.Array(Schema.String),
   pin: Schema.Literals(['off', 'locked', 'open']),

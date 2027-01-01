@@ -50,6 +50,8 @@ pub struct Look {
     pub blue: ui.Color
     pub seal: ui.Color
     pub ok: ui.Color
+    /// What waits for the network.
+    pub wait: ui.Color
     pub bar: ui.Color
     pub button: ui.Color
     pub button_ink: ui.Color
@@ -60,13 +62,13 @@ pub fn Look.of(is_dark: bool) -> Look {
     if is_dark {
         return Look {
             is_dark, page: rgb(0x0b0b0c), raise: rgb(0x1a1a1c), ink: rgb(0xf4f4f5), dim: rgb(0x98989f), edge: rgb(0x38383a),
-            fill: rgb(0x2c2c2f), blue: rgb(0x5b9bff), seal: rgb(0xe2523c), ok: rgb(0x3cc45c), bar: rgb(0x151517),
+            fill: rgb(0x2c2c2f), blue: rgb(0x5b9bff), seal: rgb(0xe2523c), ok: rgb(0x3cc45c), wait: rgb(0xe8a53c), bar: rgb(0x151517),
             button: rgb(0xf4f4f5), button_ink: rgb(0x141414), veil: rgba(0x000000, 0.6)
         }
     }
     Look {
         is_dark, page: rgb(0xfcfcfc), raise: rgb(0xffffff), ink: rgb(0x141414), dim: rgb(0x8a8a8f), edge: rgb(0xe4e4e5),
-        fill: rgb(0xececee), blue: rgb(0x2f7cf6), seal: rgb(0xd5402b), ok: rgb(0x26a544), bar: rgb(0xf3f3f4),
+        fill: rgb(0xececee), blue: rgb(0x2f7cf6), seal: rgb(0xd5402b), ok: rgb(0x26a544), wait: rgb(0xe09a2b), bar: rgb(0xf3f3f4),
         button: rgb(0x141414), button_ink: rgb(0xffffff), veil: rgba(0x000000, 0.28)
     }
 }
