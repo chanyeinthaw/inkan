@@ -66,6 +66,15 @@ pub enum Job {
     /// Runs a server on this Mac that can take over from the primary.
     Serve { reach: Reach, name: str }
     StopServing
+    ReadImport { path: str }
+    AddImport { path: str }
+    UndoImport { ids: Vec<str> }
+    DeleteExport { path: str }
+    SaveBackup { path: str }
+    ReadBackup { path: str }
+    RestoreBackup { path: str }
+    /// Saves a backup in `folder` when the last is a week old. Without a folder it only tells when that was.
+    Weekly { folder: str }
     Newest { is_stable: bool }
     Update { version: str }
 }
@@ -94,6 +103,10 @@ pub enum News {
     MadeOpened { id: str, password: str }
     /// The extension on this Mac asked for this, and Touch ID shows for it.
     Bridged { id: str }
+    Moved { at: Move }
+    BackedUp { at: i64 }
+    /// Something went well, in words.
+    Said { text: str }
     Serving { now: Option<Serving> }
     Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
@@ -123,7 +136,7 @@ pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
 pub fn database(home: str) -> str { "$home/inkan.db" }
 
 /// Does jobs until the app ends. `opened` is the folder for decrypted files.
-pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { host.Ffi, logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let place = place_of(job)
@@ -147,7 +160,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
+        .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving => .Quiet,
         .NewPhrase | .Domains { .. } | .Serve { .. } | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
@@ -198,7 +211,7 @@ priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.L
     tell(d, .Unsent)
 }
 
-priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
+priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ffi, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
     match job {
         .Resume => {
             Station.resume()?
@@ -437,6 +450,58 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { Enclave
             tell(d, .PhraseChanged)
             send(d, mut s, me)?
         },
+        .ReadImport { path } => {
+            let found = read_import(path)?
+            tell(d, .Moved { at: .Preview { path: path.clone(), found: imports.plan(vault.load()?, found).preview(found) } })
+        },
+        .AddImport { path } => {
+            let me = need_me()?
+            let found = read_import(path)?
+            let s = vault.load()?
+            let ids: Vec<str> = []
+            for x in imports.plan(s, found).fresh { ids.push(imports.add(mut s, me, x, found.app)?) }
+            tell(d, .Moved { at: .Imported { path: path.clone(), ids, tag: found.app.clone() } })
+            wrote(d, s)?
+        },
+        .UndoImport { ids } => {
+            let me = need_me()?
+            let s = vault.load()?
+            for id in ids { if s.entries.contains(id) { s.set_trashed(me, id, true)? } }
+            tell(d, .Moved { at: .Nowhere })
+            tell(d, .Said { text: "${ids.len()} entries are in the trash" })
+            wrote(d, s)?
+        },
+        .DeleteExport { path } => {
+            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot delete the export") }
+            tell(d, .Moved { at: .Nowhere })
+            tell(d, .Said { text: "The export is deleted" })
+        },
+        .SaveBackup { path } => {
+            let s = vault.load()?
+            let done = sync.save_backup(mut s, need_me()?, path)?
+            tell(d, .BackedUp { at: sync.last_backup()? })
+            tell(d, .Said { text: if done.missing > 0 { "Saved without ${done.missing} files, which could not be fetched" } else { "Saved ${done.entries} entries" } })
+        },
+        .Weekly { folder } => {
+            if !folder.is_empty() {
+                let s = vault.load()?
+                let _ = sync.save_weekly(mut s, need_me()?, folder)?
+            }
+            tell(d, .BackedUp { at: sync.last_backup()? })
+        },
+        .ReadBackup { path } => {
+            let s = vault.load()?
+            let b = open_backup(s, path)?
+            let x = b.compare(s)
+            tell(d, .Moved { at: .Backup { path: path.clone(), info: BackupInfo { at: b.at, is_same: b.state.id == s.id, entries: b.entries(), gone: x.gone.len(), changed: x.changed } } })
+        },
+        .RestoreBackup { path } => {
+            let s = vault.load()?
+            let count = open_backup(s, path)?.restore(mut s, need_me()?)?
+            tell(d, .Moved { at: .Nowhere })
+            tell(d, .Said { text: "$count entries are back" })
+            wrote(d, s)?
+        },
         .Newest { is_stable } => {
             // Nothing in the environment of an app is meant for it, and a task may not read it.
             let version = provide { std.sys.Env.Empty } { updates.newest(if is_stable { "stable" } else { "latest" })? }
@@ -524,6 +589,18 @@ priv fn follow_once(d: std.sync.Channel<News>, news: u64, was_off: bool) -> u64 
     if has_changed { tell_state(d, s)? }
     if heard != news { tell_asks(d, mut s, me)? }
     heard
+}
+
+priv fn read_import(path: str) -> imports.Found needs { host.Ffi, std.sys.Fs } fails { vault.Problem } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read the file") }
+    let files = host.files_in(path, bytes) catch { host.Failure { .. } => fail vault.problem("The file is damaged") }
+    imports.read(files) catch { imports.Unreadable { message } => fail vault.Problem { message } }
+}
+
+priv fn open_backup(s: vault.State, path: str) -> sync.Backup needs { Enclave, crypto.Crypto, vault.Log, std.sys.Fs } fails { sync.Trouble, vault.Problem } {
+    let keys = keys_for(s, need_me()?, "open the backup")?
+    let .Some(b) = sync.open_backup(s, path, keys)? else { fail vault.problem("This backup is from another vault. Restore it in Inkan on your iPhone, which asks for its phrase") }
+    b
 }
 
 /// An address without its scheme.

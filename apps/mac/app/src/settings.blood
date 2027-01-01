@@ -15,11 +15,13 @@ pub struct Settings {
     pub look_at: i64 = 0
     /// Whether the channel has to be saved.
     pub is_changed: bool = false
+    /// Where a backup goes every week, or empty.
+    pub folder: str = ""
 }
 
 /// What is kept between runs.
-@derive(Copy, std.Json)
-priv struct Kept { priv is_stable: bool }
+@derive(std.Json)
+priv struct Kept { priv is_stable: bool, priv folder: str = "" }
 
 priv fn settings_file(home: str) -> str { "$home/settings.json" }
 
@@ -29,11 +31,12 @@ pub fn settings_load(mut s: App, home: str) needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(settings_file(home)) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
     let kept = std.json.decode<Kept>(text) catch { std.json.Bad { .. } => return }
     s.settings.is_stable = kept.is_stable
+    s.settings.folder = kept.folder.clone()
 }
 
 pub fn settings_save(mut s: App, home: str) needs { std.sys.Fs } {
     s.settings.is_changed = false
-    std.sys.Fs.write_atomic(settings_file(home), std.bytes.of_str(std.json.encode(Kept { is_stable: s.settings.is_stable }))) catch { std.sys.IoError { .. } => notify(mut s, "Cannot save the settings") }
+    std.sys.Fs.write_atomic(settings_file(home), std.bytes.of_str(std.json.encode(Kept { is_stable: s.settings.is_stable, folder: s.settings.folder.clone() }))) catch { std.sys.IoError { .. } => notify(mut s, "Cannot save the settings") }
 }
 
 @derive(Copy)
@@ -117,15 +120,17 @@ priv fn server_draw(s: App, mut v: ui.View<Msg>) {
 pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     page_body(mut v) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", if s.phrase.is_changing { "New Phrase" } else { "Settings" }, 17.0, SEMIBOLD, k.ink) }
+        v.row("head", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => line_fill(mut v, "t", if s.phrase.is_changing { "New Phrase" } else { moving_title(s.moving.at) }, 17.0, SEMIBOLD, k.ink) }
         v.col("column", ui.Box { w: .Fill, max_w: 460.0, gap: 14.0 }) { mut v =>
             if s.phrase.is_changing { return phrase_page(s, mut v) }
+            if !(s.moving.at is .Nowhere) { return moving_draw(s, mut v) }
             card(k, mut v, "phrase") { mut v =>
                 row(k, mut v, "r", true) { mut v =>
                     line_fill(mut v, "n", "Recovery phrase", 13.0, SANS, k.ink)
                     small_button(k, mut v, "change", "Change", .Settings { m: .ChangePhrase })
                 }
             }
+            moving_rows(s, mut v)
             server_draw(s, mut v)
             card(k, mut v, "version") { mut v =>
                 row(k, mut v, "r", true) { mut v =>

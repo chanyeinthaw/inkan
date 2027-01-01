@@ -28,7 +28,7 @@ pub fn ask_of(s: vault.State, ticket: sync.Ticket) -> Ask {
         if !titles.contains(title) { titles.push(title) }
         hours = vault.cache_hours(e.open("agents"))
     }
-    let title = if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else { std.text.join(titles, ", ") }
+    let title = if r.want == "vault" { "Unlock with a PIN" } else if titles.is_empty() { "Unknown entry" } else if titles.len() > 3 { "${titles.len()} entries" } else { std.text.join(titles, ", ") }
     let (device, kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
     Ask { ticket: ticket.clone(), title, device, kind, hours }
 }

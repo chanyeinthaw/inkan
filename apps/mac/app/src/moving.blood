@@ -1,0 +1,196 @@
+/// Importing from other password managers, and backups. Both take the place of the settings while they go on.
+namespace app
+
+pub enum Move {
+    Nowhere,
+    /// Where exports come from, and how to get one from `program`.
+    Programs { program: str },
+    Preview { path: str, found: imports.Preview },
+    Imported { path: str, ids: Vec<str>, tag: str },
+    Backup { path: str, info: BackupInfo },
+}
+
+/// What a backup holds, and what it would bring back.
+@derive(Copy)
+pub struct BackupInfo { pub at: i64, pub is_same: bool, pub entries: u64, pub gone: u64, pub changed: u64 }
+
+pub struct Moving {
+    pub at: Move = .Nowhere
+    /// When this Mac saved a backup last, or 0.
+    pub last: i64 = 0
+    /// When to look whether the weekly one is due.
+    pub look_at: i64 = 0
+}
+
+pub enum MovingMsg { Import, Program { id: str }, Back, ChooseExport, Add, Undo, DeleteExport, SaveBackup, ChooseBackup, Restore, ChooseFolder, NoFolder }
+
+priv const HOUR: i64 = 3_600_000
+
+pub fn moving_update(mut s: App, m: MovingMsg) {
+    if is_busy(s) { return }
+    match m {
+        .Import => s.moving.at = .Programs { program: "" },
+        .Program { id } => s.moving.at = .Programs { program: id.clone() },
+        .Back => s.moving.at = if s.moving.at is .Programs { program } && !program.is_empty() { .Programs { program: "" } } else { .Nowhere },
+        .ChooseExport => s.wishes.push(.PickExport),
+        .Add => if s.moving.at is .Preview { path, .. } { ask_for(mut s, .AddImport { path: path.clone() }) },
+        .Undo => if s.moving.at is .Imported { ids, .. } { ask_for(mut s, .UndoImport { ids: ids.clone() }) },
+        .DeleteExport => if s.moving.at is .Imported { path, .. } { ask_for(mut s, .DeleteExport { path: path.clone() }) },
+        .SaveBackup => s.wishes.push(.PickBackupPlace),
+        .ChooseBackup => s.wishes.push(.PickBackup),
+        .Restore => if s.moving.at is .Backup { path, .. } { ask_for(mut s, .RestoreBackup { path: path.clone() }) },
+        .ChooseFolder => s.wishes.push(.PickBackupFolder),
+        .NoFolder => {
+            s.settings.folder = ""
+            s.settings.is_changed = true
+        },
+    }
+}
+
+/// Has the weekly backup looked after, every hour.
+pub fn moving_tick(mut s: App) {
+    if s.standing != .Ready || s.settings.folder.is_empty() || s.now < s.moving.look_at { return }
+    s.moving.look_at = s.now + HOUR
+    ask_for(mut s, .Weekly { folder: s.settings.folder.clone() })
+}
+
+/// Backup and import among the settings.
+pub fn moving_rows(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    card(k, mut v, "backup") { mut v =>
+        row(k, mut v, "save", true) { mut v =>
+            line_fill(mut v, "n", "Backup", 13.0, SANS, k.ink)
+            line(mut v, "v", if s.moving.last == 0 { "Never" } else { moment(s, s.moving.last) }, 13.0, SANS, k.dim)
+            small_button(k, mut v, "go", "Save a Copy…", .Moving { m: .SaveBackup })
+        }
+        row(k, mut v, "weekly", false) { mut v =>
+            line_fill(mut v, "n", "Every week", 13.0, SANS, k.ink)
+            if !s.settings.folder.is_empty() { small_button(k, mut v, "folder", last_part(s.settings.folder), .Moving { m: .ChooseFolder }) }
+            toggle(k, mut v, "on", !s.settings.folder.is_empty(), .Moving { m: if s.settings.folder.is_empty() { .ChooseFolder } else { .NoFolder } })
+        }
+        row(k, mut v, "restore", false) { mut v =>
+            line_fill(mut v, "n", "Restore a backup", 13.0, SANS, k.ink)
+            small_button(k, mut v, "go", "Choose…", .Moving { m: .ChooseBackup })
+        }
+        row(k, mut v, "import", false) { mut v =>
+            line_fill(mut v, "n", "Import passwords", 13.0, SANS, k.ink)
+            small_button(k, mut v, "go", "Import…", .Moving { m: .Import })
+        }
+    }
+}
+
+pub fn moving_title(m: Move) -> str {
+    match m {
+        .Nowhere => "Settings",
+        .Programs { program } => if program.is_empty() { "Import Passwords" } else { imports.title_of(program) },
+        .Preview { found, .. } => "${imports.title_of(found.app)} Export",
+        .Imported { ids, .. } => "${ids.len()} Entries Imported",
+        .Backup { .. } => "Restore a Backup",
+    }
+}
+
+/// The page while something is imported or restored.
+pub fn moving_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    match s.moving.at {
+        .Nowhere => {},
+        .Programs { program } => if program.is_empty() { programs_draw(k, mut v) } else { steps_draw(k, mut v, program) },
+        .Preview { found, .. } => preview_draw(k, mut v, found),
+        .Imported { tag, .. } => card(k, mut v, "done") { mut v =>
+            fact(k, mut v, "tag", true, "Tagged", tag, SANS)
+            row(k, mut v, "file", false) { mut v =>
+                line_fill(mut v, "n", "The export has every password in plain text", 13.0, SANS, k.ink)
+                small_button(k, mut v, "go", "Delete It", .Moving { m: .DeleteExport })
+            }
+        },
+        .Backup { info, .. } => {
+            card(k, mut v, "about") { mut v =>
+                fact(k, mut v, "at", true, "Saved", if info.at == 0 { "" } else { moment(s, info.at) }, SANS)
+                fact(k, mut v, "from", false, "From", if info.is_same { "This vault" } else { "Another vault" }, SANS)
+                fact(k, mut v, "n", false, "Entries", "${info.entries}", SANS)
+            }
+            card(k, mut v, "diff") { mut v =>
+                fact(k, mut v, "gone", true, if info.is_same { "Deleted since then" } else { "Not in this vault" }, if info.gone == 1 { "1 comes back" } else { "${info.gone} come back" }, SANS)
+                if info.changed > 0 { fact(k, mut v, "changed", false, "Changed since then", if info.changed == 1 { "1 stays as it is" } else { "${info.changed} stay as they are" }, SANS) }
+            }
+        },
+    }
+    v.row("acts", ui.Box { w: .Fill, gap: 10.0, justify: .End, align: .Center }) { mut v =>
+        match s.moving.at {
+            .Nowhere => {},
+            .Programs { .. } => {
+                button(k, mut v, "back", "Back", 0, .No, .Hug, !is_busy(s), .Moving { m: .Back })
+                button(k, mut v, "go", "Choose File…", 0, .Go, .Hug, !is_busy(s), .Moving { m: .ChooseExport })
+            },
+            .Preview { found, .. } => {
+                let n = found.logins + found.cards + found.secrets + found.notes
+                button(k, mut v, "back", "Cancel", 0, .No, .Hug, !is_busy(s), .Moving { m: .Back })
+                button(k, mut v, "go", if is_busy(s) { "Importing…" } else if n == 0 { "Nothing to Import" } else { "Import $n" }, 0, .Go, .Hug, !is_busy(s) && n > 0, .Moving { m: .Add })
+            },
+            .Imported { .. } => {
+                button(k, mut v, "undo", "Undo Import", 0, .No, .Hug, !is_busy(s), .Moving { m: .Undo })
+                button(k, mut v, "go", "Done", 0, .Go, .Hug, !is_busy(s), .Moving { m: .Back })
+            },
+            .Backup { info, .. } => {
+                button(k, mut v, "back", "Cancel", 0, .No, .Hug, !is_busy(s), .Moving { m: .Back })
+                button(k, mut v, "go", if info.gone == 0 { "Nothing to Bring Back" } else { "Bring Back ${info.gone}" }, I_FINGER, .Go, .Hug, !is_busy(s) && info.gone > 0, .Moving { m: .Restore })
+            },
+        }
+    }
+}
+
+priv fn brand_of(id: str) -> u32 {
+    match id { "bitwarden" => 0x175ddc, "1password" => 0x0572ec, "lastpass" => 0xd32d27, "dashlane" => 0x0e353d, "proton-pass" => 0x6d4aff, "keepass" => 0x4d7f2a, "chrome" => 0xe8a33d, _ => 0x3b9be8 }
+}
+
+priv fn badge(mut v: ui.View<Msg>, p: imports.Program) {
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(brand_of(p.id))) })
+    v.row("badge", ui.Box { style: st, w: px(24.0), h: px(24.0), align: .Center, justify: .Center }) { mut v => line(mut v, "l", p.title[0..1], 12.0, SEMIBOLD, rgb(0xffffff)) }
+}
+
+/// Two in a row.
+priv fn programs_draw(k: Look, mut v: ui.View<Msg>) {
+    let all = imports.programs()
+    let i: u64 = 0
+    while i < all.len() {
+        v.row_ix(i, ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            for n in i..std.num.min(i + 2, all.len()) {
+                let p = all[n]
+                let st = v.style(ui.Style { radius: 11.0, bg: .Some(k.raise), hover_bg: .Some(k.fill), border: .Some(k.edge), border_w: 1.0 })
+                v.row(p.id, ui.Box { style: st, w: .Fill, h: px(44.0), gap: 10.0, align: .Center, pad: pad_xy(11.0, 0.0) }) { mut v =>
+                    v.on_click(.Moving { m: .Program { id: p.id.clone() } })
+                    badge(mut v, p)
+                    line_fill(mut v, "t", p.title, 13.0, MEDIUM, k.ink)
+                }
+            }
+        }
+        i += 2
+    }
+}
+
+priv fn steps_draw(k: Look, mut v: ui.View<Msg>, id: str) {
+    for p in imports.programs() {
+        if p.id != id { continue }
+        card(k, mut v, "steps") { mut v =>
+            for i in 0..p.steps.len() {
+                row(k, mut v, "s$i", i == 0) { mut v =>
+                    line(mut v, "n", "${i + 1}", 13.0, SANS, k.dim)
+                    line_fill(mut v, "t", p.steps[i], 13.0, SANS, k.ink)
+                }
+            }
+        }
+    }
+}
+
+priv fn preview_draw(k: Look, mut v: ui.View<Msg>, found: imports.Preview) {
+    let counts = [(c.0.clone(), c.1) for c in [("Logins", found.logins), ("Cards", found.cards), ("Secrets", found.secrets), ("Notes", found.notes), ("Files", found.files)] if c.1 > 0]
+    if !counts.is_empty() { card(k, mut v, "new") { mut v => for i in 0..counts.len() { fact(k, mut v, counts[i].0, i == 0, counts[i].0, "${counts[i].1}", SANS) } } }
+    if found.already == 0 && found.left.is_empty() { return }
+    card(k, mut v, "left") { mut v =>
+        if found.already > 0 { fact(k, mut v, "already", true, "Already in your vault", "${found.already} skipped", SANS) }
+        for i in 0..found.left.len() {
+            let l = found.left[i]
+            fact(k, mut v, l.what, i == 0 && found.already == 0, l.what, if l.is_kept { if l.count == 1 { "1 becomes a note" } else { "${l.count} become notes" } } else { "${l.count} cannot be imported" }, SANS)
+        }
+    }
+}

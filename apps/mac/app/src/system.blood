@@ -23,6 +23,26 @@ pub fn pick_file() -> Option<str> needs { logs.Log, ui.desktop.DesktopSys } {
     }
 }
 
+pub fn pick_folder() -> Option<str> needs { logs.Log, ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } {
+        let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions { can_choose_files: false, can_choose_directories: true }) catch { e => {
+            failed_to("choose a folder", e)
+            return .None
+        } }
+        match paths { .Some(p) => p.get_cloned(0), .None => .None }
+    }
+}
+
+/// Where a new file called `name` goes, as chosen in the system's panel, or none.
+pub fn pick_place(name: str) -> Option<str> needs { logs.Log, ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } {
+        ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name.clone()) }) catch { e => {
+            failed_to("choose a place", e)
+            .None
+        } }
+    }
+}
+
 /// Raises an alert about a request. macOS asks its owner about alerts the first time.
 pub fn raise_alert(title: str, body: str) needs { logs.Log, ui.desktop.DesktopSys } {
     if !(std.os.target() is .MacOs) { return }

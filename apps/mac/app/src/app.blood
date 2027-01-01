@@ -35,6 +35,10 @@ pub enum Wish {
     ShowFile { path: str }
     ShowLog
     PickFile { entry: str }
+    PickExport
+    PickBackup
+    PickBackupPlace
+    PickBackupFolder
     /// Bring the window to the front.
     Front
     Quit
@@ -84,6 +88,7 @@ pub struct App {
     pub joiner: Joiner = Joiner {}
     pub address: str = ""
     pub settings: Settings = Settings {}
+    pub moving: Moving = Moving {}
 
     /// The main window's width, for text that is laid out here.
     pub width: f32 = 980.0
@@ -177,6 +182,7 @@ pub enum Msg {
     /// Starts or stops the server on this Mac.
     Server { is_on: bool }
     Settings { m: SettingsMsg }
+    Moving { m: MovingMsg }
 }
 
 pub fn notify(mut s: App, text: str) {
@@ -198,7 +204,7 @@ pub fn ask_for(mut s: App, move job: Job) {
 }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving | .Domains { .. } | .Check { .. } }
+pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Servers | .Serving | .Domains { .. } | .Check { .. } }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -210,6 +216,7 @@ pub fn leave(mut s: App) {
     s.address = ""
     s.joiner = Joiner {}
     s.phrase = Phrase {}
+    s.moving.at = .Nowhere
 }
 
 pub fn go(mut s: App, page: Page) {
@@ -217,7 +224,10 @@ pub fn go(mut s: App, page: Page) {
     s.page = page
     s.selected = ""
     if page == .Generator { ask_for(mut s, .PastMade) }
-    if page == .Settings { ask_for(mut s, .Serving) }
+    if page == .Settings {
+        ask_for(mut s, .Serving)
+        ask_for(mut s, .Weekly { folder: "" })
+    }
     if page == .Devices { ask_for(mut s, .Servers) }
 }
 
@@ -275,6 +285,9 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
                 s.setup.token = ""
             }
         },
+        .Moved { at } => s.moving.at = at.clone(),
+        .BackedUp { at } => s.moving.last = at,
+        .Said { text } => notify(mut s, text),
         .Bridged { id } => s.bridged = id.clone(),
         .Getting { progress } => {
             s.setup.step = .Getting
@@ -480,6 +493,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Standby { is_on } => if !is_busy(s) { ask_for(mut s, .Standby { id: s.selected.clone(), name: device_name(s, s.selected), url: if is_on { server_url(s, s.selected) } else { "" } }) },
         .Maker { m } => maker_update(mut s, m),
         .Server { is_on } => if !is_busy(s) { ask_for(mut s, if is_on { .Resume } else { .Pause }) },
+        .Moving { m } => moving_update(mut s, m.clone()),
         .Settings { m } => settings_update(mut s, m),
     }
 }
@@ -505,6 +519,7 @@ priv fn tick(mut s: App) {
     if s.writes is .Some(v) && s.now > v.until { s.writes = .None }
     if s.standing == .Joining && (s.setup.step == .Waiting || (s.setup.step == .Getting && s.setup.is_stuck)) && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) }
     settings_tick(mut s)
+    moving_tick(mut s)
 }
 
 /// Whether something on screen counts in seconds.

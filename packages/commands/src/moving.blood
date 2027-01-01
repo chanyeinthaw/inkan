@@ -17,7 +17,7 @@ priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi
     let counts = [c.clone() for c in [count_of(p.logins, "login"), count_of(p.cards, "card"), count_of(p.secrets, "secret"), count_of(p.notes, "note"), count_of(p.files, "file")] if !c.is_empty()]
     note("${imports.title_of(found.app)}: ${if counts.is_empty() { "nothing new" } else { std.text.join(counts, ", ") }}")
     if p.already > 0 { note("  ${p.already} are in the vault already and are skipped") }
-    for l in p.left { note("  ${l.what}: ${l.count} ${if l.is_kept { "become notes" } else { "cannot be imported" }}") }
+    for l in p.left { note("  ${l.what}: ${l.count} ${if l.is_kept { if l.count == 1 { "becomes a note" } else { "become notes" } } else { "cannot be imported" }}") }
     let total = plan.fresh.len()
     if total == 0 { return }
     if !w.has("--yes") {

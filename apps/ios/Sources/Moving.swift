@@ -130,7 +130,7 @@ private struct ImportPreviewPage: View {
                 if preview.already > 0 || !preview.left.isEmpty {
                     Card {
                         if preview.already > 0 { Line("Already there", "\(preview.already) skipped") }
-                        ForEach(preview.left, id: \.self) { Line($0.what, $0.isKept ? "\($0.count) as notes" : "\($0.count) not imported") }
+                        ForEach(preview.left, id: \.self) { Line($0.what, $0.isKept ? "\($0.count) as \($0.count == 1 ? "a note" : "notes")" : "\($0.count) not imported") }
                     }
                 }
             }
@@ -286,8 +286,8 @@ private struct RestorePage: View {
                 Line("Entries", info.entries.formatted())
             }
             Card {
-                Line(info.isSame ? "Deleted since then" : "Not in this vault", "\(info.gone) come back")
-                if info.changed > 0 { Line("Changed since then", "\(info.changed) stay as they are") }
+                Line(info.isSame ? "Deleted since then" : "Not in this vault", info.gone == 1 ? "1 comes back" : "\(info.gone) come back")
+                if info.changed > 0 { Line("Changed since then", info.changed == 1 ? "1 stays as it is" : "\(info.changed) stay as they are") }
             }
         }
         .footer {
