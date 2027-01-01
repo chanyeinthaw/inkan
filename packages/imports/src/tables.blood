@@ -109,7 +109,7 @@ priv fn dashlane_row(mut found: Found, mut d: Draft, file: str, columns: Vec<str
         d.kind = "card"
         d.title = if cell(columns, row, "account_name").is_empty() { cell(columns, row, "name") } else { cell(columns, row, "account_name") }
         if d.title.is_empty() { d.title = "Card" }
-        card(mut d, cell(columns, row, "account_holder"), "", cell(columns, row, "cc_number"), expiry(cell(columns, row, "expiration_month"), cell(columns, row, "expiration_year")), cell(columns, row, "code"))
+        card(mut d, CardText { holder: cell(columns, row, "account_holder"), number: cell(columns, row, "cc_number"), expiry: expiry(cell(columns, row, "expiration_month"), cell(columns, row, "expiration_year")), cvv: cell(columns, row, "code") })
         d.add_note(cell(columns, row, "note"))
         return true
     }

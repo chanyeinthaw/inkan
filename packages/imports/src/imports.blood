@@ -107,9 +107,11 @@ pub fn Draft.finish(mut d: Draft) {
 }
 
 /// What an entry has in the open, by which one that is in the vault already is found.
-pub fn mark_of(kind: str, title: str, username: str, url: str) -> str { std.text.lower("$kind\n${title.trim()}\n${username.trim()}\n${if url.is_empty() { "" } else { logins.host(url) }}") }
+pub struct Mark { pub kind: str, pub title: str, pub username: str, pub url: str }
 
-pub fn Draft.mark(d: Draft) -> str { mark_of(d.kind, d.title, d.username, if d.urls.is_empty() { "" } else { d.urls[0] }) }
+pub fn Mark.text(m: Mark) -> str { std.text.lower("${m.kind}\n${m.title.trim()}\n${m.username.trim()}\n${if m.url.is_empty() { "" } else { logins.host(m.url) }}") }
+
+pub fn Draft.mark(d: Draft) -> str { Mark { kind: d.kind.clone(), title: d.title.clone(), username: d.username.clone(), url: if d.urls.is_empty() { "" } else { d.urls[0].clone() } }.text() }
 
 /// The fields to write, with `tag` beside the draft's own.
 pub fn Draft.texts(d: Draft, tag: str) -> Vec<vault.Text> {

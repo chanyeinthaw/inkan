@@ -6,7 +6,7 @@ pub struct Plan { pub fresh: Vec<Draft>, pub already: u64 }
 
 pub fn plan(s: vault.State, found: Found) -> Plan {
     let known: Set<str> = Set.new()
-    for e in s.entries.values() { if !e.is_trashed() { let _ = known.insert(mark_of(e.open("kind"), e.open("title"), e.open("username"), e.open("urls").split("\n")[0])) } }
+    for e in s.entries.values() { if !e.is_trashed() { let _ = known.insert(Mark { kind: e.open("kind"), title: e.open("title"), username: e.open("username"), url: e.open("urls").split("\n")[0].clone() }.text()) } }
     let out = Plan { fresh: [], already: 0 }
     for d in found.drafts { if known.contains(d.mark()) { out.already += 1 } else { out.fresh.push(d.clone()) } }
     out

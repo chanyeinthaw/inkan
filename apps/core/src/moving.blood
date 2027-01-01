@@ -63,10 +63,10 @@ priv fn weekly_backup(q: FileAt) -> LastBackup needs { crypto.Crypto, sync.Blobs
 @derive(std.Json)
 priv struct BackupAt { priv path: str, priv keys: str, priv phrase: str = "" }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct BackupInfo { priv is_open: bool, priv at: i64 = 0, priv is_same: bool = false, priv entries: u64 = 0, priv gone: u64 = 0, priv changed: u64 = 0 }
 
-priv fn open_backup(s: vault.State, me: vault.Me, q: BackupAt) -> Option<sync.Backup> needs { crypto.Crypto, vault.Log, std.sys.Fs } fails { vault.Problem } {
+priv fn open_backup(s: vault.State, me: vault.Me, q: BackupAt) -> Option<sync.Backup> needs { crypto.Crypto, std.sys.Fs } fails { vault.Problem } {
     sync.open_backup(s, q.path, if q.phrase.is_empty() { keys_of(s, me, q.keys)? } else { vault.phrase_keys(q.phrase)? })?
 }
 

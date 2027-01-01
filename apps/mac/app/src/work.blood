@@ -482,10 +482,10 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .BackedUp { at: sync.last_backup()? })
             tell(d, .Said { text: if done.missing > 0 { "Saved without ${done.missing} files, which could not be fetched" } else { "Saved ${done.entries} entries" } })
         },
-        .Weekly { folder } => {
-            if !folder.is_empty() {
+        .Weekly { folder: into } => {
+            if !into.is_empty() {
                 let s = vault.load()?
-                let _ = sync.save_weekly(mut s, need_me()?, folder)?
+                let _ = sync.save_weekly(mut s, need_me()?, into)?
             }
             tell(d, .BackedUp { at: sync.last_backup()? })
         },

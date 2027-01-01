@@ -11,8 +11,8 @@ priv fn read_bitwarden(mut found: Found, j: Json, files: Vec<File>) fails { Unre
     for i in j.at("items").list() {
         let type = i.at("type").text()
         let d = Draft { kind: match type { "1" => "login", "3" => "card", _ => "note" }, title: i.at("name").text(), is_favourite: i.at("favorite").is_true() }
-        if names.get_cloned(i.at("folderId").text()) is .Some(name) { d.tag(name) }
-        for id in i.at("collectionIds").list() { if names.get_cloned(id.text()) is .Some(name) { d.tag(name) } }
+        if names.get_view(i.at("folderId").text()) is .Some(name) { d.tag(name) }
+        for id in i.at("collectionIds").list() { if names.get_view(id.text()) is .Some(name) { d.tag(name) } }
         match type {
             "1" => {
                 let l = i.at("login")
@@ -28,7 +28,7 @@ priv fn read_bitwarden(mut found: Found, j: Json, files: Vec<File>) fails { Unre
             },
             "3" => {
                 let c = i.at("card")
-                card(mut d, c.at("cardholderName").text(), c.at("brand").text(), c.at("number").text(), expiry(c.at("expMonth").text(), c.at("expYear").text()), c.at("code").text())
+                card(mut d, CardText { holder: c.at("cardholderName").text(), brand: c.at("brand").text(), number: c.at("number").text(), expiry: expiry(c.at("expMonth").text(), c.at("expYear").text()), cvv: c.at("code").text() })
             },
             "4" => {
                 found.leave("Identities", true)
@@ -60,12 +60,14 @@ priv fn read_bitwarden(mut found: Found, j: Json, files: Vec<File>) fails { Unre
     }
 }
 
-priv fn card(mut d: Draft, holder: str, brand: str, number: str, until: str, code: str) {
-    d.put("holder", holder)
-    d.put("brand", brand)
-    d.put("number", number)
-    d.put("expiry", until)
-    d.put("cvv", code)
+priv struct CardText { priv holder: str, priv brand: str = "", priv number: str, priv expiry: str, priv cvv: str }
+
+priv fn card(mut d: Draft, c: CardText) {
+    d.put("holder", c.holder)
+    d.put("brand", c.brand)
+    d.put("number", c.number)
+    d.put("expiry", c.expiry)
+    d.put("cvv", c.cvv)
 }
 
 /// Writes what an object has into the note, one line each.
@@ -198,7 +200,7 @@ priv fn read_proton(mut found: Found, j: Json) {
                     // 2029-04, or 042029 from older versions.
                     let until = c.at("expirationDate").text()
                     let at = if until.len() == 7 { expiry(until[5..], until[0..4]) } else if until.len() == 6 { expiry(until[0..2], until[2..]) } else { until }
-                    card(mut d, c.at("cardholderName").text(), "", c.at("number").text(), at, c.at("verificationNumber").text())
+                    card(mut d, CardText { holder: c.at("cardholderName").text(), number: c.at("number").text(), expiry: at, cvv: c.at("verificationNumber").text() })
                     d.custom("PIN", "hidden", c.at("pin").text())
                 },
                 "note" => {},

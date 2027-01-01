@@ -7,7 +7,7 @@ priv fn ask_yes(question: str) -> bool needs { std.os.Libc, std.sys.Stdio } fail
 }
 
 /// `inkan import FILE`
-priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     let file = w.need(0, "the file that the other program exported")?
     let bytes = std.sys.Fs.read(file) catch { _ => fail failure("Cannot read $file") }
     let files = host.files_in(file, bytes) catch { e => fail failure("$file is damaged") }
