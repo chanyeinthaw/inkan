@@ -352,6 +352,9 @@ const setup = [
     background: var(--desk);
     font: 400 17px/1.5 'Host Grotesk Variable', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+  }
+  /* Not on the body: Safari on a phone would still make the page as wide as the stamp reaches. */
+  main {
     overflow-x: clip;
   }
   :global(svg) {
