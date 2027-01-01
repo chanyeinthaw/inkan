@@ -115,9 +115,37 @@ pub fn approve_request(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: ap
         if t.request.device != r.device || t.request.box != r.box || t.request.command != r.command { fail Trouble { message: "This is another session" } }
         edit_session(mut s, me, keys, t, approval.joined_reads([x.clone() for x in t.request.reads if s.version(x.entry, x.field, x.change).is_some()], r.reads), 0)?
     }
+    // The device that asks looks for its answer where it asked, so a new primary comes after it.
+    let is_moving = r.acts.any({ a => a is .Primary { .. } })
+    if !is_moving { for a in r.acts { act(mut s, me, keys, r, a)? } }
     let signed = approval.approve(mut s, me, keys, r, hours) catch { e => fail trouble(e) }
-    if !r.writes.is_empty() { let _ = run(mut s, me)? }
+    if !r.writes.is_empty() || !r.acts.is_empty() { let _ = run(mut s, me)? }
     let _ = call<Carried, Empty>(mut s, me, "answer", Carried { signed })?
+    if is_moving { for a in r.acts { act(mut s, me, keys, r, a)? } }
+}
+
+/// Does what a request asks for.
+priv fn act(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, a: approval.Act) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
+    match a {
+        .Primary { device } => promote(mut s, me, keys, device, address_of(mut s, me, device)?)?,
+        .Standby { device, is_on } => {
+            let url = if is_on { address_of(mut s, me, device)? } else { "" }
+            s.set_standby(keys, device, url) catch { e => fail trouble(e) }
+        },
+        .Extend { session: id, title, hours } => {
+            let (t, _) = session(mut s, me, id)?
+            if t.request.command != title || t.request.device != r.device { fail Trouble { message: "This is another session" } }
+            edit_session(mut s, me, keys, t, [x.clone() for x in t.request.reads if s.version(x.entry, x.field, x.change).is_some()], hours)?
+        },
+        _ => a.apply(mut s, me, keys) catch { e => fail trouble(e) },
+    }
+}
+
+/// Where a machine says that its server answers.
+priv fn address_of(mut s: vault.State, me: vault.Me, device: str) -> str needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
+    for b in s.primary.standbys { if b.device == device { return b.url.clone() } }
+    for x in servers(mut s, me)? { if x.device == device { return x.url.clone() } }
+    fail Trouble { message: "This device runs no server that others can reach" }
 }
 
 pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs { crypto.Crypto, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
@@ -129,4 +157,15 @@ pub fn deny_request(mut s: vault.State, me: vault.Me, r: approval.Request) needs
 pub fn revoke_request(mut s: vault.State, me: vault.Me, request: str) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
     let signed = approval.revoke(me, request) catch { e => fail trouble(e) }
     let _ = call<Carried, Empty>(mut s, me, "revoke", Carried { signed })?
+}
+
+/// A new value as the owner reads it: a file by its name, and not its key.
+pub fn new_value(s: vault.State, keys: vault.Keys, r: approval.Request, w: approval.Write) -> str needs { crypto.Crypto } fails { vault.Problem } {
+    if w.field.starts_with("file:") || w.field.starts_with(vault.PASSKEY) {
+        let text = w.value.open ?? ""
+        return if text.is_empty() { "None" } else { (vault.read<FileNote>(text) catch { vault.Problem { .. } => return "Changed" }).name }
+    }
+    let text = r.new_text(s, keys, w)?
+    if w.field == "trashed" { return if text == "1" { "Yes" } else { "No" } }
+    if text.is_empty() { "None" } else { text }
 }

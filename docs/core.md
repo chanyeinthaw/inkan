@@ -133,11 +133,12 @@ Bytes are in base64url, as WebAuthn has them in JSON.
 Request = {
   id, device, device_kind, at, want, titles: [str], entry?, fields: [str], command, folder, site, hours,
   members: [str], reads: [{ change, entry, field }], usage: [{ session, entry, at, how, fields }],
+  told?: { title, lines: [str], verb, is_grave },
   state, until?, answered_at?               state is waiting, approved, denied, revoked or expired
 }
 ```
 
-For `session`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, or `vault` when an extension asks for the vault secret to turn on its PIN. The device is verified. `command`, `folder` and `site` are what that device says.
+For `session`, `hours` is the suggested or approved duration. An `expand` request adds approved fields to an existing session. `want` is `read`, `write` when an agent wants to change `fields` of an entry, `act` when a command asks for something else, or `vault` when an extension asks for the vault secret to turn on its PIN. `told` is what an `act` does, in words for the owner: show all of it, with `verb` on the button. `is_grave` marks what cannot be undone or gives lasting access. The device is verified. `command`, `folder` and `site` are what that device says.
 
 ### Devices
 

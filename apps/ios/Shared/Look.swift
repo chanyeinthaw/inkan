@@ -200,7 +200,8 @@ struct RowButton: View {
 
 /// The wide buttons at the end of a page or sheet. One that `fits` is as wide as its words.
 struct WideButton: View {
-    enum Look { case main, quiet, link }
+    /// `grave` is for what the owner should not approve by habit.
+    enum Look { case main, quiet, link, grave }
 
     let label: String
     var icon: String?
@@ -225,7 +226,7 @@ struct WideButton: View {
         .buttonStyle(.plain)
     }
 
-    private var ink: Color { look == .main ? .page : look == .link ? .link : .primary }
+    private var ink: Color { look == .main ? .page : look == .link ? .link : look == .grave ? .seal : .primary }
     private var back: Color { look == .main ? .primary : look == .link ? .clear : .fill }
 }
 

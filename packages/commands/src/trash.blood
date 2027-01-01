@@ -1,0 +1,105 @@
+/// The trash, and older versions of fields.
+namespace commands
+
+/// Entries in the trash, by name.
+priv fn trashed(s: vault.State) -> Vec<vault.Entry> {
+    let out = [e.clone() for e in s.entries.values() if e.is_trashed()]
+    out.sort_by { a, b => name_of(a).cmp(name_of(b)) }
+    out
+}
+
+@derive(std.Json)
+priv struct TrashLine { priv id: str, priv name: str, priv title: str, priv kind: str, priv trashed_at: i64 }
+
+/// `inkan trash`, `inkan trash restore NAME...` and `inkan trash erase NAME...`
+priv fn trash(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let all = trashed(h.s)
+    let op = w.plain.get_cloned(0) ?? ""
+    if op.is_empty() {
+        let lines = [TrashLine { id: e.id.clone(), name: name_of(e), title: e.open("title"), kind: e.open("kind"), trashed_at: trashed_at(e) } for e in all]
+        if w.has("--json") { return print("${std.json.encode(lines)}\n")? }
+        if lines.is_empty() { return note("The trash is empty") }
+        for l in lines { print("${l.id}  ${day_of(l.trashed_at)}  ${l.name}\n")? }
+        return
+    }
+    if op != "restore" && op != "erase" { fail failure("Use inkan trash, inkan trash restore NAME or inkan trash erase NAME") }
+    let _ = w.need(1, "a name")?
+    let chosen: Vec<vault.Entry> = []
+    for i in 1..w.plain.len() {
+        let .Some(e) = find_in(all, w.plain[i])? else { fail failure("There is no ${w.plain[i]} in the trash") }
+        if chosen.any({ x => x.id == e.id }) { continue }
+        if op == "restore" && (listed(h.s).any({ x => name_of(x) == name_of(e) }) || chosen.any({ x => name_of(x) == name_of(e) })) { fail failure("${name_of(e)} is taken. Rename the other one first: inkan edit ${name_of(e)} --rename NAME") }
+        chosen.push(e)
+    }
+    if op == "restore" {
+        let writes: Vec<approval.Write> = []
+        // Empty text in the open, as an app writes it.
+        for e in chosen { for c in approval.writes_of(h.s, e.id, [vault.Text { field: "trashed", text: "" }])? { writes.push(c.clone()) } }
+        let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
+    } else { act(mut h, dir, [.Erase { entry: e.id.clone() } for e in chosen], args)? }
+    let _ = sync.run(mut h.s, h.me)?
+    for e in chosen { note(if op == "restore" { "${name_of(e)} is back" } else { "${name_of(e)} is erased" }) }
+}
+
+priv fn trashed_at(e: vault.Entry) -> i64 { match e.fields.get_view("trashed") { .Some(f) => match f.current() { .Some(v) => v.at, .None => 0 }, .None => 0 } }
+
+priv fn time_of(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000 }) }
+priv fn day_of(at: i64) -> str { time_of(at)[0..10].clone() }
+
+/// Asks the owner to do something, which an app describes in its own words.
+priv fn act(mut h: Here, dir: str, acts: Vec<approval.Act>, args: Vec<str>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let why = purpose(inkan_line(args))
+    let _ = ask_with(mut h, dir, approval.ask_to(h.s, h.me, acts, why.command, why.folder)?)?
+    let _ = sync.run(mut h.s, h.me)?
+}
+
+@derive(std.Json)
+priv struct VersionLine { priv id: str, priv field: str, priv at: i64, priv device: str, priv is_current: bool, priv is_conflict: bool, @std.Json(omit_empty) priv open: str }
+
+/// All versions of an entry's fields that can come back, the latest first.
+priv fn versions_of(s: vault.State, e: vault.Entry, field: str) -> Vec<VersionLine> {
+    let out: Vec<VersionLine> = []
+    for name in e.fields.keys() {
+        if !approval.can_restore(name) || !(field.is_empty() || name == field || short_name(name) == field) { continue }
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        let current = match f.current() { .Some(v) => v.id.clone(), .None => "" }
+        for v in f.versions {
+            let device = match s.devices.get_view(v.by) { .Some(d) => d.name.clone(), .None => "" }
+            out.push(VersionLine { id: v.id.clone(), field: short_name(name), at: v.at, device, is_current: v.id == current, is_conflict: f.heads.len() > 1 && f.heads.contains(v.id), open: if name.starts_with("file:") { match (try vault.read<sync.FileNote>(v.value.open ?? "")).ok() { .Some(n) => n.name.clone(), .None => "" } } else { (v.value.open ?? "").clone() } })
+        }
+    }
+    out.sort_by { a, b => if a.at > b.at { Ordering.Less } else if a.at < b.at { Ordering.Greater } else { a.id.cmp(b.id) } }
+    out
+}
+
+/// `inkan history NAME[:FIELD]`
+priv fn history(h: Here, w: Words) needs { std.sys.Stdio } fails { Failure } {
+    let r = read_ref(w.need(0, "a name")?)
+    let e = need_entry(h.s, r.name)?
+    let lines = versions_of(h.s, e, r.field)
+    if lines.is_empty() { fail failure("${name_of(e)} has no ${r.field}") }
+    if w.has("--json") { return print("${std.json.encode(lines)}\n")? }
+    for l in lines {
+        let state = if l.is_conflict { "conflict" } else if l.is_current { "current" } else { "" }
+        print("${spaced([l.id.clone(), time_of(l.at), l.field.clone(), l.device.clone(), state, l.open.replace("\n", " ")])}\n")?
+    }
+}
+
+/// `inkan rollback NAME:FIELD VERSION`. The start of a version's id is enough.
+priv fn rollback(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let r = read_ref(w.need(0, "a name and field, such as stripe/key:value")?)
+    let id = w.need(1, "a version from inkan history")?
+    if r.field.is_empty() { fail failure("Name the field too, such as ${r.name}:value. inkan history ${r.name} lists them") }
+    let e = need_entry(h.s, r.name)?
+    let found: Vec<(str, str, bool)> = []
+    for name in e.fields.keys() {
+        if !approval.can_restore(name) || !(name == r.field || short_name(name) == r.field) { continue }
+        let .Some(f) = e.fields.get_view(name) else { continue }
+        for v in f.versions { if v.id.starts_with(id) { found.push((name.clone(), v.id.clone(), f.heads.len() == 1 && f.heads[0] == v.id)) } }
+    }
+    if found.is_empty() { fail failure("${r.name}:${r.field} has no version $id. Run: inkan history ${r.name}:${r.field}") }
+    if found.len() > 1 { fail failure("$id fits ${found.len()} versions. Write more of it") }
+    if found[0].2 { return note("This is the current version") }
+    act(mut h, dir, [.Restore { entry: e.id.clone(), field: found[0].0.clone(), version: found[0].1.clone() }], args)?
+    note("${r.name}:${r.field} is the version of ${found[0].1} again")
+}

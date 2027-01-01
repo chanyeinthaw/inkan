@@ -26,6 +26,9 @@ inkan insert stripe/key --format "sk_live_ and 24 letters" < key
 inkan insert atlas/postgres --env < .env             # each line is a value of one secret
 inkan show atlas/postgres:PGUSER                     # one of its values
 inkan edit stripe/key --title "Stripe"               # names, titles and hints, without the value
+inkan edit --json < edits.json                       # many entries with one approval
+inkan history stripe/key                             # older versions, and inkan rollback to one
+inkan health                                         # weak, old and reused passwords
 inkan help
 ```
 
@@ -33,7 +36,7 @@ However many secrets a command names, you approve them once. For suggestions wit
 
 ## Agent access
 
-**Once** asks for each read by default. **Session** lets an agent reuse approved fields for one task. Create a collection such as Deploy in the Mac or iPhone app, then run these commands in the agent’s shell.
+**Once** asks for each read by default. **Session** lets an agent reuse approved fields for one task. Create a collection such as Deploy in an app or with `inkan collection add Deploy aws/prod`, then run these commands in the agent’s shell.
 
 ```sh
 INKAN_SESSION=$(inkan session start "Deploy Atlas" --collection Deploy) || exit 1
@@ -52,15 +55,15 @@ Start and add wait for approval. You can name entries instead of a collection. I
 
 Start prints only the path of a private file. Pass that path in `INKAN_SESSION` to chosen subagents on the same device. Any process that can read the file and use that device's Inkan account can use the session. Keep it out of source control and chat.
 
-A session is an hour long unless you ask for more with `--for`, such as `--for 8h` or `--for 7d`, up to 30 days. The owner decides, and can make it longer later. One of a day or more survives a restart: its key is in the file. That of a shorter one is only in memory. To prepare a computer in advance, start a session for it in the app, run `inkan session list` there and use `inkan session claim ID` to get its file.
+A session is an hour long unless you ask for more with `--for`, such as `--for 8h` or `--for 7d`, up to 30 days. The owner decides, and can make it longer later. `inkan session extend --for 2h` asks for that. One of a day or more survives a restart: its key is in the file. That of a shorter one is only in memory. To prepare a computer in advance, start a session for it in the app, run `inkan session list` there and use `inkan session claim ID` to get its file.
 
 The apps show under Activity which device opened what, and when. `inkan activity` shows it of one computer.
 
 **Unattended** lets a service read without asking, either one entry or a whole collection. What you add to a collection later can be read too, and what you take out cannot. Administrators on that computer can read unattended secrets. Ending access cannot take back values or keys that were copied already. Change those secrets if needed.
 
-Inkan also keeps passkeys. The browser extension makes them and signs in with them, and so does AutoFill on the iPhone, which needs a paid Apple account to build: `INKAN_AUTOFILL=1 scripts/ios-app.sh`. Health in the apps finds passwords that are weak, old or used twice.
+Inkan also keeps passkeys. The browser extension makes them and signs in with them, and so does AutoFill on the iPhone, which needs a paid Apple account to build: `INKAN_AUTOFILL=1 scripts/ios-app.sh`. Health in the apps and `inkan health` find passwords that are weak, old or used twice.
 
-If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase.
+If the server is lost, promote a standby in the app, or run `inkan restore FILE` on a new computer and choose Recover in the app with your phrase. While it still runs, `inkan primary set NAME` asks to move it.
 
 ## Develop
 

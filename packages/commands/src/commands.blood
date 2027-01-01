@@ -15,6 +15,7 @@ Sessions
                                     Set INKAN_SESSION to that path to use a session.
   session add REF... [--collection NAME]
   session list|claim ID             Find and claim a session created in the app
+  session extend --for 2h           Ask to make the session end that long from now
   session status|end
 
 Read, which asks the owner unless a session or unattended grant allows it
@@ -31,17 +32,43 @@ Read, which asks the owner unless a session or unattended grant allows it
 
 Write
   insert NAME[:FIELD] [--env] [--kind KIND] [--format TEXT] [--title TEXT]
-         [--username TEXT] [--url URL] [--hint TEXT] [--tag TEXT]
+         [--username TEXT] [--url URL] [--hint TEXT] [--tag TEXT] [--visible]
                                     Save a secret from standard input. A new entry needs no approval, a change
                                     does. A secret can have several values, each with the name of its variable:
-                                    FIELD names one, and --env takes the lines of a .env file
-  generate NAME[:FIELD] [LENGTH] [--no-symbols] [--no-numbers]
-                                    Save a new password without showing it
+                                    FIELD names one, and --env takes the lines of a .env file. Logins have password,
+                                    otp and note, cards holder, number, expiry, cvv and note, and any other FIELD
+                                    is one of your own, which apps hide without --visible
+  insert --json                     Save many, from a list on standard input:
+                                    [{"name":"aws/prod","title":"AWS","values":{"KEY_ID":"...","SECRET":"..."}}]
+  generate NAME[:FIELD] [LENGTH] [--words N] [--no-symbols] [--no-numbers]
+                                    Save a new password without showing it. --words 5 makes one of words
   edit NAME [--rename NAME] [--title TEXT] [--username TEXT] [--url URL] [--hint TEXT] [--tag TEXT]
-                                    Ask to change what is public of an entry. Values stay. An empty text takes it away
+         [--remove FIELD]           Ask to change what is public of an entry, or to take a field away. Values stay.
+                                    An empty text takes it away
   edit --json                       The same for many entries with one approval, from a list on standard input:
                                     [{"name":"stripe/key","rename":"stripe/live","title":"Stripe"}]
   rm NAME...                        Ask to put entries in the trash
+  trash [--json]                    What is in the trash
+  trash restore|erase NAME...       Ask to bring entries back, or to erase them for good
+  history NAME[:FIELD] [--json]     Older versions, without the values
+  rollback NAME:FIELD VERSION       Ask to go back to a version. This also settles a conflict
+  file list NAME [--json]
+  file add NAME PATH                Ask to add a file
+  file get NAME:FILE [--out PATH]   Ask to save a file here
+  file rm NAME:FILE
+  health [--json]                   Ask to check for weak, old and reused passwords, without showing any
+
+Access, which the owner always decides on
+  collection [--json]               The collections, and which computers read them without asking
+  collection show NAME [--json]
+  collection add|remove NAME ENTRY...
+  collection rm NAME                Delete a collection. Its entries stay
+  unattended [--json]               What computers read without asking
+  unattended allow|end NAME... [--collection NAME] [--device NAME]
+                                    Without --device it is this computer
+  device remove NAME                Remove a device from the vault
+  primary set NAME                  Make another computer the primary
+  standby add|remove NAME
 
 This computer
   join URL [--name NAME]            Ask to join a vault
@@ -79,13 +106,13 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--remove" | "--domains" | "--yes" => .Some(0),
-        "--collection" | "--for" | "--kind" | "--format" | "--rename" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" => .Some(1),
+        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--visible" | "--remove" | "--domains" | "--yes" => .Some(0),
+        "--collection" | "--for" | "--kind" | "--format" | "--rename" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" | "--words" | "--out" | "--device" => .Some(1),
         _ => .None,
     }
 }
 
-priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
+priv fn read_words(command: str, args: Vec<str>) -> Words fails { Failure } {
     let w = Words { options: Map.new() }
     let i: u64 = 0
     while i < args.len() {
@@ -97,6 +124,8 @@ priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
         }
         if !word.starts_with("--") { w.plain.push(word); continue }
         let .Some(size) = option_size(word) else { fail failure("Unknown option $word. Run: inkan help") }
+        // `tunnel --remove` takes all away, and `edit --remove FIELD` a field.
+        if command == "edit" && word == "--remove" { size = 1 }
         if i + size > args.len() { fail failure("$word needs a value") }
         let values = w.options.get_cloned(word) ?? []
         for _ in 0..size { values.push(args[i].clone()); i += 1 }
@@ -144,7 +173,7 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                     make_dir(dir)?
                     provide { sync.Folder("$dir/blobs") } {
                         if command == "serve" {
-                            let w = read_words(rest)?
+                            let w = read_words(command, rest)?
                             logs.Log.info("Starting inkan v$version")
                             provide { host.Sqlite("$dir/inkan.db", false) } { db.prepare()? }
                             let listen = w.one("--listen")
@@ -158,11 +187,11 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                             }
                             return 0
                         }
-                        if command == "logs" { return print_logs(read_words(rest)?, dir)? }
+                        if command == "logs" { return print_logs(read_words(command, rest)?, dir)? }
                         logs.Log.info("inkan $command")
                         let code = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
                             db.prepare()?
-                            vault_command(command, args, read_words(rest)?, dir)?
+                            vault_command(command, args, read_words(command, rest)?, dir)?
                         }
                         updates.background(version)
                         return code
@@ -206,7 +235,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
+        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "health" | "trash" | "history" | "rollback" | "file" | "collection" | "unattended" | "device" | "primary" | "standby" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
@@ -226,12 +255,17 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             let otp = logins.parse(texts[0]) catch { e => fail failure("The code of this entry does not work: $e") }
             print("${(logins.code(otp, vault.now().to_u64()) catch { e => fail failure("The code of this entry does not work: $e") }).code}\n")?
         },
-        "insert" => insert(mut h, w, args, dir)?,
-        "generate" => {
-            let length = std.text.parse_u64(w.plain.get_cloned(1) ?? "20") catch { _ => fail failure("The length is a number") }
-            let made = logins.generate(logins.Options { length, has_numbers: !w.has("--no-numbers"), has_symbols: !w.has("--no-symbols") }) catch { _ => fail failure("No randomness") }
-            save(mut h, w, args, dir, [("", made)])?
-        },
+        "insert" => if w.has("--json") { insert_many(mut h, args, dir)? } else { insert(mut h, w, args, dir)? },
+        "generate" => save(mut h, w, args, dir, [("", generated(w)?)])?,
+        "health" => check_health(mut h, w, args, dir)?,
+        "trash" => trash(mut h, w, args, dir)?,
+        "history" => history(h, w)?,
+        "rollback" => rollback(mut h, w, args, dir)?,
+        "file" => file(mut h, w, args, dir)?,
+        "collection" => collection(mut h, w, args, dir)?,
+        "unattended" => unattended(mut h, w, args, dir)?,
+        "device" => device(mut h, w, args, dir)?,
+        "primary" | "standby" => serving(mut h, command, w, args, dir)?,
         "edit" => edit(mut h, w, args, dir)?,
         "rm" => {
             let _ = w.need(0, "a name")?
@@ -268,6 +302,18 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
     }
     sync.send_files(mut h.s, h.me)?
     0
+}
+
+/// The password that `inkan generate` saves.
+priv fn generated(w: Words) -> str needs { crypto.Crypto, std.sys.Random } fails { Failure } {
+    if w.has("--words") {
+        let count = std.text.parse_u64(w.one("--words")) ?? 0
+        if count < 3 || count > 20 { fail failure("--words takes a number from 3 to 20") }
+        let list = [l.clone() for l in (crypto.Crypto.words() catch { e => fail failure(e.message) }).lines()]
+        return logins.passphrase(list, logins.Phrase { count }, "-") catch { _ => fail failure("No randomness") }
+    }
+    let length = std.text.parse_u64(w.plain.get_cloned(1) ?? "20") catch { _ => fail failure("The length is a number") }
+    logins.generate(logins.Options { length, has_numbers: !w.has("--no-numbers"), has_symbols: !w.has("--no-symbols") }) catch { _ => fail failure("No randomness") }
 }
 
 priv fn inkan_line(args: Vec<str>) -> Vec<str> {
@@ -359,10 +405,13 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
 /// A value as a file or standard input has it. Text of several lines ends its last one, because ssh refuses a key that does not.
 priv fn as_file(text: str) -> str { if text.contains("\n") && !text.ends_with("\n") { "$text\n" } else { text.clone() } }
 
-priv fn write_private(file: str, text: str) needs { std.sys.Fs } fails { Failure } {
+priv fn write_private(file: str, text: str) needs { std.sys.Fs } fails { Failure } { write_private_bytes(file, std.bytes.of_str(text))? }
+
+/// Writes a new file, which only this user may open.
+priv fn write_private_bytes(file: str, content: [u8]) needs { std.sys.Fs } fails { Failure } {
     let bad = failure("Cannot write $file")
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600) catch { _ => fail bad }
-    let done = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    let done = try std.sys.Fs.write_all(fd, content)
     std.sys.Fs.close_quiet(move fd)
     if done.is_err() { fail bad }
 }
@@ -386,7 +435,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     let found = find_entry(h.s, name)?
     let is_login = w.has("--username") || w.has("--url")
     let kind = match found { .Some(e) => e.open("kind"), .None => if w.has("--kind") { w.one("--kind") } else if is_login { "login" } else { "secret" } }
-    match kind { "login" | "secret" | "card" | "note" => {}, _ => fail failure("The kind is login, secret, card or note") }
+    if !is_kind(kind) { fail failure("The kind is login, secret, card or note") }
     if w.has("--env") && kind != "secret" { fail failure("Only a secret has several values") }
     let texts: Vec<vault.Text> = []
     let formats = w.all("--format")
@@ -396,8 +445,8 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
         let field = field_to_write(found, kind, if v.0.is_empty() { r.field } else { v.0 })?
         if vault.is_open_field(field) || vault.is_apart(field) { fail failure("$field is not a secret field") }
         if i < formats.len() { texts.push(vault.Text { field: "${vault.FORMAT}$field", text: formats[i].clone() }) }
-        let open: Option<str> = if kind == "card" && field == "number" && v.1.len() > 4 { .Some("•••• ${v.1[v.1.floor_char_boundary(v.1.len() - 4)..]}") } else { .None }
-        texts.push(vault.Text { field, text: v.1.clone(), open })
+        if w.has("--visible") && !field.starts_with(OWN) { fail failure("--visible is for a field of your own, such as ${r.name}:\"Backup email\"") }
+        texts.push(text_to_write(found, field, v.1, w.has("--visible")))
     }
     for pair in [("--title", "title"), ("--username", "username"), ("--hint", "hint")] { if w.has(pair.0) { texts.push(vault.Text { field: pair.1.clone(), text: w.one(pair.0) }) } }
     for pair in [("--url", "urls"), ("--tag", "tags")] { if w.has(pair.0) { texts.push(vault.Text { field: pair.1.clone(), text: std.text.join(w.all(pair.0), "\n") }) } }
@@ -414,7 +463,28 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     note("Saved $name${if is_sent { "" } else { ". It is sent when the primary can be reached" }}")
 }
 
-/// The field for a name that people use, or for none. What a secret does not have yet becomes another of its values.
+/// Before the name of a field of one's own.
+priv const OWN: str = "x:"
+
+priv fn is_kind(kind: str) -> bool { match kind { "login" | "secret" | "card" | "note" => true, _ => false } }
+
+/// The fields that every entry of a kind can have.
+priv fn is_usual(kind: str, name: str) -> bool {
+    match kind {
+        "login" => name == "password" || name == "otp" || name == "note",
+        "card" => name == "holder" || name == "number" || name == "expiry" || name == "cvv" || name == "note",
+        _ => name == "note",
+    }
+}
+
+/// A value for a field. One of one's own stays visible in the apps when it was.
+priv fn text_to_write(found: Option<vault.Entry>, field: str, text: str, is_visible: bool) -> vault.Text {
+    let was_visible = match found { .Some(e) => e.open(field) == "text", .None => false }
+    vault.text_of(field, text, if is_visible || was_visible { "text" } else { "hidden" })
+}
+
+/// The field for a name that people use, or for none. What a secret does not have yet becomes another of its values, and
+/// what others do not have a field of one's own.
 priv fn field_to_write(found: Option<vault.Entry>, kind: str, name: str) -> str fails { Failure } {
     if found is .Some(e) {
         for f in sealed_fields(e) { if short_name(f) == name { return f.clone() } }
@@ -425,7 +495,13 @@ priv fn field_to_write(found: Option<vault.Entry>, kind: str, name: str) -> str 
         }
     }
     if name.is_empty() { return main_field(kind) }
-    if kind != "secret" || name == "value" || name == "note" { return name.clone() }
+    if kind != "secret" {
+        if is_usual(kind, name) { return name.clone() }
+        if vault.is_open_field(name) { fail failure("$name is public. Change it with inkan edit") }
+        if name.contains("\n") || name.trim().is_empty() { fail failure("The name of a field is one line") }
+        return "$OWN$name"
+    }
+    if name == "value" || name == "note" { return name.clone() }
     if !is_variable(name) { fail failure("$name cannot be the name of a variable") }
     "${vault.PART}$name"
 }

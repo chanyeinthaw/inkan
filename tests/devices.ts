@@ -35,6 +35,7 @@ interface Request {
   readonly titles: ReadonlyArray<string>
   readonly members: ReadonlyArray<string>
   readonly answered_at: number
+  readonly told?: { title: string; lines: ReadonlyArray<string>; verb: string; is_grave: boolean }
 }
 interface Replies {
   'phrase.new': { words: ReadonlyArray<string> }
@@ -47,6 +48,7 @@ interface Replies {
   entries: { entries: ReadonlyArray<Entry> }
   'entry.save': { id: string }
   'entry.read': { values: ReadonlyArray<Value> }
+  request: Request
   'request.values': { values: ReadonlyArray<Value & { entry: string }> }
   'entry.history': {
     versions: ReadonlyArray<{ id: string; field: string; is_conflict: boolean }>
@@ -73,6 +75,7 @@ interface Replies {
   'file.add': { file: string }
   'file.open': { path: string }
   'primary.promote': object
+  servers: { servers: ReadonlyArray<{ device: string; url: string }> }
   'backup.save': { entries: number }
 }
 type Call = <N extends keyof Replies>(name: N, input?: object) => Promise<Replies[N]>
@@ -91,7 +94,7 @@ async function app(name: string) {
       waiting.push(line =>
         line.startsWith('0')
           ? resolve(JSON.parse(line.slice(1)))
-          : reject(new Error(line.slice(1))),
+          : reject(new Error(`${line.slice(1)} (${name})`)),
       )
       child.stdin.write(`${name}\t${JSON.stringify({ ...input, dir })}\n`)
     })
@@ -172,9 +175,10 @@ const freePort = () =>
 const servers: Array<ChildProcess> = []
 
 /** Starts a server and answers what it says first. */
-async function serve(name: string, until: RegExp) {
+async function serve(name: string, until: RegExp, isKnown = false) {
   const port = await freePort()
-  const child = spawn(program, ['serve', '--listen', `127.0.0.1:${port}`], {
+  const address = isKnown ? ['--url', `http://127.0.0.1:${port}`] : []
+  const child = spawn(program, ['serve', '--listen', `127.0.0.1:${port}`, ...address], {
     env: environment(name),
     stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -631,6 +635,149 @@ try {
     assert.match(left, /demo\/server/)
   })
 
+  /** Runs a command that the owner approves, and answers what the owner read. */
+  const allowed = async (args: ReadonlyArray<string>, input = '', hours = 0) => {
+    const running = inkan('laptop', args, { input })
+    const asked = await waiting()
+    await approve(asked.id, { hours })
+    const ran = await running
+    assert.equal(ran.code, 0, ran.err)
+    return { ...ran, told: asked.told }
+  }
+  const json = async (...args: ReadonlyArray<string>) => {
+    const ran = await inkan('laptop', [...args, '--json'])
+    assert.equal(ran.code, 0, ran.err)
+    return JSON.parse(ran.out)
+  }
+
+  await step('wrong JSON is refused with all that is wrong, and nothing is saved', async () => {
+    const says = async (command: string, input: string, ...whys: ReadonlyArray<RegExp>) => {
+      const ran = await inkan('laptop', [command, '--json'], { input })
+      assert.equal(ran.code, 1)
+      for (const why of whys) assert.match(ran.err, why)
+    }
+    await says('edit', '[{"name": "a",\n ]', /line 2, column 2: this is not valid JSON/)
+    await says('edit', '{"name": "a"}', /expected a list of objects, found an object/)
+    const wrong = [{ name: 'demo/server', titel: 'x', tags: 'a' }, { title: 1 }, 'x']
+    await says(
+      'edit',
+      JSON.stringify(wrong),
+      /\[0\]\.titel: unknown field\. Did you mean title\?/,
+      /\[0\]\.tags: expected a list of texts, found a text/,
+      /\[1\]\.name: is missing/,
+      /\[1\]\.title: expected a text, found a number/,
+      /\[2\]: expected an object, found a text/,
+      /5 problems\. Nothing was changed/,
+      /A full example:/,
+    )
+    const good = { name: 'json/good', values: { value: 'x' } }
+    await says('insert', JSON.stringify([good, { name: 'json/bad' }]), /\[1\]\.values: is missing/)
+    assert.doesNotMatch((await inkan('laptop', ['ls'])).out, /json\//)
+  })
+
+  await step('a list of entries is saved at once, with fields of their own', async () => {
+    const rows = [
+      {
+        name: 'json/aws',
+        title: 'AWS',
+        tags: ['a'],
+        values: { KEY_ID: 'id', SECRET: 'two\nlines' },
+      },
+      {
+        name: 'json/site',
+        urls: ['example.org'],
+        values: { password: 'pw', 'Backup email': 'b@c' },
+      },
+    ]
+    const added = await inkan('laptop', ['insert', '--json'], { input: JSON.stringify(rows) })
+    assert.equal(added.code, 0, added.err)
+    await all()
+    assert.equal(await readOn(phone, keys, 'json/aws', 'part:SECRET'), 'two\nlines')
+    assert.equal(await readOn(phone, keys, 'json/site', 'x:Backup email'), 'b@c')
+    await allowed(['insert', 'json/site:Shown', '--visible'], 'seen')
+    const shown = await allowed(['show', 'json/site:Shown'])
+    assert.equal(shown.out, 'seen\n')
+    await allowed(['edit', 'json/site', '--remove', 'Shown'])
+    assert.deepEqual(
+      (await json('info', 'json/site')).fields.map(({ name }: { name: string }) => name),
+      ['password', 'Backup email'],
+    )
+    const made = await inkan('laptop', ['generate', 'json/words', '--words', '5'])
+    assert.equal(made.code, 0, made.err)
+    await all()
+    assert.match((await readOn(phone, keys, 'json/words')) ?? '', /^(\w+-){4}\w+$/)
+  })
+
+  await step('the trash, older versions and files work from the command line', async () => {
+    const back = await allowed(['trash', 'restore', 'demo/old'])
+    assert.match(back.err, /demo\/old is back/)
+    const gone = await allowed(['trash', 'erase', 'demo/older'])
+    assert.equal(gone.told?.is_grave, true)
+    assert.deepEqual(gone.told?.lines, ['demo/older'])
+    assert.deepEqual(await json('trash'), [])
+
+    await allowed(['insert', 'demo/old'], 'y')
+    const versions = await json('history', 'demo/old:value')
+    assert.equal(versions.length, 2)
+    await allowed(['rollback', 'demo/old:value', versions[1].id.slice(0, 12)])
+    assert.equal((await allowed(['show', 'demo/old'])).out, 'x\n')
+
+    const content = randomBytes(5000)
+    await writeFile(`${home}/cert.pem`, content)
+    await allowed(['file', 'add', 'demo/old', `${home}/cert.pem`])
+    assert.equal((await json('file', 'list', 'demo/old'))[0].name, 'cert.pem')
+    await allowed(['file', 'get', 'demo/old:cert.pem', '--out', `${home}/got.pem`])
+    assert.deepEqual(await readFile(`${home}/got.pem`), content)
+    await allowed(['file', 'rm', 'demo/old:cert.pem'])
+    assert.deepEqual(await json('file', 'list', 'demo/old'), [])
+
+    const health = await allowed(['health', '--json'])
+    const one = JSON.parse(health.out).find(({ name }: { name: string }) => name === 'One')
+    assert(one.problems.includes('weak'))
+    assert.doesNotMatch(health.out, /password1/)
+  })
+
+  await step('collections, unattended reads and longer sessions are asked for', async () => {
+    const added = await allowed(['collection', 'add', 'Ship', 'demo/old', 'demo/server'])
+    assert.equal(added.told?.title, 'Add to Ship')
+    const allow = await allowed(['unattended', 'allow', '--collection', 'Ship'])
+    assert.equal(allow.told?.is_grave, true)
+    assert.equal((await inkan('laptop', ['show', 'demo/old'])).out, 'x\n')
+    assert.deepEqual(await json('unattended'), [{ device: 'laptop', collection: 'Ship' }])
+    await allowed(['unattended', 'end', '--collection', 'Ship'])
+    assert.deepEqual(await json('unattended'), [])
+    await allowed(['collection', 'rm', 'Ship'])
+    assert.deepEqual(await json('collection'), [])
+
+    const session = (await allowed(['session', 'start', 'Long', 'demo/old'], '', 1)).out.trim()
+    const extending = inkan('laptop', ['session', 'extend', '--for', '5h'], { session })
+    await approve((await waiting()).id)
+    assert.match((await extending).err, /Long · 5 h left/)
+    await inkan('laptop', ['session', 'end'], { session })
+
+    await allowed(['device', 'remove', 'Chrome'])
+    assert.doesNotMatch((await inkan('laptop', ['devices'])).out, /Chrome/)
+  })
+
+  const marks = async () => (await inkan('laptop', ['devices'])).out
+  await step('the primary moves to the laptop and back', async () => {
+    const { child } = await serve('laptop', /(\S+:\d+)/, true)
+    await until('The address of the laptop', async () =>
+      (await phone.call('servers')).servers.length > 0 ? true : undefined,
+    )
+    await allowed(['standby', 'add', 'laptop'])
+    assert.match(await marks(), /laptop {2}cli, standby/)
+    await allowed(['primary', 'set', 'laptop'])
+    assert.match(await marks(), /laptop {2}cli, primary/)
+    for (const device of [phone, mac]) await device.sync()
+    await allowed(['primary', 'set', 'silicon'])
+    assert.match(await marks(), /silicon {2}cli, primary/)
+    await allowed(['standby', 'remove', 'laptop'])
+    assert.doesNotMatch(await marks(), /standby/)
+    for (const device of [phone, mac]) await device.sync()
+    child.kill()
+  })
+
   await step('a removed laptop learns nothing new', async () => {
     await phone.call('device.remove', { id: await deviceId('laptop'), keys })
     await phone.sync()
@@ -646,7 +793,7 @@ try {
   })
 
   await step('without the server, a backup and the phrase bring all of it back', async () => {
-    await all()
+    for (const device of [phone, mac]) await device.sync()
     await phone.call('backup.save', { path: `${home}/backup` })
     first.kill()
     await new Promise(resolve => first.once('exit', resolve))

@@ -88,7 +88,7 @@ priv fn selected_reads(s: vault.State, w: Words, start: u64) -> Vec<approval.Rea
 }
 
 priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, host.Ffi, vault.Log, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem, sync.Trouble } {
-    let op = w.need(0, "start, add, status or end")?
+    let op = w.need(0, "start, add, extend, status or end")?
     if op == "list" {
         for t in sync.tickets(mut h.s, h.me)? {
             if t.request.is_session() && t.request.device == h.me.device && t.is_active(vault.now()) {
@@ -136,7 +136,14 @@ priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, 
             if reads.is_empty() { note("Already approved"); return }
             add_reads(mut h, dir, active, secret, reads)?
         },
-        _ => fail failure("Use session start, add, status, end, list or claim"),
+        "extend" => {
+            let hours = hours_of(w.one("--for"))?
+            let why = purpose(["inkan", "session", "extend", "--for", w.one("--for")])
+            let _ = ask_with(mut h, dir, approval.ask_to(h.s, h.me, [.Extend { session: active.request.id.clone(), title: active.request.command.clone(), hours }], why.command, why.folder)?)?
+            let (now, _, _) = active_session(mut h, dir)?
+            note("${now.request.command} · ${left_of(now)} left")
+        },
+        _ => fail failure("Use session start, add, extend, status, end, list or claim"),
     }
 }
 

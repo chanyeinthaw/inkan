@@ -129,7 +129,7 @@ These are signed like items, with another domain, and are not in the log.
 | Domain | Fields | |
 | --- | --- | --- |
 | `session` | `device`, `nonce` | Signs in to the primary. `device` is `owner` during recovery |
-| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
+| `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
 | `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. The primary keeps it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
@@ -138,6 +138,19 @@ These are signed like items, with another domain, and are not in the log.
 A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. The primary accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.
 
 For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Both need a current grant from the primary. A dishonest primary could withhold revocations or replay a previously signed grant until expiry.
+
+An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last four there is only one. The approver does it from what the vault is then, and after that answers. Only `primary` comes after the answer, because the device that asks waits at the old one.
+
+| `do` | Fields | |
+| --- | --- | --- |
+| `restore` | `entry`, `field`, `version` | Writes a `restore`. Not for `agents`, `collections`, `trashed` and `kind` |
+| `erase` | `entry` | Writes an `erase`, if the entry is in the trash |
+| `collect` | `collection`, `entry`, `is_in` | Puts an entry into a collection or takes it out |
+| `allow` | `device`, `entry`, `collection`, `is_allowed` | Unattended access to one entry, or to a collection when `entry` is empty |
+| `remove` | `device` | Removes a device, but never the approver's own |
+| `primary` | `device` | Makes it the primary |
+| `standby` | `device`, `is_on` | |
+| `extend` | `session`, `title`, `hours` | Makes a session of the same device end `hours` from now |
 
 A request link is `<primary>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
 

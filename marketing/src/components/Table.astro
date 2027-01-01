@@ -15,7 +15,7 @@ const abilities: ReadonlyArray<{ name: string; can: ReadonlyArray<Mark> }> = [
   { name: 'Read a secret', can: ['own', 'own', 'ask', 'ask'] },
   { name: 'Change a secret', can: ['own', 'own', 'ask', 'ask'] },
   { name: 'Sign in with a passkey', can: ['no', 'no', 'no', 'ask'] },
-  { name: 'Find weak passwords', can: ['own', 'own', 'no', 'no'] },
+  { name: 'Find weak passwords', can: ['own', 'own', 'ask', 'no'] },
   { name: 'Approve requests', can: ['own', 'own', 'no', 'no'] },
   { name: 'Host the vault', can: ['no', 'yes', 'yes', 'no'] },
 ]

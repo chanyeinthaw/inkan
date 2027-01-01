@@ -8,7 +8,7 @@ extension Request {
         switch want {
         case .session: length(hours)
         case .expand: "Add to Session"
-        case .write: "Change"
+        case .write, .act: "Change"
         case .vault: "PIN"
         case .read: "Once"
         }
@@ -49,6 +49,7 @@ extension Vault {
         let reason = switch request.want {
         case .session: "Give \(request.device) \(count) for \(length(hours))"
         case .expand: "Add \(count) to \(request.title)"
+        case .act: "\(request.title), as \(request.device) asks"
         default: "Approve \(request.title)"
         }
         let hours = request.want == .session ? hours : 0
@@ -138,7 +139,7 @@ private struct RequestCard: View {
                 HStack(spacing: 10) {
                     WideButton("Deny", look: .quiet) { vault.deny(request) }
                     // What would change is on the sheet.
-                    if request.want == .write { WideButton("Review", action: open) } else {
+                    if request.want == .write || request.told != nil { WideButton("Review", action: open) } else {
                         WideButton(request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve", icon: "face") { action.run { try await vault.approve(request, hours: request.hours) } }
                     }
                 }
@@ -359,7 +360,9 @@ struct ApproveSheet: View {
                 Text(request.title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                 Text(request.origin).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            if let members = request.members, !members.isEmpty {
+            if let told = request.told {
+                if !told.lines.isEmpty { Card { ForEach(Array(told.lines.enumerated()), id: \.offset) { Text($1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12).frame(minHeight: 50) } } }
+            } else if let members = request.members, !members.isEmpty {
                 Card { ForEach(members, id: \.self, content: member) }
             }
             if !request.isGrant || !isWaiting || !request.site.isEmpty && !request.folder.isEmpty { Card {
@@ -396,7 +399,7 @@ struct ApproveSheet: View {
                     vault.deny(request)
                     close()
                 }
-                WideButton(verb, icon: "face") {
+                WideButton(verb, icon: "face", look: request.told?.isGrave == true ? .grave : .main) {
                     action.run {
                         try await vault.approve(request, hours: hours, members: request.isGrant ? selected.sorted() : nil)
                         close()
@@ -408,6 +411,7 @@ struct ApproveSheet: View {
     }
 
     private var verb: String {
+        if let told = request.told { return told.verb }
         let isPart = request.isGrant && selected.count < (request.members ?? []).count && !selected.isEmpty
         return (request.want == .expand ? "Add" : request.want == .read ? "Allow Once" : "Approve") + (isPart ? " \(selected.count)" : "")
     }

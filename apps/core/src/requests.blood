@@ -13,6 +13,8 @@ priv struct Request {
     priv reads: Vec<approval.Read>
     priv usage: Vec<sync.Seen>
     @std.Json(omit_empty) priv entry: Option<str> = .None
+    /// What an `act` would do.
+    @std.Json(omit_empty) priv told: Option<approval.Told> = .None
     priv fields: Vec<str>
     priv command: str
     priv folder: str
@@ -31,6 +33,7 @@ priv fn request_of(s: vault.State, t: sync.Ticket) -> Request {
     let r = t.request
     let touched: Vec<(str, str)> = [(x.entry.clone(), x.field.clone()) for x in r.reads]
     for w in r.writes { touched.push((w.entry.clone(), w.field.clone())) }
+    let told = r.told(s)
     let entries: Vec<str> = []
     let fields: Vec<str> = []
     for x in touched {
@@ -43,11 +46,12 @@ priv fn request_of(s: vault.State, t: sync.Ticket) -> Request {
         let .Some(e) = s.entries.get_view(id) else { continue }
         titles.push(e.open("title"))
     }
+    if told is .Some(x) { titles.push(x.title.clone()) }
     let (device, device_kind) = match s.devices.get_view(r.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }
     let is_answered = t.answered_at > 0
     Request {
         id: r.id.clone(), device, device_kind, at: t.at, want: r.want.clone(), titles, members: entries.clone(), usage: t.usage.clone(), reads: r.reads.clone(), entry: if entries.len() == 1 { .Some(entries[0].clone()) } else { .None },
-        fields, command: r.command.clone(), folder: r.folder.clone(), site: r.site.clone(), hours: if is_answered { t.hours } else { hours },
+        told, fields, command: r.command.clone(), folder: r.folder.clone(), site: r.site.clone(), hours: if is_answered { t.hours } else { hours },
         state: state_of(t.outcome), until: if t.outcome == .Approved && t.hours > 0 { .Some(t.until()) } else { .None },
         answered_at: if is_answered { .Some(t.answered_at) } else { .None }
     }
@@ -100,7 +104,7 @@ priv fn request_values(q: OpenWrites) -> NewValues needs { crypto.Crypto, sync.W
     let keys = keys_of(s, me, q.keys)?
     let values: Vec<NewValue> = []
     for w in r.writes {
-        values.push(NewValue { entry: w.entry.clone(), name: w.field.clone(), value: r.new_text(s, keys, w)? })
+        values.push(NewValue { entry: w.entry.clone(), name: w.field.clone(), value: sync.new_value(s, keys, r, w)? })
     }
     NewValues { values }
 }

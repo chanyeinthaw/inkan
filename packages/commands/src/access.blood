@@ -1,0 +1,139 @@
+/// Who reads what by itself, and the devices that serve the vault. The owner decides on each, by a request that an app
+/// describes in its own words.
+namespace commands
+
+/// The one device that people mean by a name or id. A Mac and its server have one name: `kind` chooses, and without it
+/// the Mac stands for both.
+priv fn need_device(s: vault.State, name: str, kind: str) -> vault.Device fails { Failure } {
+    let lower = std.text.ascii_lower_str(name)
+    let all = [d.clone() for d in s.devices.values() if !d.is_removed && (kind.is_empty() || d.kind == kind)]
+    for d in all { if d.id == name { return d.clone() } }
+    let found = [d.clone() for d in all if std.text.ascii_lower_str(d.name) == lower]
+    if kind.is_empty() && found.len() == 2 && s.twin(found[0].id) == .Some(found[1].id.clone()) { return if found[0].kind == "mac" { found[0].clone() } else { found[1].clone() } }
+    if found.len() > 1 { fail failure("${found.len()} devices are called $name. Use an id: ${std.text.join([d.id.clone() for d in found], ", ")}") }
+    if found.is_empty() { fail failure("There is no ${if kind == "cli" { "computer" } else { "device" }} $name. It is one of: ${std.text.join([d.name.clone() for d in all], ", ")}") }
+    found[0].clone()
+}
+
+priv fn device_name(s: vault.State, id: str) -> str { match s.devices.get_view(id) { .Some(d) => d.name.clone(), .None => id.clone() } }
+
+@derive(std.Json)
+priv struct CollectionLine { priv name: str, priv members: Vec<str>, priv unattended: Vec<str> }
+
+priv fn collections_of(s: vault.State) -> Vec<CollectionLine> {
+    let out: Vec<CollectionLine> = []
+    for e in listed(s) { for c in e.collections() {
+        let is_there = false
+        for x in mut out { if x.name == c.name { x.members.push(name_of(e)); is_there = true } }
+        if !is_there { out.push(CollectionLine { name: c.name.clone(), members: [name_of(e)], unattended: [device_name(s, d) for d in c.devices] }) }
+    } }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// `inkan collection`
+priv fn collection(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let all = collections_of(h.s)
+    let op = w.plain.get_cloned(0) ?? ""
+    if op.is_empty() {
+        if w.has("--json") { return print("${std.json.encode(all)}\n")? }
+        for c in all { print("${spaced([c.name.clone(), "${c.members.len()}", if c.unattended.is_empty() { "" } else { "unattended on ${std.text.join(c.unattended, ", ")}" }])}\n")? }
+        return
+    }
+    if !(op == "show" || op == "add" || op == "remove" || op == "rm") { fail failure("Use inkan collection, or show, add, remove or rm") }
+    let name = w.need(1, "the name of a collection")?
+    let found = [c.clone() for c in all if c.name == name]
+    if found.is_empty() && op != "add" { fail failure("There is no collection $name${if all.is_empty() { "" } else { ". It is one of: ${std.text.join([c.name.clone() for c in all], ", ")}" }}") }
+    if op == "show" {
+        if w.has("--json") { return print("${std.json.encode(found[0])}\n")? }
+        for m in found[0].members { print("$m\n")? }
+        if !found[0].unattended.is_empty() { note("Unattended on ${std.text.join(found[0].unattended, ", ")}") }
+        return
+    }
+    let inside = approval.members_of(h.s, name)
+    let ids: Vec<str> = []
+    if op == "rm" { ids = inside } else {
+        let _ = w.need(2, "the name of an entry")?
+        for i in 2..w.plain.len() {
+            let id = need_entry(h.s, w.plain[i])?.id.clone()
+            if inside.contains(id) != (op == "add") && !ids.contains(id) { ids.push(id) }
+        }
+    }
+    if ids.is_empty() { return note("Nothing to change") }
+    act(mut h, dir, [.Collect { collection: name.clone(), entry: id.clone(), is_in: op == "add" } for id in ids], args)?
+    note(if op == "rm" { "$name is gone. Its entries stay" } else { "Changed $name" })
+}
+
+@derive(std.Json)
+priv struct UnattendedLine { priv device: str, @std.Json(omit_empty) priv name: str, @std.Json(omit_empty) priv collection: str }
+
+/// `inkan unattended`
+priv fn unattended(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let op = w.plain.get_cloned(0) ?? ""
+    if op.is_empty() {
+        let all: Vec<UnattendedLine> = []
+        for c in collections_of(h.s) { for d in c.unattended { all.push(UnattendedLine { device: d.clone(), name: "", collection: c.name.clone() }) } }
+        for e in listed(h.s) { for d in vault.unattended(e.open("agents")) { all.push(UnattendedLine { device: device_name(h.s, d), name: name_of(e), collection: "" }) } }
+        if w.has("--json") { return print("${std.json.encode(all)}\n")? }
+        if all.is_empty() { return note("Every read asks") }
+        for x in all { print("${x.device}  ${if x.name.is_empty() { "collection ${x.collection}" } else { x.name.clone() }}\n")? }
+        return
+    }
+    if op != "allow" && op != "end" { fail failure("Use inkan unattended, or allow or end") }
+    let is_allowed = op == "allow"
+    let devices: Vec<str> = [need_device(h.s, d, "cli")?.id.clone() for d in w.all("--device")]
+    // Without a device it is this one.
+    if devices.is_empty() { devices.push(h.me.device.clone()) }
+    if w.plain.len() < 2 && !w.has("--collection") { fail failure("This command needs a name or --collection NAME") }
+    let acts: Vec<approval.Act> = []
+    for d in devices {
+        for name in w.all("--collection") {
+            if approval.members_of(h.s, name).is_empty() { fail failure("There is no collection $name") }
+            if approval.readers_of(h.s, name).contains(d) != is_allowed { acts.push(.Allow { device: d.clone(), entry: "", collection: name.clone(), is_allowed }) }
+        }
+        for i in 1..w.plain.len() {
+            let e = need_entry(h.s, w.plain[i])?
+            if vault.unattended(e.open("agents")).contains(d) != is_allowed { acts.push(.Allow { device: d.clone(), entry: e.id.clone(), collection: "", is_allowed }) }
+        }
+    }
+    if acts.is_empty() { return note("Nothing to change") }
+    act(mut h, dir, acts, args)?
+    note(if is_allowed { "Allowed" } else { "Ended. Values that were read already cannot be taken back" })
+}
+
+/// `inkan device remove NAME`
+priv fn device(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    if w.need(0, "remove")? != "remove" { fail failure("Use inkan device remove NAME. inkan devices lists them") }
+    let d = need_device(h.s, w.need(1, "the name of a device")?, "")?
+    if d.id == h.s.primary.device || h.s.twin(d.id) == .Some(h.s.primary.device.clone()) { fail failure("${d.name} is the primary. Choose another first: inkan primary set NAME") }
+    if d.id == h.me.device { fail failure("This is this computer. Remove it in an app, or from another computer") }
+    act(mut h, dir, [.Remove { device: d.id.clone() }], args)?
+    note("${d.name} is removed")
+}
+
+/// How long a new primary may take to be there.
+priv const MOVE_MS: i64 = 30_000
+
+/// `inkan primary set NAME` and `inkan standby add|remove NAME`
+priv fn serving(mut h: Here, command: str, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let op = w.need(0, if command == "primary" { "set" } else { "add or remove" })?
+    if !(if command == "primary" { op == "set" } else { op == "add" || op == "remove" }) { fail failure(if command == "primary" { "Use inkan primary set NAME" } else { "Use inkan standby add NAME or inkan standby remove NAME" }) }
+    let d = need_device(h.s, w.need(1, "the name of a computer")?, "cli")?
+    let is_standby = h.s.primary.standbys.any({ b => b.device == d.id })
+    if command == "standby" {
+        if is_standby == (op == "add") { return note("Nothing to change") }
+        if d.id == h.s.primary.device { fail failure("${d.name} is the primary") }
+        act(mut h, dir, [.Standby { device: d.id.clone(), is_on: op == "add" }], args)?
+        return note(if op == "add" { "${d.name} is a standby" } else { "${d.name} is no standby anymore" })
+    }
+    if d.id == h.s.primary.device { return note("Nothing to change") }
+    act(mut h, dir, [.Primary { device: d.id.clone() }], args)?
+    // The app moves it after its answer, which this computer gets from the old primary.
+    let until = vault.now() + MOVE_MS
+    while h.s.primary.device != d.id {
+        if vault.now() > until { fail failure("It was approved, but ${d.name} is not the primary yet. Look with: inkan devices") }
+        std.tasks.sleep(std.time.millis(500)) catch { std.tasks.Cancelled { .. } => fail failure("Stopped") }
+        let _ = sync.run(mut h.s, h.me) catch { t => if t.is_offline() { false } else { fail t } }
+    }
+    note("${d.name} is the primary")
+}

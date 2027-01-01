@@ -67,9 +67,9 @@ priv fn ask_owner(mut h: Here, dir: str, reads: Vec<approval.Read>, writes: Vec<
 }
 
 /// The same for a request that is made already. One that an earlier command asked, and did not live to hear the answer
-/// of, is not asked again. New values are other values, so a write always is.
+/// of, is not asked again. What changes something always is.
 priv fn ask_with(mut h: Here, dir: str, new: approval.Pending) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    let is_kept = new.request.writes.is_empty()
+    let is_kept = new.request.writes.is_empty() && new.request.acts.is_empty()
     let earlier = if is_kept { ask_keeper(dir, .Pending { like: new.request.clone() }) } else { KeeperReply {} }
     let can_wait = earlier.pending is .Some(p) && (vault.now() < p.request.at + approval.WAIT_MS || (sync.answer_to(mut h.s, h.me, p.request.id) catch { t => fail failure(t.message) }).is_some())
     let (pending, link) = if can_wait && earlier.pending is .Some(p) { (p, earlier.link.clone()) } else {

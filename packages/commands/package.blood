@@ -9,6 +9,7 @@ Package {
         Dep { name: "crypto" }
         Dep { name: "db", caps: [.Clock] }
         Dep { name: "fetch" }
+        Dep { name: "health" }
         Dep { name: "host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "logins", caps: [.Random] }
         Dep { name: "native", allow_ffi: true }

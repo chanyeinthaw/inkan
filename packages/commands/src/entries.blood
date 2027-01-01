@@ -15,8 +15,9 @@ priv fn listed(s: vault.State) -> Vec<vault.Entry> {
 }
 
 /// The one entry with this key, title or id.
-priv fn find_entry(s: vault.State, name: str) -> Option<vault.Entry> fails { Failure } {
-    let all = listed(s)
+priv fn find_entry(s: vault.State, name: str) -> Option<vault.Entry> fails { Failure } { find_in(listed(s), name)? }
+
+priv fn find_in(all: Vec<vault.Entry>, name: str) -> Option<vault.Entry> fails { Failure } {
     for e in all { if e.id == name { return .Some(e.clone()) } }
     // Any agent may add an entry, also one with a name that is taken. Nobody should get the wrong one.
     let named = [e.clone() for e in all if e.open("key") == name]
@@ -48,8 +49,8 @@ priv fn sealed_fields(e: vault.Entry) -> Vec<str> {
     out
 }
 
-/// What people call a field: a secret's values go by their own names.
-priv fn short_name(field: str) -> str { if field.starts_with(vault.PART) { field[vault.PART.len()..].clone() } else { field.clone() } }
+/// What people call a field: a secret's values and fields of one's own go by their own names.
+priv fn short_name(field: str) -> str { if field.starts_with(vault.PART) { field[vault.PART.len()..].clone() } else if field.starts_with(OWN) { field[OWN.len()..].clone() } else { field.clone() } }
 
 @derive(std.Json)
 priv struct FieldInfo { priv name: str, @std.Json(omit_empty) priv format: str }

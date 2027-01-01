@@ -24,12 +24,12 @@
 - `sync` has a device's side (`client`, `enroll`, `requests`) and the primary's (`host`). The primary is not trusted: a device checks everything it sends, and forgets an item only for a reason that it can check itself.
 - A machine has one log for both its commands and its server. The server takes in what commands on the same machine wrote.
 - `sync/activity` tells the owner which device opened what. Each signs its own, and nothing depends on it. `health` finds weak and reused passwords, and `logins/passkeys` makes passkeys and signs in with them.
-- `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it asks for the vault's secret, which only an extension may. A session is a read that stays allowed: the owner's answer names what is in it and until when, and a command checks it with the primary on every read. A collection is written on its entries, and only the owner changes it.
+- `approval` makes and reads requests. A request is exactly what an app shows: it reads, or it writes, or it does one kind of other thing (`acts`, such as erasing or changing the primary, which the app says in its own words), or it asks for the vault's secret, which only an extension may. A session is a read that stays allowed: the owner's answer names what is in it and until when, and a command checks it with the primary on every read. A collection is written on its entries, and only the owner changes it.
 - Devices call the primary over one WebSocket for each address: `native/src/socket.rs` for native programs, `apps/extension/src/core/socket.ts` for the browser, `packages/host/src/connection.blood` on the server.
 - `logs` writes `.ndjson` files for debugging: `server`, `cli` and `keeper` in `~/.inkan/data/logs`, `app` in the apps' folders. Nothing secret goes in, see `logs.blood`.
 - `commands` is the whole program, for `apps/cli` and the Mac app. The keeper (`keeper.blood`) is the process that holds approved keys in memory.
 - What comes from outside must not trap: check sizes, indexes and numbers first, because Blood ends the program.
-- `skills/inkan` teaches agents to use `inkan`. Change it together with the commands.
+- `skills/inkan` teaches agents to use `inkan`. `SKILL.md` is a short list of what there is, and each topic has a file that an agent reads when it needs it. Change them together with the commands.
 - `.agents/skills/blood` is Blood's own skill for the pinned compiler. Copy it again when the compiler changes.
 
 ## Interface

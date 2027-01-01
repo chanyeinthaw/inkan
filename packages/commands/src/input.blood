@@ -1,0 +1,135 @@
+/// JSON that people and agents give to `inkan edit --json` and `inkan insert --json`. All that is wrong with it is said
+/// at once, each with its place, so that whoever wrote it can correct it in one go.
+namespace commands
+
+/// What one object of the list says. `place` is where it stands, such as `[2]`.
+priv struct Row {
+    priv place: str
+    priv name: str
+    /// Public fields by their names in the vault, each with its new text.
+    priv texts: Vec<(str, str)> = []
+    priv values: Vec<(str, str)> = []
+    priv remove: Vec<str> = []
+    /// What `inkan ls --json` prints but `edit` cannot change.
+    priv fixed: Vec<(str, std.json.Value)> = []
+}
+
+@derive(Copy, Eq)
+priv enum Shape { Text, Texts, Values, Fixed }
+
+priv const EDIT_KEYS: [(str, Shape); 12] = [("name", .Text), ("rename", .Text), ("title", .Text), ("username", .Text), ("hint", .Text), ("urls", .Texts), ("tags", .Texts), ("remove", .Texts), ("id", .Fixed), ("kind", .Fixed), ("agents", .Fixed), ("fields", .Fixed)]
+priv const INSERT_KEYS: [(str, Shape); 8] = [("name", .Text), ("kind", .Text), ("title", .Text), ("username", .Text), ("hint", .Text), ("urls", .Texts), ("tags", .Texts), ("values", .Values)]
+
+priv const EDIT_EXAMPLE: str = "[{\"name\": \"stripe/key\", \"rename\": \"stripe/live\", \"title\": \"Stripe\", \"username\": \"\", \"hint\": \"Live key\", \"urls\": [], \"tags\": [\"work\"], \"remove\": [\"OLD_KEY\"]}]"
+priv const INSERT_EXAMPLE: str = "[{\"name\": \"aws/prod\", \"kind\": \"secret\", \"title\": \"AWS\", \"hint\": \"Deploy user\", \"tags\": [\"work\"], \"values\": {\"AWS_ACCESS_KEY_ID\": \"...\", \"AWS_SECRET_ACCESS_KEY\": \"...\"}}]"
+
+priv fn kind_name(v: std.json.Value) -> str {
+    match v { .Null => "null", .Bool { .. } => "true or false", .Number { .. } => "a number", .Str { .. } => "a text", .List { .. } => "a list", .Object { .. } => "an object" }
+}
+
+/// How many letters have to change to make `b` of `a`.
+priv fn distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let before = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let here = if a.byte(i) == b.byte(j) { before } else { std.num.min(before, std.num.min(row[j], row[j + 1])) + 1 }
+            before = row[j + 1]
+            row[j + 1] = here
+        }
+    }
+    row[b.len()]
+}
+
+priv fn closest(name: str, known: Vec<str>) -> str {
+    for k in known { if distance(std.text.ascii_lower_str(name), k) <= 2 { return " Did you mean $k?" } }
+    ""
+}
+
+/// The texts of a list, with what is wrong in it.
+priv fn texts_of(items: buf<std.json.Value>, place: str, mut wrong: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        match items.get(i) {
+            .Str { value } => if value.contains("\n") { wrong.push("$place[$i]: has more than one line") } else { out.push(value.clone()) },
+            other => wrong.push("$place[$i]: expected a text, found ${kind_name(other)}"),
+        }
+    }
+    out
+}
+
+priv fn row_of(item: std.json.Value, place: str, is_new: bool, mut wrong: Vec<str>) -> Row {
+    let out = Row { place: place.clone(), name: "" }
+    let .Object { keys, values } = item else {
+        wrong.push("$place: expected an object, found ${kind_name(item)}")
+        return out
+    }
+    let known: Vec<(str, Shape)> = if is_new { [(k.0.clone(), k.1) for k in INSERT_KEYS] } else { [(k.0.clone(), k.1) for k in EDIT_KEYS] }
+    let seen: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys.get(i).clone()
+        let at = "$place.$key"
+        if seen.contains(key) { wrong.push("$at: is there twice"); continue }
+        seen.push(key.clone())
+        let shape: Option<Shape> = .None
+        for k in known { if k.0 == key { shape = .Some(k.1) } }
+        let .Some(expected) = shape else {
+            wrong.push("$at: unknown field.${if key == "values" { " To change a value, use inkan insert" } else if key == "rename" || key == "remove" { " Only inkan edit has it" } else { closest(key, [k.0.clone() for k in known if k.1 != .Fixed]) }}")
+            continue
+        }
+        // What is stored under another name.
+        let field = if key == "rename" { "key" } else { key.clone() }
+        match (expected, values.get(i)) {
+            (.Fixed, v) => out.fixed.push((key, v.clone())),
+            (.Text, .Str { value }) => if key == "name" { out.name = value.clone() } else if value.contains("\n") { wrong.push("$at: has more than one line") } else { out.texts.push((field, value.clone())) },
+            (.Texts, .List { items }) => {
+                let lines = texts_of(items, at, mut wrong)
+                if key == "remove" { out.remove = lines } else { out.texts.push((field, std.text.join(lines, "\n"))) }
+            },
+            (.Values, .Object { keys: names, values: texts }) => for j in 0..names.len() {
+                let (name, spot) = (names.get(j).clone(), "$at.${names.get(j)}")
+                if out.values.any({ v => v.0 == name }) { wrong.push("$spot: is there twice"); continue }
+                match texts.get(j) {
+                    .Str { value } => if value.is_empty() { wrong.push("$spot: is empty") } else { out.values.push((name, value.clone())) },
+                    other => wrong.push("$spot: expected a text, found ${kind_name(other)}"),
+                }
+            },
+            (.Text, v) => wrong.push("$at: expected a text, found ${kind_name(v)}"),
+            (.Texts, v) => wrong.push("$at: expected a list of texts, found ${kind_name(v)}"),
+            (.Values, v) => wrong.push("$at: expected an object of names and texts, found ${kind_name(v)}"),
+        }
+    }
+    if !seen.contains("name") { wrong.push("$place.name: is missing") } else if out.name.trim().is_empty() && !wrong.any({ w => w.starts_with("$place.name:") }) { wrong.push("$place.name: is empty") }
+    out
+}
+
+/// Fails with everything in `wrong`, and with what would be right.
+priv fn refuse_input(wrong: Vec<str>, is_new: bool) fails { Failure } {
+    if wrong.is_empty() { return }
+    let count = if wrong.len() == 1 { "1 problem" } else { "${wrong.len()} problems" }
+    fail failure("The JSON has $count. Nothing was changed.\n  ${std.text.join(wrong, "\n  ")}\nOnly name is needed${if is_new { ", and values for a new entry" } else { "" }}. A full example:\n  ${if is_new { INSERT_EXAMPLE } else { EDIT_EXAMPLE }}")
+}
+
+/// Reads the list on standard input.
+priv fn read_rows(is_new: bool) -> Vec<Row> needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let text = read_secret("JSON")?
+    let wrong: Vec<str> = []
+    let bytes = std.bytes.of_str(text)
+    let all = std.json.decode_value_bytes(bytes, 16) catch { bad => {
+        let at = bad.location(bytes)
+        wrong.push("line ${at.line}, column ${at.column}: this is not valid JSON. Expected ${bad.expected}")
+        refuse_input(wrong, is_new)?
+        return []
+    } }
+    let rows: Vec<Row> = []
+    match all {
+        .List { items } => {
+            if items.len() == 0 { wrong.push("the list is empty") }
+            for i in 0..items.len() { rows.push(row_of(items.get(i), "[$i]", is_new, mut wrong)) }
+        },
+        other => wrong.push("expected a list of objects, found ${kind_name(other)}"),
+    }
+    refuse_input(wrong, is_new)?
+    rows
+}

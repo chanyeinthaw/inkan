@@ -1,69 +1,133 @@
-/// Changing what anyone may see of entries: their names, titles, websites, tags and hints.
+/// Changing what anyone may see of entries: their names, titles, websites, tags and hints. Also taking away fields.
 namespace commands
 
-/// What to change of one entry. What is left out stays, and an empty text or list takes it away. `inkan ls --json`
-/// prints entries in the same shape.
-@derive(std.Json)
-priv struct Edit {
-    priv name: str
-    priv rename: Option<str> = .None
-    priv title: Option<str> = .None
-    priv username: Option<str> = .None
-    priv hint: Option<str> = .None
-    priv urls: Option<Vec<str>> = .None
-    priv tags: Option<Vec<str>> = .None
+/// What `inkan edit NAME` says.
+priv fn row_of_words(w: Words) -> Row fails { Failure } {
+    let out = Row { place: "", name: w.need(0, "a name")?, remove: w.all("--remove") }
+    for o in [("--rename", "key"), ("--title", "title"), ("--username", "username"), ("--hint", "hint")] { if w.has(o.0) { out.texts.push((o.1.clone(), w.one(o.0))) } }
+    // One empty text means none at all.
+    for o in [("--url", "urls"), ("--tag", "tags")] { if w.has(o.0) { out.texts.push((o.1.clone(), std.text.join([t.clone() for t in w.all(o.0) if !t.is_empty()], "\n"))) } }
+    out
 }
 
-priv fn joined(lines: Option<Vec<str>>) -> Option<str> { if lines is .Some(l) { .Some(std.text.join(l, "\n")) } else { .None } }
+/// What `inkan ls --json` prints of an entry may come back, but only as it is.
+priv fn check_fixed(x: Row, e: vault.Entry, mut wrong: Vec<str>) {
+    let now = std.json.decode_value_bytes(std.bytes.of_str(std.json.encode(info_of(e))), 16) catch { std.json.Bad { .. } => return }
+    for f in x.fixed {
+        if (try now.get(f.0)).ok() == .Some(f.1.clone()) { continue }
+        wrong.push("${x.place}.${f.0}: cannot be changed here${match f.0 { "agents" => ". Use inkan unattended", "fields" => ". Use inkan insert for values, and remove to take one away", _ => "" }}")
+    }
+}
 
-/// The fields that become another text.
-priv fn Edit.texts(x: Edit, e: vault.Entry) -> Vec<vault.Text> {
+/// Whether a new name can be used, by nobody else and in every command.
+priv fn check_name(s: vault.State, name: str, place: str, mut wrong: Vec<str>) {
+    let r = read_ref(name)
+    if name.trim().is_empty() || r.name != name { wrong.push("$place: a name is not empty and has no = or :") } else if listed(s).any({ e => name_of(e) == name }) { wrong.push("$place: $name is taken") }
+}
+
+/// The changes of one row, with what is wrong in `wrong`.
+priv fn changes_of(x: Row, s: vault.State, e: vault.Entry, mut wrong: Vec<str>) -> Vec<vault.Text> {
     let out: Vec<vault.Text> = []
-    for f in [("key", x.rename.clone()), ("title", x.title.clone()), ("username", x.username.clone()), ("hint", x.hint.clone()), ("urls", joined(x.urls)), ("tags", joined(x.tags))] {
-        if f.1 is .Some(text) && text != e.open(f.0) { out.push(vault.Text { field: f.0.clone(), text: text.clone() }) }
+    for t in x.texts {
+        if t.1 == e.open(t.0) { continue }
+        if t.0 == "title" && t.1.trim().is_empty() { wrong.push("${x.place}.title: is empty") }
+        if t.0 == "key" { check_name(s, t.1, if x.place.is_empty() { "--rename" } else { "${x.place}.rename" }, mut wrong) }
+        out.push(vault.Text { field: t.0.clone(), text: t.1.clone() })
+    }
+    for name in x.remove {
+        let found = [f.clone() for f in fields_there(e) if f == name || short_name(f) == name]
+        if found.is_empty() { wrong.push("${x.place}${if x.place.is_empty() { "--remove" } else { ".remove" }}: ${name_of(e)} has no $name. It has: ${std.text.join([short_name(f) for f in fields_there(e)], ", ")}"); continue }
+        out.push(vault.Text { field: found[0].clone(), text: "" })
+        if !e.open("${vault.FORMAT}${found[0]}").is_empty() { out.push(vault.Text { field: "${vault.FORMAT}${found[0]}", text: "" }) }
     }
     out
 }
 
-priv fn Words.given(w: Words, option: str) -> Option<str> { if w.has(option) { .Some(w.one(option)) } else { .None } }
-
-/// One empty text means none at all.
-priv fn Words.listed(w: Words, option: str) -> Option<Vec<str>> { if w.has(option) { .Some([t.clone() for t in w.all(option) if !t.is_empty()]) } else { .None } }
-
-priv fn edit_of(w: Words) -> Edit fails { Failure } {
-    Edit { name: w.need(0, "a name")?, rename: w.given("--rename"), title: w.given("--title"), username: w.given("--username"), hint: w.given("--hint"), urls: w.listed("--url"), tags: w.listed("--tag") }
-}
-
-priv fn read_edits() -> Vec<Edit> needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
-    let text = read_secret("JSON")?
-    std.json.decode<Vec<Edit>>(text) catch { std.json.Bad { .. } => fail failure("Give a list such as [{\"name\":\"stripe/key\",\"title\":\"Stripe\"}]") }
+/// What `--remove` can take away: encrypted fields, and those of one's own that hide nothing.
+priv fn fields_there(e: vault.Entry) -> Vec<str> {
+    let out = sealed_fields(e)
+    for name in e.fields.keys() { if name.starts_with(OWN) && !out.contains(name) && !e.open(name).is_empty() { out.push(name.clone()) } }
+    out
 }
 
 /// `inkan edit NAME` and `inkan edit --json`. However many entries change, the owner approves once.
 priv fn edit(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
-    let edits: Vec<Edit> = if w.has("--json") { read_edits()? } else { [edit_of(w)?] }
+    let is_json = w.has("--json")
+    let rows: Vec<Row> = if is_json { read_rows(false)? } else { [row_of_words(w)?] }
+    let (wrong, seen, names, changed): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
     let writes: Vec<approval.Write> = []
-    let changed: Vec<str> = []
-    let seen: Vec<str> = []
-    let taken: Vec<str> = []
-    for x in edits {
-        let e = need_entry(h.s, x.name)?
-        if seen.contains(e.id) { fail failure("${x.name} is there twice") }
+    for x in rows {
+        let e = need_entry(h.s, x.name) catch { Failure { message } => { wrong.push("${if is_json { "${x.place}.name: " } else { "" }}$message"); continue } }
+        if seen.contains(e.id) { wrong.push("${x.place}.name: ${x.name} is there twice") }
         seen.push(e.id.clone())
-        if x.title is .Some(t) && t.trim().is_empty() { fail failure("The title of ${x.name} is empty") }
-        if x.rename is .Some(to) && to != e.open("key") {
-            let r = read_ref(to)
-            if to.trim().is_empty() || r.name != to { fail failure("A name is not empty and has no = or :") }
-            if taken.contains(to) || listed(h.s).any({ other => name_of(other) == to }) { fail failure("$to is taken") }
-            taken.push(to.clone())
-        }
-        let texts = x.texts(e)
-        if texts.is_empty() { continue }
+        check_fixed(x, e, mut wrong)
+        let texts = changes_of(x, h.s, e, mut wrong)
+        let name = name_of(e)
+        for t in texts { if t.field == "key" {
+            if names.contains(t.text) { wrong.push("${x.place}.rename: ${t.text} is there twice") }
+            name = t.text.clone()
+            names.push(name.clone())
+        } }
+        if texts.is_empty() || !wrong.is_empty() { continue }
         for c in approval.writes_of(h.s, e.id, texts)? { writes.push(c.clone()) }
-        changed.push(x.rename.clone() ?? name_of(e))
+        changed.push(name)
     }
+    if is_json { refuse_input(wrong, false)? } else if !wrong.is_empty() { fail failure(std.text.join(wrong, "\n")) }
+    write_all(mut h, dir, writes, args, changed)?
+}
+
+/// Asks for changes, and says what has changed.
+priv fn write_all(mut h: Here, dir: str, writes: Vec<approval.Write>, args: Vec<str>, changed: Vec<str>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble } {
     if writes.is_empty() { return note("Nothing to change") }
     let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
     let _ = sync.run(mut h.s, h.me)?
     for name in changed { note("Changed $name") }
+}
+
+/// `inkan insert --json`. New entries are saved at once, and then the owner is asked about those that change.
+priv fn insert_many(mut h: Here, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let (wrong, seen, changed): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    let new: Vec<(str, str, Vec<vault.Text>)> = []
+    let writes: Vec<approval.Write> = []
+    for x in read_rows(true)? {
+        let found = find_entry(h.s, x.name) catch { Failure { message } => { wrong.push("${x.place}.name: $message"); continue } }
+        if seen.contains(x.name) { wrong.push("${x.place}.name: ${x.name} is there twice") }
+        seen.push(x.name.clone())
+        let asked = if x.texts.any({ t => t.0 == "kind" }) { [t.1.clone() for t in x.texts if t.0 == "kind"][0].clone() } else { "" }
+        let is_login = x.texts.any({ t => t.0 == "username" || t.0 == "urls" })
+        let kind = match found { .Some(e) => e.open("kind"), .None => if !asked.is_empty() { asked.clone() } else if is_login { "login" } else { "secret" } }
+        if !is_kind(kind) { wrong.push("${x.place}.kind: expected login, secret, card or note, found $kind"); continue }
+        if found is .Some(_) && !asked.is_empty() && asked != kind { wrong.push("${x.place}.kind: ${x.name} is a $kind, which does not change") }
+        let texts: Vec<vault.Text> = []
+        for v in x.values {
+            let field = field_to_write(found, kind, if v.0 == "value" { "" } else { v.0 }) catch { Failure { message } => { wrong.push("${x.place}.values.${v.0}: $message"); continue } }
+            if texts.any({ t => t.field == field }) { wrong.push("${x.place}.values.${v.0}: is there twice"); continue }
+            texts.push(text_to_write(found, field, v.1, false))
+        }
+        for t in x.texts { if t.0 != "kind" && !(found is .Some(e) && e.open(t.0) == t.1) { texts.push(vault.Text { field: t.0.clone(), text: t.1.clone() }) } }
+        if texts.any({ t => t.field == "title" && t.text.trim().is_empty() }) { wrong.push("${x.place}.title: is empty") }
+        if found is .Some(e) {
+            if wrong.is_empty() && !texts.is_empty() {
+                for c in approval.writes_of(h.s, e.id, texts)? { writes.push(c.clone()) }
+                changed.push(name_of(e))
+            }
+            continue
+        }
+        if x.values.is_empty() { wrong.push("${x.place}.values: is missing. There is no ${x.name} yet, and a new entry needs a value") }
+        check_name(h.s, x.name, "${x.place}.name", mut wrong)
+        new.push((x.name.clone(), kind, [vault.Text { field: t.field.clone(), text: t.text.clone(), open: t.open.clone() } for t in texts if !t.text.is_empty()]))
+    }
+    refuse_input(wrong, true)?
+    for n in new {
+        let texts: Vec<vault.Text> = [vault.Text { field: t.field.clone(), text: t.text.clone(), open: t.open.clone() } for t in n.2]
+        if !texts.any({ t => t.field == "title" }) { texts.push(vault.Text { field: "title", text: n.0.clone() }) }
+        texts.push(vault.Text { field: "kind", text: n.1.clone() })
+        texts.push(vault.Text { field: "key", text: n.0.clone() })
+        let _ = h.s.add(h.me, texts)?
+    }
+    if !new.is_empty() {
+        let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
+        for n in new { note("Saved ${n.0}${if is_sent { "" } else { ". It is sent when the primary can be reached" }}") }
+    }
+    if !writes.is_empty() || new.is_empty() { write_all(mut h, dir, writes, args, changed)? }
 }

@@ -158,7 +158,9 @@ nonisolated struct Version: Codable, Identifiable, Hashable {
 }
 
 nonisolated struct Request: Codable, Identifiable, Hashable {
-    enum Want: String, Codable { case read, write, vault, session, expand }
+    enum Want: String, Codable { case read, write, act, vault, session, expand }
+    /// What an `act` would do. A grave one cannot be undone, or lets something happen later without asking.
+    struct Told: Codable, Hashable { var title: String, lines: [String], verb: String, isGrave: Bool }
     enum State: String, Codable { case waiting, approved, denied, revoked, expired }
 
     var id: String
@@ -173,6 +175,7 @@ nonisolated struct Request: Codable, Identifiable, Hashable {
     var members: [String]?
     var titles: [String]
     var entry: String?
+    var told: Told? = nil
     /// What a `write` changes.
     var fields: [String]
     var command: String

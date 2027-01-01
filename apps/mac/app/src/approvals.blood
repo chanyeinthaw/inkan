@@ -88,7 +88,7 @@ priv fn face_of_ask(s: App, a: Ask, pictures: Map<str, ui.ImageId>) -> Face {
 
 priv fn is_grant(a: Ask) -> bool { a.ticket.request.is_session() || a.ticket.request.want == "expand" }
 
-priv fn access_name(a: Ask) -> str { match a.ticket.request.want { "session" => "Session", "expand" => "Add to session", "write" => "Change", "vault" => "PIN", _ => "Once" } }
+priv fn access_name(a: Ask) -> str { match a.ticket.request.want { "session" => "Session", "expand" => "Add to session", "write" | "act" => "Change", "vault" => "PIN", _ => "Once" } }
 
 pub fn ask_detail(s: App, mut v: ui.View<Msg>) {
     if s.access is .Some(f) { access_draw(s, mut v, f); return }
@@ -116,6 +116,10 @@ priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
         let is_first = true
         if is_pop && a.details.len() > MOST_MEMBERS { v.scroll("members", ui.Box { w: .Fill, h: px(members_height(a)) }) { mut v => members_draw(s, mut v, a, is_pop) } } else { members_draw(s, mut v, a, is_pop) }
         is_first = a.details.is_empty()
+        if a.told is .Some(x) && !x.lines.is_empty() {
+            if is_pop && x.lines.len() > MOST_MEMBERS { v.scroll("told", ui.Box { w: .Fill, h: px(values_height(x.lines.len())) }) { mut v => told_draw(k, mut v, x.lines) } } else { told_draw(k, mut v, x.lines) }
+            is_first = false
+        }
         for f in facts_of(s, a) {
             fact(k, mut v, f.0, is_first, f.0, f.1, if f.0 == "Command" { MONO } else { SANS })
             is_first = false
@@ -141,7 +145,7 @@ priv fn ask_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             let n = a.details.len() - a.omitted.len()
             button(k, mut v, "no", "Deny", 0, .No, px(100.0), !is_busy(s), .Answer { is_approved: false })
-            button(k, mut v, "yes", if r.want == "expand" { "Add" } else if r.want == "read" { "Allow Once" } else if a.omitted.is_empty() { "Approve" } else { "Approve $n" }, I_FINGER, .Go, .Fill, !is_busy(s) && (!is_grant(a) || n > 0), .Answer { is_approved: true })
+            button(k, mut v, "yes", if a.told is .Some(x) { x.verb.clone() } else if r.want == "expand" { "Add" } else if r.want == "read" { "Allow Once" } else if a.omitted.is_empty() { "Approve" } else { "Approve $n" }, I_FINGER, if a.told is .Some(x) && x.is_grave { .Danger } else { .Go }, .Fill, !is_busy(s) && (!is_grant(a) || n > 0), .Answer { is_approved: true })
         }
     } else if a.ticket.is_active(s.now) {
         v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
@@ -178,6 +182,9 @@ priv fn members_draw(s: App, mut v: ui.View<Msg>, a: Ask, is_pop: bool) {
 }
 
 priv fn values_draw(k: Look, mut v: ui.View<Msg>, values: Vec<Change>) { for i in 0..values.len() { fact(k, mut v, "new$i", false, values[i].name, values[i].value, MONO) } }
+
+/// Everything that an act does, one under the other.
+priv fn told_draw(k: Look, mut v: ui.View<Msg>, lines: Vec<str>) { for i in 0..lines.len() { row(k, mut v, "told$i", i == 0) { mut v => line_fill(mut v, "t", lines[i], 13.0, MEDIUM, k.ink) } } }
 
 priv fn values_height(n: u64) -> f32 { if n > MOST_MEMBERS { MOST_MEMBERS.to_f64().to_f32() * ROW + ROW / 2.0 } else { n.to_f64().to_f32() * ROW } }
 
@@ -247,7 +254,7 @@ pub fn pop_size(s: App) -> ui.Size {
         let writes = if a.ticket.request.writes.is_empty() { 0u64 } else { 1 }
         let facts = facts_of(s, a).len() + writes
         let foot = if !a.is_waiting(s.now) { if a.ticket.is_active(s.now) { 47.0 } else { 14.0 } } else if a.ticket.request.is_session() { 89.0 } else { 47.0 }
-        HEAD + 13.0 + members_height(a) + values_height(writes_now(s, a).len()) + facts.to_f64().to_f32() * ROW + 1.0 + foot
+        HEAD + 13.0 + members_height(a) + values_height(writes_now(s, a).len()) + values_height(match a.told { .Some(x) => x.lines.len(), .None => 0 }) + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
         let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
         34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(active_sessions(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0 + (if s.settings.serving.is_some() { 34.0 } else { 0.0 })

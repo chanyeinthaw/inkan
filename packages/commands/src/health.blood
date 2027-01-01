@@ -1,0 +1,26 @@
+/// `inkan health`: which entries need something done. It reads the passwords, which the owner allows, and shows none.
+namespace commands
+
+@derive(std.Json)
+priv struct HealthLine { priv name: str, priv problems: Vec<str> }
+
+priv fn check_health(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let reads: Vec<approval.Read> = []
+    for e in listed(h.s) {
+        let fields = [f.clone() for f in sealed_fields(e) if health.is_checked(f)]
+        if fields.is_empty() { continue }
+        for r in approval.reads_of(h.s, e.id, fields)? { reads.push(r.clone()) }
+    }
+    if reads.is_empty() { if w.has("--json") { print("[]\n")? }; return note("There are no passwords or cards to check") }
+    let texts = read_fields(mut h, dir, reads, purpose(inkan_line(args)))?
+    let opened = [health.Opened { entry: reads[i].entry.clone(), field: reads[i].field.clone(), text: texts[i].clone() } for i in 0..reads.len()]
+    let lines: Vec<HealthLine> = []
+    for f in provide { host.Strength } { health.judge(h.s, opened, vault.now()) } {
+        let .Some(e) = h.s.entries.get_view(f.entry) else { continue }
+        if !lines.is_empty() && lines[lines.len() - 1].name == name_of(e) { lines[lines.len() - 1].problems.push(f.kind.clone()); continue }
+        lines.push(HealthLine { name: name_of(e), problems: [f.kind.clone()] })
+    }
+    if w.has("--json") { return print("${std.json.encode(lines)}\n")? }
+    if lines.is_empty() { return note("Nothing to do") }
+    for l in lines { print("${l.name}  ${std.text.join(l.problems, ", ").replace("_", " ")}\n")? }
+}

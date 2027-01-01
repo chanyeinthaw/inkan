@@ -6,12 +6,14 @@ pub fn field_label(name: str) -> str {
     if name.starts_with(vault.FORMAT) { return "Format" }
     if name.starts_with("x:") { return name[2..].clone() }
     if name.starts_with(vault.PASSKEY) { return "Passkey" }
+    if name.starts_with("file:") { return "File" }
     match name {
         "title" => "Name",
         "urls" => "Website",
         "otp" => "Code",
         "cvv" => "CVV",
         "key" => "Path",
+        "trashed" => "In trash",
         "agents" => "Agents",
         _ => capital(name),
     }

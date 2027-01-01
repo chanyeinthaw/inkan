@@ -1,0 +1,172 @@
+/// What a device asks an approver to do that is neither reading nor writing a field. An app shows `told` in full, and
+/// doing it starts from what the vault is then, so that nothing else changes.
+namespace approval
+
+@derive(Eq, std.Json)
+@std.Json(tag: "do", rename_all: "lowercase")
+pub enum Act {
+    /// Makes an older version of a field current again.
+    Restore { entry: str, field: str, version: str }
+    /// Removes an entry from the trash for good.
+    Erase { entry: str }
+    Collect { collection: str, entry: str, is_in: bool }
+    /// Lets a device read by itself, or ends that: one entry, or all of a collection when `entry` is empty.
+    Allow { device: str, entry: str, collection: str, is_allowed: bool }
+    Remove { device: str }
+    Primary { device: str }
+    Standby { device: str, is_on: bool }
+    /// Makes a session end `hours` from now. `title` is its name, which has to be right.
+    Extend { session: str, title: str, hours: u64 }
+}
+
+/// What a request does, in words that come from the vault and not from the device that asks. `is_grave` marks what
+/// cannot be undone, or lets something happen later without asking.
+@derive(std.Json)
+pub struct Told { pub title: str, pub lines: Vec<str>, pub verb: str, pub is_grave: bool = false }
+
+pub const ACT: str = "act"
+priv const MOST_ACTS: u64 = 1000
+
+/// Asks an approver to do something.
+pub fn ask_to(s: vault.State, me: vault.Me, acts: Vec<Act>, command: str, folder: str) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let p = ask(s, me, [], [], command, folder, "")?
+    p.request.want = ACT
+    p.request.acts = acts.clone()
+    p.signed = vault.sign(vault.unbase64(me.sign)?, "request", p.request)?
+    p
+}
+
+priv fn Act.kind(a: Act) -> str {
+    match a { .Restore { .. } => "restore", .Erase { .. } => "erase", .Collect { .. } => "collect", .Allow { .. } => "allow", .Remove { .. } => "remove", .Primary { .. } => "primary", .Standby { .. } => "standby", .Extend { .. } => "extend" }
+}
+
+/// The entry that it is about, or nothing.
+pub fn Act.entry(a: Act) -> str {
+    match a { .Restore { entry, .. } | .Erase { entry } | .Collect { entry, .. } | .Allow { entry, .. } => entry.clone(), _ => "" }
+}
+
+/// Who may read what, and whether it is in the trash, is never rolled back: that would change access without saying so.
+pub fn can_restore(field: str) -> bool { match field { "agents" | "collections" | "trashed" | "kind" => false, _ => true } }
+
+priv fn is_name(text: str) -> bool { !text.trim().is_empty() && is_line(text) }
+
+priv fn Act.is_whole(a: Act) -> bool {
+    match a {
+        .Restore { entry, field, version } => vault.is_id(entry) && vault.is_id(version) && is_name(field) && can_restore(field),
+        .Erase { entry } => vault.is_id(entry),
+        .Collect { collection, entry, .. } => vault.is_id(entry) && is_name(collection),
+        .Allow { device, entry, collection, .. } => vault.is_id(device) && if entry.is_empty() { is_name(collection) } else { vault.is_id(entry) && collection.is_empty() },
+        .Remove { device } | .Primary { device } | .Standby { device, .. } => vault.is_id(device),
+        .Extend { session, title, hours } => vault.is_id(session) && is_name(title) && hours > 0 && hours <= MAX_HOURS,
+    }
+}
+
+/// All of one kind, so that nothing hides among others.
+priv fn are_plain(acts: Vec<Act>) -> bool {
+    if acts.is_empty() || acts.len() > MOST_ACTS { return false }
+    let kind = acts[0].kind()
+    if (kind == "remove" || kind == "primary" || kind == "standby" || kind == "extend") && acts.len() > 1 { return false }
+    acts.all({ a => a.kind() == kind && a.is_whole() })
+}
+
+/// One line, whatever an agent put into it.
+priv fn shown(text: str) -> str { if is_line(text) { text.clone() } else { "${std.json.encode(text)}" } }
+
+priv fn title_in(s: vault.State, entry: str) -> str { match s.entries.get_view(entry) { .Some(e) => shown(e.open("title")), .None => "Removed entry" } }
+priv fn device_in(s: vault.State, device: str) -> str { match s.devices.get_view(device) { .Some(d) => shown(d.name), .None => "Unknown device" } }
+priv fn counted(n: u64) -> str { if n == 1 { "1 entry" } else { "$n entries" } }
+
+/// The devices that read all of a collection by themselves.
+pub fn readers_of(s: vault.State, collection: str) -> Vec<str> {
+    for e in s.entries.values() { for c in e.collections() { if c.name == collection { return c.devices.clone() } } }
+    []
+}
+
+/// The entries in a collection.
+pub fn members_of(s: vault.State, collection: str) -> Vec<str> { [e.id.clone() for e in s.entries.values() if e.collections().any({ c => c.name == collection })] }
+
+priv fn distinct(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all { if !out.contains(x) { out.push(x.clone()) } }
+    out
+}
+
+/// What the owner decides on.
+pub fn Request.told(r: Request, s: vault.State) -> Option<Told> {
+    if r.want != ACT || r.acts.is_empty() { return .None }
+    let lines: Vec<str> = []
+    for a in r.acts { if !a.entry().is_empty() { lines.push(title_in(s, a.entry())) } }
+    .Some(match r.acts[0] {
+        .Restore { .. } => {
+            lines = []
+            for a in r.acts {
+                let .Restore { entry, field, version } = a else { continue }
+                let (day, text) = match s.version(entry, field, version) { .Some(v) => (std.time.format_rfc3339(std.time.Timestamp { ns: v.at * 1_000_000 })[0..10].clone(), v.value.open ?? ""), .None => ("an unknown day", "") }
+                lines.push("${title_in(s, entry)}: ${shown(field)} of $day${if text.is_empty() || field.contains(":") { "" } else { ", ${shown(text)}" }}")
+            }
+            Told { title: "Go back to an older version", lines, verb: "Go Back" }
+        },
+        .Erase { .. } => Told { title: "Erase ${counted(lines.len())} for good", lines, verb: "Erase", is_grave: true },
+        .Collect { collection, is_in, .. } => {
+            let names = distinct([c.clone() for a in r.acts if a is .Collect { collection: c, .. }])
+            let several = names.len() > 1
+            if several { lines = [if a is .Collect { collection: c, entry, .. } { "${shown(c)}: ${title_in(s, entry)}" } else { "" } for a in r.acts] }
+            let place = if several { "${names.len()} collections" } else { shown(collection) }
+            let is_all = !is_in && !several && members_of(s, collection).len() == r.acts.len()
+            for c in names { for d in readers_of(s, c) { lines.push(if is_in { "${device_in(s, d)} reads all of ${shown(c)} without asking" } else { "${device_in(s, d)} does not read this by ${shown(c)} anymore" }) } }
+            Told { title: if is_in { "Add to $place" } else if is_all { "Delete the collection $place" } else { "Take out of $place" }, lines, verb: if is_in { "Add" } else if is_all { "Delete" } else { "Take Out" }, is_grave: true }
+        },
+        .Allow { device, is_allowed, .. } => {
+            let devices = distinct([d.clone() for a in r.acts if a is .Allow { device: d, .. }])
+            let who = if devices.len() == 1 { device_in(s, device) } else { "${devices.len()} devices" }
+            lines = []
+            for a in r.acts {
+                let .Allow { device: d, entry, collection, .. } = a else { continue }
+                let what = if !entry.is_empty() { title_in(s, entry) } else if is_allowed { "All of ${shown(collection)}, now and later: ${counted(members_of(s, collection).len())}" } else { "All of ${shown(collection)}" }
+                lines.push(if devices.len() == 1 { what } else { "${device_in(s, d)}: $what" })
+            }
+            Told { title: if is_allowed { "$who can read without asking" } else { "$who has to ask again" }, lines, verb: if is_allowed { "Allow Unattended" } else { "End Access" }, is_grave: is_allowed }
+        },
+        .Remove { device } => Told { title: "Remove ${device_in(s, device)} from the vault", lines: if s.twin(device).is_some() { ["Its server goes too"] } else { [] }, verb: "Remove Device", is_grave: true },
+        .Primary { device } => Told { title: "Make ${device_in(s, device)} the primary", lines: ["${device_in(s, s.primary.device)} becomes a standby"], verb: "Change Primary", is_grave: true },
+        .Standby { device, is_on } => Told { title: if is_on { "Make ${device_in(s, device)} a standby" } else { "${device_in(s, device)} is no standby anymore" }, lines: [], verb: if is_on { "Add Standby" } else { "Remove Standby" }, is_grave: true },
+        .Extend { title, hours, .. } => Told { title: "Make ${shown(title)} longer", lines: ["Ends $hours ${if hours == 1 { "hour" } else { "hours" }} from now"], verb: "Extend" },
+    })
+}
+
+/// Does what changes the vault itself. `Primary`, `Standby` and `Extend` need the primary and are done in `sync`.
+pub fn Act.apply(a: Act, mut s: vault.State, me: vault.Me, keys: vault.Keys) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    match a {
+        .Restore { entry, field, version } => s.restore(me, entry, field, version)?,
+        .Erase { entry } => {
+            if s.erased.contains(entry) { return }
+            if !(s.entries.get_view(entry) is .Some(e) && e.is_trashed()) { fail vault.problem("An entry is not in the trash anymore") }
+            s.erase(me, entry)?
+        },
+        .Collect { collection, entry, is_in } => {
+            let members = members_of(s, collection)
+            if members.contains(entry) == is_in { return }
+            let devices = readers_of(s, collection)
+            members.retain { m => m != entry }
+            if is_in { members.push(entry.clone()) }
+            s.set_collection(me, keys, vault.Collection { name: collection.clone(), devices }, members)?
+        },
+        .Allow { device, entry, collection, is_allowed } => {
+            if is_allowed && !(s.devices.get_view(device) is .Some(d) && !d.is_removed) { fail vault.problem("This device is not in the vault") }
+            if entry.is_empty() {
+                let devices = [d.clone() for d in readers_of(s, collection) if d != device]
+                if is_allowed { devices.push(device.clone()) }
+                return s.set_collection(me, keys, vault.Collection { name: collection.clone(), devices }, members_of(s, collection))?
+            }
+            let .Some(e) = s.entries.get_cloned(entry) else { fail vault.problem("An entry was removed") }
+            let devices = [d.clone() for d in vault.unattended(e.open("agents")) if d != device]
+            if is_allowed { devices.push(device.clone()) }
+            s.set_agents(me, keys, entry, if devices.is_empty() { "ask" } else { "unattended:${std.text.join(devices, ",")}" })?
+        },
+        .Remove { device } => {
+            if device == me.device || s.twin(me.device) == .Some(device.clone()) { fail vault.problem("Use another device to remove this one") }
+            s.remove_device(keys, device)?
+        },
+        .Primary { .. } | .Standby { .. } | .Extend { .. } => {},
+    }
+}

@@ -18,8 +18,29 @@ priv const OLD_MS: i64 = 365 * DAY_MS
 priv const SOON_MS: i64 = 60 * DAY_MS
 priv const STRONG: u64 = 3
 
+/// An encrypted field, decrypted.
+pub struct Opened { pub entry: str, pub field: str, pub text: str }
+
+/// Whether a check has to read this field.
+pub fn is_checked(field: str) -> bool { field == "password" || field == "expiry" }
+
 /// Looks at all entries that are not in the trash.
 pub fn check(s: vault.State, keys: vault.Keys, now: i64) -> Vec<Finding> needs { Strength, crypto.Crypto } fails { vault.Problem } {
+    let opened: Vec<Opened> = []
+    for e in s.entries.values() {
+        if e.is_trashed() { continue }
+        for name in e.fields.keys() {
+            let .Some(f) = e.fields.get_view(name) else { continue }
+            let .Some(v) = f.current() else { continue }
+            if !is_checked(name) || v.value.sealed.is_empty() { continue }
+            opened.push(Opened { entry: e.id.clone(), field: name.clone(), text: s.open(e.id, name, v, s.field_key(keys, e.id, name, v)?)? })
+        }
+    }
+    judge(s, opened, now)
+}
+
+/// The same for who was given the fields that a check reads.
+pub fn judge(s: vault.State, opened: Vec<Opened>, now: i64) -> Vec<Finding> needs { Strength } {
     let all: Vec<Checked> = []
     for e in s.entries.values() {
         if e.is_trashed() { continue }
@@ -30,9 +51,7 @@ pub fn check(s: vault.State, keys: vault.Keys, now: i64) -> Vec<Finding> needs {
             let .Some(v) = f.current() else { continue }
             if v.value.sealed.is_empty() { continue }
             if name == "otp" || name.starts_with(vault.PASSKEY) { c.has_code = true }
-            if name != "password" && name != "expiry" { continue }
-            let text = s.open(e.id, name, v, s.field_key(keys, e.id, name, v)?)?
-            if name == "password" { c.password = text; c.changed_at = v.at } else { c.expiry = text }
+            for o in opened { if o.entry == e.id && o.field == name { if name == "password" { c.password = o.text.clone(); c.changed_at = v.at } else if name == "expiry" { c.expiry = o.text.clone() } } }
         }
         if !c.password.is_empty() || !c.expiry.is_empty() { all.push(c) }
     }

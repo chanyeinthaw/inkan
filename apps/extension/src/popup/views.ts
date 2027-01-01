@@ -849,7 +849,7 @@ const approvalsView = (h: H, model: Model, view: View) => {
               const title = active ? command : want === 'vault' ? 'Turn on PIN' : titles.join(', ')
               const detail = active
                 ? `${device} · Ends ${WHEN.format(until)}`
-                : `${want === 'write' ? 'Change' : 'Read once'} · ${device} · ${WHEN.format(answered_at ?? at)}`
+                : `${want === 'write' || want === 'act' ? 'Change' : 'Read once'} · ${device} · ${WHEN.format(answered_at ?? at)}`
               return h.li
                 .key(id)
                 .class('line', 'device')

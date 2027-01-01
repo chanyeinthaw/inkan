@@ -59,10 +59,11 @@ priv fn completion(shell: str) needs { std.sys.Stdio } fails { Failure } {
 priv fn known_commands() -> Vec<(str, Vec<str>)> {
     [
         ("ls", ["--json", "--flat"]), ("find", ["--json"]), ("info", ["--json"]),
-        ("session", ["--collection", "--for"]),
+        ("session", ["--collection", "--for"]), ("health", ["--json"]), ("trash", ["--json"]), ("history", ["--json"]), ("rollback", []), ("file", ["--json", "--out"]),
+        ("collection", ["--json"]), ("unattended", ["--json", "--collection", "--device"]), ("device", []), ("primary", []), ("standby", []),
         ("env", ["--collection", "--file", "--stdin", "--terminal"]), ("show", ["--env"]), ("otp", []), ("activity", ["--json"]),
-        ("insert", ["--env", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
-        ("generate", ["--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("edit", ["--json", "--rename", "--title", "--username", "--url", "--hint", "--tag"]), ("rm", []),
+        ("insert", ["--env", "--json", "--visible", "--kind", "--format", "--title", "--username", "--url", "--hint", "--tag"]),
+        ("generate", ["--words", "--no-symbols", "--no-numbers", "--title", "--username", "--url", "--hint", "--tag"]), ("edit", ["--json", "--rename", "--title", "--username", "--url", "--hint", "--tag", "--remove"]), ("rm", []),
         ("join", ["--name"]), ("sync", []), ("status", ["--json"]), ("devices", []), ("logs", ["--lines"]), ("leave", []),
         ("serve", ["--listen", "--url"]), ("tunnel", ["--port", "--domains", "--remove"]), ("service", []),
         ("import", ["--yes"]), ("export", []), ("backup", []), ("restore", []), ("update", ["--channel"]), ("completion", []), ("help", []),
@@ -81,11 +82,8 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
     if words.len() == 1 { return [c.0.clone() for c in commands] }
     let command = words[0].clone()
     let before = words[words.len() - 2].clone()
-    if before == "--collection" {
-        let names: Vec<str> = []
-        for e in entries_here() { for c in e.collections() { if !names.contains(c.name) { names.push(c.name.clone()) } } }
-        return names
-    }
+    if before == "--collection" { return collections_here() }
+    if before == "--device" { return devices_here("cli") }
     if before == "--kind" { return ["login", "secret", "card", "note"] }
     if before == "--channel" { return ["stable", "latest"] }
     if (option_size(before) ?? 0) > 0 { return [] }
@@ -95,13 +93,20 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
     }
     let is_first = words.len() == 2
     match command {
-        "session" => if is_first { ["start", "add", "list", "claim", "status", "end"] } else if words[1] == "add" || (words[1] == "start" && words.len() > 3) { refs_here(typed) } else { [] },
+        "session" => if is_first { ["start", "add", "extend", "list", "claim", "status", "end"] } else if words[1] == "add" || (words[1] == "start" && words.len() > 3) { refs_here(typed) } else { [] },
         "service" => if is_first { ["install", "status", "restart", "uninstall"] } else { [] },
         "logs" => if is_first { ["server", "cli", "keeper"] } else { [] },
         "completion" => if is_first { ["bash", "zsh"] } else { [] },
         "env" => refs_here(typed),
+        "trash" => if is_first { ["restore", "erase"] } else { trash_here() },
+        "file" => if is_first { ["list", "add", "get", "rm"] } else if words.len() == 3 { names_here() } else { [] },
+        "collection" => if is_first { ["show", "add", "remove", "rm"] } else if words.len() == 3 { collections_here() } else { names_here() },
+        "unattended" => if is_first { ["allow", "end"] } else { names_here() },
+        "device" => if is_first { ["remove"] } else { devices_here("") },
+        "primary" => if is_first { ["set"] } else { devices_here("cli") },
+        "standby" => if is_first { ["add", "remove"] } else { devices_here("cli") },
         "rm" => names_here(),
-        "show" | "insert" | "generate" => if is_first { refs_here(typed) } else { [] },
+        "show" | "insert" | "generate" | "history" | "rollback" => if is_first { refs_here(typed) } else { [] },
         "ls" | "info" | "otp" | "activity" | "edit" => if is_first { names_here() } else { [] },
         _ => [],
     }
@@ -110,6 +115,12 @@ priv fn possible(words: Vec<str>, typed: str) -> Vec<str> needs { vault.Log } {
 priv fn entries_here() -> Vec<vault.Entry> needs { vault.Log } {
     match try open_here() { .Ok(h) => listed(h.s), .Err(_) => [] }
 }
+
+priv fn trash_here() -> Vec<str> needs { vault.Log } { match try open_here() { .Ok(h) => [name_of(e) for e in trashed(h.s)], .Err(_) => [] } }
+
+priv fn collections_here() -> Vec<str> needs { vault.Log } { match try open_here() { .Ok(h) => [c.name.clone() for c in collections_of(h.s)], .Err(_) => [] } }
+
+priv fn devices_here(kind: str) -> Vec<str> needs { vault.Log } { match try open_here() { .Ok(h) => [d.name.clone() for d in h.s.devices.values() if !d.is_removed && (kind.is_empty() || d.kind == kind)], .Err(_) => [] } }
 
 priv fn names_here() -> Vec<str> needs { vault.Log } { [name_of(e) for e in entries_here()] }
 

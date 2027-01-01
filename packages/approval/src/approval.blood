@@ -17,10 +17,12 @@ pub struct Request {
     pub vault: str
     pub device: str
     pub at: i64
-    /// `read`, `write`, `session`, `expand` for more in a session, or `vault` for the secret that an extension's PIN needs.
+    /// `read`, `write`, `act`, `session`, `expand` for more in a session, or `vault` for the secret that an extension's
+    /// PIN needs.
     pub want: str
     pub reads: Vec<Read>
     pub writes: Vec<Write>
+    @std.Json(omit_empty) pub acts: Vec<Act> = []
     pub box: str
     pub command: str = ""
     pub folder: str = ""
@@ -38,6 +40,10 @@ pub fn Request.is_session(r: Request) -> bool { r.want == "session" }
 pub fn Request.is_known(r: Request, s: vault.State) -> bool {
     for x in r.reads { if s.version(x.entry, x.field, x.change).is_none() && !s.erased.contains(x.entry) { return false } }
     for x in r.writes { if !s.entries.contains(x.entry) && !s.erased.contains(x.entry) { return false } }
+    for a in r.acts {
+        if !a.entry().is_empty() && !s.entries.contains(a.entry()) && !s.erased.contains(a.entry()) { return false }
+        if a is .Restore { entry, field, version } && s.version(entry, field, version).is_none() && !s.erased.contains(entry) { return false }
+    }
     true
 }
 
@@ -85,7 +91,9 @@ pub fn writes_of(s: vault.State, entry: str, texts: Vec<vault.Text>) -> Vec<Writ
     let out: Vec<Write> = []
     for t in texts {
         let id = vault.new_id()?
-        out.push(Write { id: id.clone(), entry: entry.clone(), field: t.field.clone(), value: s.seal(id, entry, t)? })
+        // One that is emptied has nothing left to hide, as in `vault.State.edit`.
+        let value = if t.text.is_empty() && t.open.is_none() { vault.Value { open: .Some("") } } else { s.seal(id, entry, t)? }
+        out.push(Write { id: id.clone(), entry: entry.clone(), field: t.field.clone(), value })
     }
     out
 }
@@ -131,9 +139,12 @@ pub fn read_request(s: vault.State, signed: vault.Signed) -> Request needs { cry
 }
 
 /// Whether a request is what it says it is, so that nobody approves more than an app shows: it reads, or it writes,
-/// or it is an extension's for its PIN. How agents may read an entry is never theirs to change.
+/// or it has acts, or it is an extension's for its PIN. How agents may read an entry only changes by an act, which says
+/// so.
 priv fn Request.is_plain(r: Request, kind: str) -> bool {
+    if r.want != ACT && !r.acts.is_empty() { return false }
     let is_whole = match r.want {
+        "act" => r.reads.is_empty() && r.writes.is_empty() && kind == "cli" && are_plain(r.acts),
         "session" | "expand" => !r.reads.is_empty() && r.writes.is_empty() && !r.command.is_empty() && (if r.want == "expand" { vault.is_id(r.parent) } else { r.parent.is_empty() }),
         "read" => !r.reads.is_empty() && r.writes.is_empty(),
         "write" => r.reads.is_empty() && !r.writes.is_empty() && !r.writes.any({ w => w.field == "agents" || w.field == "collections" || w.field == "kind" }),
@@ -202,6 +213,8 @@ pub fn Request.new_text(_r: Request, s: vault.State, keys: vault.Keys, w: Write)
         let .Some(text) = w.value.open else { fail vault.problem("The new value is damaged") }
         return text.clone()
     }
+    // One that is emptied, or only said in the open.
+    if w.value.sealed.is_empty() { return (w.value.open ?? "").clone() }
     let v = vault.Version { id: w.id.clone(), by: "", at: 0, base: [], value: w.value.clone(), origin: w.id.clone() }
     s.open(w.entry, w.field, v, s.field_key(keys, w.entry, w.field, v)?)?
 }

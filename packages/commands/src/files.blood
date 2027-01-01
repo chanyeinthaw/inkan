@@ -1,0 +1,70 @@
+/// `inkan file`: the files of an entry.
+namespace commands
+
+@derive(std.Json)
+priv struct FileLine { priv id: str, priv name: str, priv size: u64 }
+
+priv fn files_of(e: vault.Entry) -> Vec<FileLine> {
+    let out: Vec<FileLine> = []
+    for field in e.fields.keys() { if sync.file_note(e, field) is .Some(about) { out.push(FileLine { id: field["file:".len()..].clone(), name: about.name.clone(), size: about.size }) } }
+    out
+}
+
+/// The one file that `NAME:FILE` means. Without a file, the entry's only one.
+priv fn need_file(s: vault.State, text: str) -> (vault.Entry, FileLine) fails { Failure } {
+    let r = read_ref(text)
+    let e = need_entry(s, r.name)?
+    let all = files_of(e)
+    let found = [f.clone() for f in all if r.field.is_empty() || f.id == r.field || f.name == r.field]
+    if found.len() == 1 { return (e, found[0].clone()) }
+    if all.is_empty() { fail failure("${name_of(e)} has no files") }
+    if found.is_empty() { fail failure("${name_of(e)} has no file ${r.field}. It has: ${std.text.join([f.name.clone() for f in all], ", ")}") }
+    fail failure("Name one file by its id: ${std.text.join(["${name_of(e)}:${f.id} (${f.name})" for f in found], ", ")}")
+}
+
+/// The last part of a path. Another device may have chosen it, so it must not lead out of a folder.
+priv fn plain_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len() - 1].clone()
+    if last.is_empty() || last == "." || last == ".." { "file" } else { last }
+}
+
+priv fn file(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+    let why = purpose(inkan_line(args))
+    match w.need(0, "list, add, get or rm")? {
+        "list" => {
+            let all = files_of(need_entry(h.s, w.need(1, "a name")?)?)
+            if w.has("--json") { return print("${std.json.encode(all)}\n")? }
+            for f in all { print("${f.id}  ${f.name}  ${f.size} bytes\n")? }
+        },
+        "add" => {
+            let e = need_entry(h.s, w.need(1, "a name")?)?
+            let path = w.need(2, "a file")?
+            let content = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail failure("Cannot read $path") }
+            let field = sync.keep_file(plain_name(path), content)?
+            // It is there, encrypted, before the owner says yes. The primary deletes what no entry names.
+            let about = vault.read<sync.FileNote>(field.open ?? "")?
+            let .Some(sealed) = sync.Blobs.get(about.blob)? else { fail failure("Cannot keep $path") }
+            sync.send_blob(mut h.s, h.me, sealed)?
+            let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, [field])?, why)?
+            let _ = sync.run(mut h.s, h.me)?
+            note("Added ${about.name} to ${name_of(e)}")
+        },
+        "get" => {
+            let (e, f) = need_file(h.s, w.need(1, "a name and file, such as server/tls:cert.pem")?)?
+            let to = if w.has("--out") { w.one("--out") } else { plain_name(f.name) }
+            if std.sys.Fs.exists(to) ?? false { fail failure("$to exists already. Choose another with --out") }
+            let key = read_fields(mut h, dir, approval.reads_of(h.s, e.id, ["file:${f.id}"])?, why)?[0].clone()
+            let content = sync.download(mut h.s, h.me, e.id, f.id, vault.unbase64(key)?)?
+            write_private_bytes(to, content)?
+            note("Saved $to")
+        },
+        "rm" => {
+            let (e, f) = need_file(h.s, w.need(1, "a name and file")?)?
+            let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, [vault.Text { field: "file:${f.id}", text: "" }])?, why)?
+            let _ = sync.run(mut h.s, h.me)?
+            note("Removed ${f.name} from ${name_of(e)}")
+        },
+        _ => fail failure("Use inkan file list, add, get or rm"),
+    }
+}
