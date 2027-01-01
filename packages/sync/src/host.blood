@@ -213,6 +213,8 @@ priv fn Host.nonce_end(h: Host, nonce: str) -> i64 needs { crypto.Crypto } {
 
 priv fn Host.login(mut h: Host, signed: vault.Signed) -> Session needs { crypto.Crypto, std.sys.Clock } fails { Fault, vault.Problem } {
     let claimed = vault.read<Login>(signed.text)?
+    // A newer device refuses this server itself.
+    if claimed.protocol < PROTOCOL { fail fault(OLD, "Update Inkan on this device") }
     let now = vault.now()
     let until = h.nonce_end(claimed.nonce)
     if until < now || h.used.contains(claimed.nonce) { fail fault(401, "Try again") }

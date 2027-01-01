@@ -144,7 +144,7 @@ The numbers only say what a device still has to get. A device adds up its log in
 
 An exchange has up to 500 items each way, and ends earlier at 4 MiB to the meeting point or 1 MiB from it, but has at least one. `more` says that others follow. A value is up to 1 MiB of text.
 
-A meeting point says its protocol number with each `nonce` and in `status`. A device with another number uses another meeting point, or stops and says which side to update.
+A meeting point says its protocol number with each `nonce` and in `status`. A device with another number uses another meeting point, or stops and says which side to update. The device says its own number when it signs in, and a meeting point lets no older one in.
 
 A device that was away while all meeting points it knew were removed has to join again.
 
@@ -154,7 +154,7 @@ These are signed like items, with another domain, and are not in the log.
 
 | Domain | Fields | |
 | --- | --- | --- |
-| `session` | `device`, `nonce` | Signs in to a meeting point. `device` is `owner` during recovery |
+| `session` | `device`, `nonce`, `protocol` | Signs in to a meeting point. `protocol` is missing from programs before it was there, which counts as 0. `device` is `owner` during recovery |
 | `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act` or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |

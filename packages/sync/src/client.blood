@@ -10,7 +10,8 @@ pub fn Trouble.is_offline(t: Trouble) -> bool { t.status == 0 || t.status == 421
 /// Another meeting point may do what one cannot that is off, or that another version of Inkan runs.
 priv fn Trouble.may_move(t: Trouble) -> bool { t.is_offline() || t.status == OLD }
 
-priv const OLD: u32 = 426
+/// The status of a side that is too old.
+pub const OLD: u32 = 426
 
 pub fn Trouble.is_removed(t: Trouble) -> bool { t.status == 403 && t.message == REMOVED }
 
@@ -52,7 +53,7 @@ pub fn sign_in(url: str, device: str, secret: [u8]) -> str needs { crypto.Crypto
     let given = call_at<Empty, Nonce>(url, "nonce", "", Empty {})?
     check_protocol(given.protocol)?
     let nonce = given.nonce
-    let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce }) catch { e => fail trouble(e) }
+    let signed = vault.sign(secret, "session", Login { device: device.clone(), nonce, protocol: PROTOCOL }) catch { e => fail trouble(e) }
     call_at<Carried, Session>(url, "session", "", Carried { signed })?.token
 }
 
