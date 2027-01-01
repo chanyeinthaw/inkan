@@ -31,6 +31,19 @@ pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { logs.Log, ui.desktop.De
     }
     s.has_asks = true
     s.asks = all
+    settle(mut s)
+}
+
+/// An answer that the primary may not have yet.
+pub struct Settling { pub id: str, pub outcome: sync.Outcome, pub hours: u64, pub at: i64 }
+
+/// Shows requests as the owner just answered them.
+pub fn settle(mut s: App) {
+    for a in mut s.asks { for x in s.settling { if x.id == a.id() {
+        a.ticket.outcome = x.outcome
+        a.ticket.hours = x.hours
+        a.ticket.answered_at = x.at
+    } } }
 }
 
 /// The square of a device.

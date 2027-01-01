@@ -177,7 +177,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
         s.now = vault.now()
         while news.try_recv() is .Ok(one) {
             has_news = true
-            if one is .Idle { s.running = std.num.max(s.running, 1) - 1 } else { took(mut s, one) }
+            took(mut s, one)
         }
         for i in s.items {
             if i.site.is_empty() || asked.contains(i.site) { continue }
@@ -282,7 +282,7 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             r.wake_now()
         }
         for job in move std.mem.replace<Vec<Job>>(mut s.jobs, []) {
-            s.running += 1
+            if is_quiet(job) { s.quietly += 1 } else { s.running += 1 }
             let _ = jobs.try_send(move job)
         }
         typist.goes_on(main_window(s), mut r)

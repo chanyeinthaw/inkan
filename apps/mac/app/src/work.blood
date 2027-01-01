@@ -48,7 +48,7 @@ pub enum Job {
     Answer { ask: Ask, hours: Option<u64> }
     /// Shows what a request would write.
     OpenWrites { ask: Ask }
-    Revoke { id: str }
+    Revoke { ask: Ask }
     OpenJoin { link: str }
     Admit { link: str, name: str, can_approve: bool }
     RemoveDevice { id: str, name: str }
@@ -113,7 +113,13 @@ pub enum News {
     Saved { id: str }
     FileAt { path: str }
     Found { id: str }
+    /// The owner said yes, so an answer shows before the primary has it.
+    Settled { id: str, outcome: sync.Outcome, hours: u64 }
+    /// The primary has the answer, or it did not work and `ask` still waits.
     Answered { id: str }
+    Unsettled { ask: Ask }
+    /// What is left of the job goes on behind the owner's back.
+    Freed
     Written { id: str, values: Vec<Change> }
     Newcomer { link: str, name: str, kind: str, mark: str }
     Admitted
@@ -125,7 +131,7 @@ pub enum News {
     Removed
     Failed { place: Place, message: str }
     /// The job is done, after all of its other news.
-    Idle
+    Idle { is_quiet: bool }
 }
 
 pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
@@ -140,6 +146,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let place = place_of(job)
+        let quiet = is_quiet(job)
         do_job(d, opened, job) catch {
             sync.Trouble { message, status } => {
                 logs.Log.warn(message)
@@ -154,7 +161,7 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: s
                 tell(d, .Failed { place, message })
             },
         }
-        tell(d, .Idle)
+        tell(d, .Idle { is_quiet: quiet })
     }
 }
 
@@ -165,7 +172,7 @@ priv fn place_of(job: Job) -> Place {
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
         .OpenRequest { .. } => .Link,
-        .OpenJoin { .. } | .Admit { .. } => .Join,
+        .OpenJoin { .. } => .Join,
         _ => .Notice,
     }
 }
@@ -389,14 +396,19 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let me = need_me()?
             let s = vault.load()?
             let r = ask.ticket.request
-            match hours {
-                .None => sync.deny_request(mut s, me, r)?,
-                .Some(n) => {
-                    let reason = if r.want == "write" { "let ${ask.device} change ${ask.title}" } else { "give ${ask.title} to ${ask.device}" }
-                    sync.approve_request(mut s, me, keys_for(s, me, reason)?, r, n)?
-                    tell_state(d, s)?
-                },
+            let keys: Option<vault.Keys> = .None
+            if hours.is_some() {
+                let reason = if r.want == "write" { "let ${ask.device} change ${ask.title}" } else { "give ${ask.title} to ${ask.device}" }
+                keys = .Some(keys_for(s, me, reason)?)
             }
+            tell(d, .Settled { id: r.id.clone(), outcome: if hours.is_some() { .Approved } else { .Denied }, hours: hours ?? 0 })
+            tell(d, .Freed)
+            let done = try { if keys is .Some(k) { sync.approve_request(mut s, me, k, r, hours ?? 0)? } else { sync.deny_request(mut s, me, r)? } }
+            if done is .Err(t) {
+                tell(d, .Unsettled { ask: ask.clone() })
+                fail t
+            }
+            if hours.is_some() { tell_state(d, s)? }
             tell(d, .Answered { id: r.id.clone() })
             tell_asks(d, mut s, me)?
         },
@@ -406,10 +418,18 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let keys = if has_sealed(r) { keys_for(s, need_me()?, "show the changes to ${ask.title}")? } else { vault.Keys { vault: [], owner: [] } }
             tell(d, .Written { id: r.id.clone(), values: written_values(s, keys, r)? })
         },
-        .Revoke { id } => {
+        .Revoke { ask } => {
             let me = need_me()?
             let s = vault.load()?
-            sync.revoke_request(mut s, me, id)?
+            let id = ask.id()
+            tell(d, .Settled { id: id.clone(), outcome: .Revoked, hours: 0 })
+            tell(d, .Freed)
+            let done = try sync.revoke_request(mut s, me, id)
+            if done is .Err(t) {
+                tell(d, .Unsettled { ask: ask.clone() })
+                fail t
+            }
+            tell(d, .Answered { id })
             tell_asks(d, mut s, me)?
         },
         .OpenJoin { link } => {
@@ -420,9 +440,12 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .Admit { link, name, can_approve } => {
             let s = vault.load()?
             let me = need_me()?
-            sync.approve_join(mut s, me, keys_for(s, me, "add $name")?, sync.read_link(link)?, can_approve)?
-            tell_state(d, s)?
+            let keys = keys_for(s, me, "add $name")?
             tell(d, .Admitted)
+            tell(d, .Freed)
+            sync.approve_join(mut s, me, keys, sync.read_link(link)?, can_approve)?
+            tell_state(d, s)?
+            tell(d, .Said { text: "$name was added" })
         },
         .RemoveDevice { id, name } => {
             let s = vault.load()?

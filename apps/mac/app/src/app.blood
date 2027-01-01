@@ -75,6 +75,8 @@ pub struct App {
     pub caret: Caret = Caret {}
 
     pub asks: Vec<Ask> = []
+    /// Answers that show before the primary has them.
+    pub settling: Vec<Settling> = []
     /// Whether the requests were read once. Those from before raise no alert.
     pub has_asks: bool = false
     /// The request that shows, on the page and in the popover.
@@ -106,6 +108,9 @@ pub struct App {
     pub jobs: Vec<Job> = []
     /// How many jobs are not done, and whether one of them talks to the owner or the network for a button.
     pub running: u64 = 0
+    /// Those that nobody waits for, and how many ended for the owner before they were done.
+    pub quietly: u64 = 0
+    pub freed: u64 = 0
     pub is_syncing: bool = false
     pub sync_again: bool = false
     pub wishes: Vec<Wish> = []
@@ -309,12 +314,26 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.link = ""
             s.asking = id.clone()
         },
-        .Answered { id } => if s.asking == id { s.asking = next_ask(s, id) },
+        .Settled { id, outcome, hours } => {
+            s.settling.retain { x => x.id != id }
+            s.settling.push(Settling { id: id.clone(), outcome, hours, at: s.now })
+            settle(mut s)
+            if outcome != .Revoked && s.asking == id { s.asking = next_ask(s, id) }
+        },
+        .Answered { id } => s.settling.retain { x => x.id != id },
+        .Unsettled { ask } => {
+            s.settling.retain { x => x.id != ask.id() }
+            for a in mut s.asks { if a.id() == ask.id() { a = ask.clone() } }
+            s.asking = ask.id()
+        },
+        .Freed => {
+            s.freed += 1
+            s.running = std.num.max(s.running, 1) - 1
+        },
         .Written { id, values } => s.writes = .Some(Shown { entry: id.clone(), values: values.clone(), until: s.now + 30_000 }),
         .Newcomer { link, name, kind, mark } => s.joiner = Joiner { link: link.clone(), name: name.clone(), kind: kind.clone(), mark: mark.clone(), can_approve: kind == "iphone" || kind == "mac" },
         .Admitted => {
             s.joiner = Joiner {}
-            notify(mut s, "Device added")
         },
         .PhraseChanged => {
             s.phrase = Phrase {}
@@ -331,7 +350,7 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
         .Online { is_online } => s.is_online = is_online,
         .Removed => s.standing = .Removed,
         .Failed { place, message } => failed(mut s, place, message),
-        .Idle => {},
+        .Idle { is_quiet } => if is_quiet { s.quietly = std.num.max(s.quietly, 1) - 1 } else if s.freed > 0 { s.freed -= 1 } else { s.running = std.num.max(s.running, 1) - 1 },
     }
 }
 
@@ -491,7 +510,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             if is_busy(s) { return }
             if ask_now(s) is .Some(a) { ask_for(mut s, .Answer { ask: a.clone(), hours: if is_approved { .Some(a.hours) } else { .None } }) }
         },
-        .Revoke { id } => ask_for(mut s, .Revoke { id: id.clone() }),
+        .Revoke { id } => for a in s.asks.clone() { if a.id() == id { ask_for(mut s, .Revoke { ask: a.clone() }) } },
         .Setup { m } => setup_update(mut s, m),
         .Phrase { m } => phrase_update(mut s, m),
         .Join { m } => joiner_update(mut s, m),
