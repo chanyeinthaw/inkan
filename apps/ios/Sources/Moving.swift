@@ -151,6 +151,7 @@ private struct ImportPreviewPage: View {
                 .disabled(preview.total == 0)
             }
         }
+        .onPage()
         .acting(action)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(action.isBusy)
@@ -263,6 +264,7 @@ struct BackupPage: View {
                 locked = nil
                 opened = Opened(file: file, info: info, phrase: phrase)
             }
+            .onPage()
         }
     }
 
@@ -299,6 +301,7 @@ private struct RestorePage: View {
             }
             .disabled(info.gone == 0)
         }
+        .onPage()
         .acting(action)
         .navigationTitle("Restore").navigationBarTitleDisplayMode(.inline)
         .onDisappear { file.discard() }
