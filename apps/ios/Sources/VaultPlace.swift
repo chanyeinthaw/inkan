@@ -81,13 +81,13 @@ struct EntryList: View {
                 .navigationLinkIndicatorVisibility(.hidden)
                 .listRowInsets(.init()).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 .swipeActions(edge: .leading) {
-                    if vault.keys.isHere, let main = entry.main { button("Copy \(fieldName(main))", "copy") { copy(entry, main) }.tint(Color.swipe) }
-                    if let page = entry.page { button("Open Website", "globe") { openURL(page) }.tint(.gray) }
+                    if vault.keys.isHere, let main = entry.main { button("Copy", "copy") { copy(entry, main) }.tint(Color.swipe).accessibilityLabel("Copy \(fieldName(main))") }
+                    if let page = entry.page { button("Open", "globe") { openURL(page) }.tint(.gray).accessibilityLabel("Open Website") }
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if vault.keys.isHere {
-                        button("Move to Trash", "trash", role: .destructive) { trash(entry) }
-                        Button("Edit") { edit(entry) }.tint(.gray)
+                        button("Trash", "trash", role: .destructive) { trash(entry) }.tint(.red).accessibilityLabel("Move to Trash")
+                        button("Edit", "note") { edit(entry) }.tint(.gray)
                     }
                 }
                 .contextMenu { menu(entry) }
