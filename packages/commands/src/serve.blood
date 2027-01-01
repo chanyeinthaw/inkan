@@ -261,7 +261,7 @@ priv fn serve(c: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, host.Ffi,
 priv fn wait_for_end() needs { std.sys.Signals } fails { Failure } {
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
     while !std.tasks.scope_cancelled() {
-        let signal = std.sys.Signals.wait(signals, .Some(500_000_000)) catch { std.sys.IoError { .. } => fail failure("Cannot watch for signals") }
+        let signal = std.sys.Signals.wait(signals, .Some(500_000_000)) catch { std.sys.IoError { .. } => break }
         if signal.is_some() { break }
     }
     std.sys.Signals.close(move signals) ?? ()
