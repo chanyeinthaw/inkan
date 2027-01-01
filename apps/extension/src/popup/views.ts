@@ -382,7 +382,9 @@ const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string
   const shown =
     name === 'otp' && value !== undefined ? `${code.slice(0, 3)} ${code.slice(3)}` : value
   const isLong =
-    shown !== undefined && name !== 'otp' && (shown.length > 22 || shown.includes('\n'))
+    shown !== undefined &&
+    name !== 'otp' &&
+    (shown.length + labelOf(name).length > 30 || shown.includes('\n'))
   return h.li
     .key(name)
     .class('sealed')
@@ -393,7 +395,9 @@ const sealedLine = (h: H, model: Model, entry: Entry, name: string, hint: string
           h.span.children(labelOf(name)),
           h.span
             .class('v', 't', shown !== undefined && 'mono')
-            .children(isLong ? '' : (shown ?? hint ?? '••••••••')),
+            .children(
+              isLong ? '' : (shown ?? hint ?? (labelOf(name).length > 16 ? '•••' : '••••••••')),
+            ),
           name === 'otp' && value !== undefined ? h.span.class('left').children(left) : null,
           iconButton(
             h,

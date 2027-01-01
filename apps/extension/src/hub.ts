@@ -220,8 +220,8 @@ export const makeHub = Effect.gen(function* () {
       Effect.orElseSucceed(() => true),
     )
 
-  const dropGrants = (requests: ReadonlySet<string>) =>
-    keep({ grants: session.grants.filter(grant => !requests.has(grant.request)) })
+  const dropGrants = (used: ReadonlySet<string>) =>
+    keep({ grants: session.grants.filter(grant => !used.has(grant.request)) })
 
   const cached = Effect.fn('Hub.cached')(function* (entry: string) {
     const now = yield* Clock.currentTimeMillis
