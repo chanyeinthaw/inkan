@@ -93,6 +93,14 @@ type Found =
   | Readonly<{ is: 'asking'; asking: Asking }>
   | Readonly<{ is: 'locked' }>
 
+const toBase64 = (bytes: Uint8Array<ArrayBuffer>) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.addEventListener('load', () => resolve(String(reader.result).split(',')[1] ?? ''))
+    reader.addEventListener('error', () => reject(new Error('The file cannot be read')))
+    reader.readAsDataURL(new Blob([bytes]))
+  })
+
 /** An entry with the changes that everybody may see. */
 function withOpen(entry: Entry, fields: ReadonlyArray<Value>): Entry {
   const now = new Map(fields.map(({ name, value }) => [name, value]))
@@ -223,9 +231,14 @@ export const makeHub = Effect.gen(function* () {
   const dropGrants = (used: ReadonlySet<string>) =>
     keep({ grants: session.grants.filter(grant => !used.has(grant.request)) })
 
-  const cached = Effect.fn('Hub.cached')(function* (entry: string) {
+  const cached = Effect.fn('Hub.cached')(function* (entry: string, names: ReadonlyArray<string>) {
     const now = yield* Clock.currentTimeMillis
-    const grant = session.grants.find(kept => kept.entry === entry && kept.until > now)
+    const grant = session.grants.find(
+      kept =>
+        kept.entry === entry &&
+        kept.until > now &&
+        kept.values.some(({ name }) => names.includes(name)),
+    )
     if (grant === undefined) return undefined
     if (!(yield* stillCounts(grant.request))) {
       yield* dropGrants(new Set([grant.request]))
@@ -273,23 +286,27 @@ export const makeHub = Effect.gen(function* () {
       )
     })
 
-  /** The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. */
+  /**
+   * The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. The keys of its
+   * files are not among them: a file is asked for by itself.
+   */
   const obtain = Effect.fn('Hub.obtain')(function* (
     entry: Entry,
     site: string,
     target: Target | null,
     isApproval: boolean,
+    names = entry.fields.filter(field => field.is_sealed).map(field => field.name),
   ) {
-    const names = entry.fields.filter(field => field.is_sealed).map(field => field.name)
     if (session.keys !== null) {
       const { values } = yield* core.call('entry.read', { id: entry.id, names, keys: session.keys })
       return { is: 'values', values } satisfies Found
     }
-    const values = yield* cached(entry.id)
+    const values = yield* cached(entry.id, names)
     if (values !== undefined) return { is: 'values', values } satisfies Found
     if (!isApproval && Option.isSome(yield* store.pin)) return { is: 'locked' } satisfies Found
     const old = session.asking
-    if (old?.state === 'waiting' && old.want === 'read' && old.entry === entry.id) {
+    const isSame = old?.entry === entry.id && old.names.some(name => names.includes(name))
+    if (old?.state === 'waiting' && old.want === 'read' && isSame) {
       const asking = { ...old, target: target ?? old.target }
       yield* keep({ asking })
       yield* approveOnMac(asking, true)
@@ -304,6 +321,7 @@ export const makeHub = Effect.gen(function* () {
     const asking = yield* begin({
       want: 'read',
       entry: entry.id,
+      names,
       title: entry.title,
       hours: hoursOf(entry),
       request,
@@ -523,12 +541,11 @@ export const makeHub = Effect.gen(function* () {
     const login = same.length === 1 ? same[0] : undefined
     if (login !== undefined || same.length > 1) {
       // Without the saved password at hand, only a form for a new one says that it changed.
-      const now = yield* Clock.currentTimeMillis
       const values =
         login === undefined
           ? undefined
           : session.keys === null
-            ? session.grants.find(grant => grant.entry === login.id && grant.until > now)?.values
+            ? yield* cached(login.id, ['password'])
             : (yield* core.call('entry.read', {
                 id: login.id,
                 names: has(login, 'password') ? ['password'] : [],
@@ -560,6 +577,7 @@ export const makeHub = Effect.gen(function* () {
     const asking = yield* begin({
       want: 'write',
       entry: entry.id,
+      names: [],
       title: entry.title,
       hours: 0,
       request,
@@ -653,7 +671,16 @@ export const makeHub = Effect.gen(function* () {
   const turnOnPin = Effect.fn('Hub.turnOnPin')(function* (pin: string) {
     if (!/^\d{6}$/.test(pin)) return yield* new CoreError({ message: 'A PIN has 6 digits' })
     const { request } = yield* core.call('ask.vault')
-    yield* begin({ want: 'vault', entry: '', title: 'PIN', hours: 0, request, target: null, pin })
+    yield* begin({
+      want: 'vault',
+      entry: '',
+      names: [],
+      title: 'PIN',
+      hours: 0,
+      request,
+      target: null,
+      pin,
+    })
   })
 
   const join = Effect.fn('Hub.join')(function* (url: string) {
@@ -718,6 +745,24 @@ export const makeHub = Effect.gen(function* () {
     return name === 'otp' && value !== null && !isRaw ? yield* codeOf(value) : value
   })
 
+  const download = Effect.fn('Hub.download')(function* (
+    id: string,
+    file: string,
+    host: string,
+    isApproval: boolean,
+  ) {
+    const entry = find(id)
+    if (entry === undefined) return null
+    const field = `file:${file}`
+    const found = yield* obtain(entry, host, null, isApproval, [field])
+    if (found.is !== 'values') return null
+    const key = valueOf(found.values, field)
+    if (key === undefined) return yield* new CoreError({ message: 'The file is gone' })
+    const content = yield* core.download({ id, file, key })
+    yield* use(id)
+    return yield* Effect.promise(() => toBase64(content))
+  })
+
   const forget = Effect.gen(function* () {
     yield* core.call('forget')
     yield* wipe
@@ -760,6 +805,8 @@ export const makeHub = Effect.gen(function* () {
         return null
       case 'read':
         return yield* read(ask.id, ask.name, host, ask.is_approval, ask.is_raw)
+      case 'file':
+        return yield* download(ask.id, ask.file, host, ask.is_approval)
       case 'code': {
         const { code, seconds_left } = yield* core.call('otp.code', { address: ask.address })
         return `${code} ${seconds_left}`

@@ -64,6 +64,21 @@ export const Copy = Command.make(
     ).pipe(Effect.as(Message.Copied({ name }))),
 )
 
+/** Saves a file as a download. `name` is its field, and `text` its content in base64. */
+export const Save = Command.make(
+  'popup/Save',
+  { args: { name: Schema.String, title: Schema.String, text: Schema.String } },
+  ({ name, title, text }) =>
+    Effect.sync(() => {
+      const content = Uint8Array.from(atob(text), char => char.charCodeAt(0))
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }))
+      link.download = title
+      link.click()
+      return Message.Copied({ name })
+    }),
+)
+
 const decodeIcon = Schema.decodeUnknownOption(Schema.Struct({ icon: Schema.String }))
 
 /** Reads the icons that the background found. */

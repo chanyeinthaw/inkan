@@ -12,6 +12,7 @@ type Name =
   | 'card'
   | 'check'
   | 'copy'
+  | 'download'
   | 'edit'
   | 'eye'
   | 'generator'
@@ -366,6 +367,36 @@ const copyLine = (h: H, model: Model, id: string, name: string, label: string, t
       ),
   )
 
+const UNITS = [
+  ['megabyte', 1_000_000],
+  ['kilobyte', 1000],
+  ['byte', 1],
+] as const
+
+function sizeOf(bytes: number) {
+  const [unit, many] = UNITS.find(([, least]) => bytes >= least) ?? UNITS[2]
+  const style = { style: 'unit', unit, maximumFractionDigits: 1 } as const
+  return new Intl.NumberFormat(undefined, style).format(bytes / many)
+}
+
+/** A file, which downloads on a click. */
+const fileLine = (h: H, model: Model, id: string, file: Entry['files'][number]) => {
+  const name = `file:${file.id}`
+  return h.li.key(name).children(
+    h.button
+      .attrs({ type: 'button', title: `Download ${file.name}` })
+      .class('line', 'file')
+      .on('click', Message.Chose({ what: { id, name, is_show: false } }))
+      .children(
+        h.span.class('t').children(file.name),
+        h.span
+          .class('v')
+          .children(model.pending?.name === name ? 'Downloading' : sizeOf(file.size)),
+        icon(h, model.copied === name ? 'check' : 'download'),
+      ),
+  )
+}
+
 /** What a field of the owner's own says in the open, or nothing when it has a value to copy. */
 function saidOf(value: string | undefined) {
   if (value?.startsWith('boolean:')) return value.endsWith('true') ? 'Yes' : 'No'
@@ -495,7 +526,7 @@ const entryView = (h: H, model: Model, view: View, entry: Entry) => {
                 )
             }),
             entry.tags.length === 0 ? null : fact(h, 'Tags', entry.tags.join(', ')),
-            ...entry.files.map(({ name }) => fact(h, 'File', name)),
+            ...entry.files.map(file => fileLine(h, model, entry.id, file)),
           )
         : null,
       h.ul

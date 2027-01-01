@@ -34,7 +34,8 @@ body {
 main {
   position: relative;
   display: flex;
-  height: 580px;
+  /* The tallest that Chrome lets a popup be. */
+  height: 600px;
   flex-direction: column;
   overflow: hidden;
 }
@@ -113,6 +114,10 @@ ul {
 
 .icon.copy {
   mask-image: url('icons/copy.svg');
+}
+
+.icon.download {
+  mask-image: url('icons/download.svg');
 }
 
 .icon.eye {
@@ -967,6 +972,10 @@ a.v {
 
 .field ::placeholder {
   color: light-dark(#b5b5ba, #6a6a6e);
+}
+
+.file .v {
+  flex: none;
 }
 
 /* ---- More ---- */

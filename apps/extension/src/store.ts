@@ -29,6 +29,8 @@ export type Grant = typeof Grant.Type
 const Asking = Schema.Struct({
   want: Schema.Literals(['read', 'write', 'vault']),
   entry: Schema.String,
+  /** The fields that a `read` is for. */
+  names: Schema.Array(Schema.String),
   title: Schema.String,
   hours: Schema.Finite,
   request: Schema.String,

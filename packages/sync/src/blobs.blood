@@ -70,10 +70,8 @@ pub fn keep_file(name: str, content: [u8]) -> vault.Text needs { Blobs, crypto.C
 
 /// The decrypted content of a file, from here or from the primary.
 pub fn read_file(mut s: vault.State, me: vault.Me, keys: vault.Keys, entry: str, file: str) -> Vec<u8> needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { Trouble, vault.Problem } {
-    let field = "file:$file"
-    let found: Option<FileNote> = match s.entries.get_view(entry) { .Some(e) => file_note(e, field), .None => .None }
-    let .Some(about) = found else { fail vault.problem("It does not exist") }
-    let key = vault.unbase64(s.reveal(.Some(keys.clone()), entry, field, .None)?)?
+    let about = about_file(s, entry, file)?
+    let key = vault.unbase64(s.reveal(.Some(keys.clone()), entry, "file:$file", .None)?)?
     let kept = Blobs.get(about.blob)?
     // A copy that was only half written is fetched again.
     let sealed = if kept is .Some(bytes) && blob_id(bytes)? == about.blob { bytes } else {
@@ -81,6 +79,22 @@ pub fn read_file(mut s: vault.State, me: vault.Me, keys: vault.Keys, entry: str,
         Blobs.put(about.blob, fetched)?
         fetched
     }
+    open_blob(key, sealed)?
+}
+
+/// The same for a device that keeps no files and was given the file's key.
+pub fn download(mut s: vault.State, me: vault.Me, entry: str, file: str, key: [u8]) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble, vault.Problem } {
+    let about = about_file(s, entry, file)?
+    open_blob(key, fetch_blob(mut s, me, about.blob)?)?
+}
+
+priv fn about_file(s: vault.State, entry: str, file: str) -> FileNote fails { vault.Problem } {
+    let found: Option<FileNote> = match s.entries.get_view(entry) { .Some(e) => file_note(e, "file:$file"), .None => .None }
+    let .Some(about) = found else { fail vault.problem("It does not exist") }
+    about
+}
+
+priv fn open_blob(key: [u8], sealed: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
     crypto.Crypto.open(key, sealed, std.bytes.of_str("blob")) catch { crypto.Failure { .. } => fail damaged() }
 }
 

@@ -83,6 +83,19 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
     }
 }
 
+@derive(std.Json)
+priv struct Download { priv id: str, priv file: str, priv key: str }
+
+/// The content of a file, for the extension: it has no folder, and has the file's key from `entry.read` or an approval.
+pub fn download(input: str) -> Vec<u8> needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem } {
+    let q = read<Download>(input)?
+    let s = vault.load()?
+    sync.download(mut s, need_me()?, q.id, q.file, vault.unbase64(q.key)?) catch {
+        sync.Trouble { message, .. } => fail vault.Problem { message },
+        vault.Problem { message } => fail vault.Problem { message },
+    }
+}
+
 priv fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
     let found = sync.me() catch { t => fail vault.Problem { message: t.message } }
     let .Some(me) = found else { fail vault.problem("This device is not in a vault") }

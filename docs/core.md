@@ -25,7 +25,7 @@ The core keeps nothing between calls. Every input has `dir`, a folder for `inkan
 
 The iPhone app links them with `INKAN_CORE="apps/core/bin/sim/libinkan_core.a apps/core/bin/sim/libinkan_native.a" scripts/ios-app.sh sim`.
 
-The extension has the same calls as WebAssembly, except `file.add`, `file.open` and `icon.fetch`.
+The extension has the same calls as WebAssembly, except `file.add`, `file.open` and `icon.fetch`. Instead of `file.open` it has `file.download` with `id`, `file` and `key`, the value of the field `file:<id>`. The content comes as bytes beside the reply.
 
 ## Calls
 

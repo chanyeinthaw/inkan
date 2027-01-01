@@ -15,7 +15,12 @@ export type Input = Readonly<
     | Readonly<{ text: string; sig: string }>
   >
 >
-export type Reply = Readonly<{ isRefused: boolean; text: string }>
+export type Reply = Readonly<{
+  isRefused: boolean
+  text: string
+  /** What a download is for. */
+  file: Uint8Array<ArrayBuffer> | undefined
+}>
 
 const json = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(schema))
@@ -43,15 +48,18 @@ const readCall = json(
   }),
 )
 
+/** An answer of the server as the module reads it: the status in four bytes, little endian, and the body. */
+async function callWire(input: string) {
+  const { url, name, token, body, ms } = readCall(input)
+  const answer = await callServer(url, name, token, body, ms)
+  const packed = new Uint8Array(4 + answer.body.length)
+  new DataView(packed.buffer).setUint32(0, answer.status, true)
+  packed.set(answer.body, 4)
+  return packed
+}
+
 /** What the module may ask for besides its call. */
 const services = new Map<string, (input: string) => Promise<unknown>>([
-  [
-    'wire',
-    input => {
-      const { url, name, token, body, ms } = readCall(input)
-      return callServer(url, name, token, body, ms)
-    },
-  ],
   ['log.rows', () => database.rows()],
   ['log.get', input => database.row(readText(input))],
   ['log.is_settled', input => database.isSettled(readText(input))],
@@ -69,6 +77,7 @@ const decoder = new TextDecoder()
 async function start(): Promise<(name: string, input: Input) => Promise<Reply>> {
   let call = ''
   let reply: Reply | undefined
+  let file: Reply['file']
   /** What `inkan_browser_take` gives next. */
   let said = new Uint8Array()
   let memory: WebAssembly.Memory | undefined
@@ -76,10 +85,17 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
   const bytes = (at: number, length: number) =>
     new Uint8Array(memory?.buffer ?? new ArrayBuffer(0), at >>> 0, length >>> 0)
 
-  const answer = async (what: string, input: string): Promise<string> => {
+  const answer = async (what: string, sent: Uint8Array): Promise<string | Uint8Array> => {
+    if (what === 'file') {
+      // The module's memory goes on to other uses.
+      file = new Uint8Array(sent)
+      return ''
+    }
     if (what === 'call') return call
+    const input = decoder.decode(sent)
+    if (what === 'wire') return callWire(input)
     if (what === 'reply' || what === 'refuse') {
-      reply = { isRefused: what === 'refuse', text: input }
+      reply = { isRefused: what === 'refuse', text: input, file }
       return ''
     }
     return JSON.stringify((await services.get(what)?.(input)) ?? null)
@@ -87,12 +103,11 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
 
   const ask = async (whatAt = 0, whatLength = 0, inputAt = 0, inputLength = 0) => {
     const what = decoder.decode(bytes(whatAt, whatLength))
-    const input = decoder.decode(bytes(inputAt, inputLength))
-    const [status, text] = await answer(what, input).then(
-      (done): [number, string] => [0, done],
+    const [status, done] = await answer(what, bytes(inputAt, inputLength)).then(
+      (given): [number, string | Uint8Array] => [0, given],
       (error: unknown): [number, string] => [1, error instanceof Error ? error.message : what],
     )
-    const body = encoder.encode(text)
+    const body = typeof done === 'string' ? encoder.encode(done) : done
     said = new Uint8Array(body.length + 1)
     said[0] = status
     said.set(body, 1)
@@ -120,6 +135,7 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
   return async (name, input) => {
     call = JSON.stringify({ name, input: JSON.stringify(input) })
     reply = undefined
+    file = undefined
     await enter()
     if (reply === undefined) throw new Error('The core gave no answer')
     return reply

@@ -2,7 +2,7 @@ import { Effect, Layer, Stream } from 'effect'
 import { Subscription } from 'effect/ui'
 import { BrowserHost, Html } from 'effect/ui/html'
 import type { Entry, Value } from '../core/core.ts'
-import { Ask, Close, Copy, Fill, Icons, OpenTab, Recall, Remember } from './commands.ts'
+import { Ask, Close, Copy, Fill, Icons, OpenTab, Recall, Remember, Save } from './commands.ts'
 import { formOf } from './form.ts'
 import { type Extra, Message, Model, type Pending } from './model.ts'
 import { popupView } from './views.ts'
@@ -67,6 +67,8 @@ const generate = (model: Model) => {
       })
 }
 
+const FILE = 'file:'
+
 const entryOf = (model: Model, id: string) => model.view?.entries.find(entry => entry.id === id)
 
 /** Copies what is known, and asks the background for the rest. */
@@ -76,6 +78,10 @@ function pursue(model: Model, { id, name, is_show }: Pending) {
   if (name === 'log') return Copy.make({ name, text: '' })
   if (name === 'generated') return Copy.make({ name, text: model.generated })
   if (name === 'shown') return Copy.make({ name, text: model.shown?.password ?? '' })
+  if (name.startsWith(FILE)) {
+    const file = name.slice(FILE.length)
+    return Ask.make({ what: { ask: 'file', page: '', id, file, is_approval: model.isApproval } })
+  }
   const entry = entryOf(model, id)
   if (name === 'username') return Copy.make({ name, text: entry?.username ?? '' })
   if (name === 'key') return Copy.make({ name, text: entry?.key ?? '' })
@@ -197,6 +203,13 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
           : $.set({ ...next, generated: view.value, copied: '' })
       }
       if (ask === 'code') return $.set({ ...next, code: view.value ?? '' })
+      if (ask === 'file' && view.error !== null) return $.set({ ...next, pending: null })
+      if (ask === 'file' && view.value !== null && pending !== null) {
+        const about = entryOf(next, pending.id)?.files.find(({ id }) => FILE + id === pending.name)
+        return $.set({ ...next, pending: null }).run(
+          Save.make({ name: pending.name, title: about?.name ?? '', text: view.value }),
+        )
+      }
       if (ask === 'read' && view.value !== null && pending?.is_show === true) {
         const values = { ...next.values, [pending.name]: view.value }
         const shown = { ...next, pending: null, values, seconds: 30 }

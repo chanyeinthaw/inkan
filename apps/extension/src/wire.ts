@@ -111,6 +111,14 @@ export const PopupAsk = Schema.Union([
     /** Of a one-time code its address instead, which makes the codes that follow too. */
     is_raw: Schema.Boolean,
   }),
+  /** The content of an entry's file, in base64 as messages carry text. Needs the same as `read`. */
+  Schema.Struct({
+    ask: Schema.Literal('file'),
+    page: Schema.String,
+    id: Schema.String,
+    file: Schema.String,
+    is_approval: Schema.Boolean,
+  }),
   /** The code of an address now, and its seconds left. */
   Schema.Struct({ ask: Schema.Literal('code'), page: Schema.String, address: Schema.String }),
   Schema.Struct({
@@ -180,7 +188,7 @@ export const View = Schema.Struct({
   /** The passwords that were made and used, the newest first. */
   made: Schema.Array(Past),
   error: Schema.NullOr(Schema.String),
-  /** What was read or generated. */
+  /** What was read, downloaded or generated. */
   value: Schema.NullOr(Schema.String),
 })
 export type View = typeof View.Type

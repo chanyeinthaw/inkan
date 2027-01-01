@@ -11,6 +11,7 @@ const DAY_MS = 86_400_000
 const Kept = Schema.Struct({ icon: Schema.String, until: Schema.Finite })
 const decodeKept = Schema.decodeUnknownOption(Schema.Record(Schema.String, Kept))
 const encodeAsk = Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({ site: Schema.String })))
+const decoder = new TextDecoder()
 const decodeFound = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ png: Schema.String })),
 )
@@ -51,7 +52,9 @@ export class Icons extends Context.Service<
         // Only that there is none is worth remembering.
         if (status !== 200 && status !== 404) return
         const icon =
-          status === 200 ? `data:image/png;base64,${(yield* decodeFound(found)).png}` : ''
+          status === 200
+            ? `data:image/png;base64,${(yield* decodeFound(decoder.decode(found))).png}`
+            : ''
         const now = yield* Clock.currentTimeMillis
         const kept = { icon, until: now + (icon === '' ? DAY_MS : WEEK_MS) }
         icons.set(site, kept)

@@ -28,7 +28,9 @@ export const Entry = Schema.Struct({
   tags: Schema.Array(Schema.String),
   agents: Schema.String,
   changed_at: Schema.Finite,
-  files: Schema.Array(Schema.Struct({ name: Schema.String })),
+  files: Schema.Array(
+    Schema.Struct({ id: Schema.String, name: Schema.String, size: Schema.Finite }),
+  ),
   /** Who added it, while the owner has not changed it: it may imitate another login. */
   added_by: Schema.optional(Schema.String),
   is_trashed: Schema.Boolean,
@@ -145,6 +147,10 @@ export class Core extends Context.Service<
       name: Name,
       input?: Input,
     ) => Effect.Effect<Replies[Name]['Type'], CoreError>
+    /** The content of a file, whose key is the value of its field. It goes on beside all calls. */
+    readonly download: (
+      file: Readonly<{ id: string; file: string; key: string }>,
+    ) => Effect.Effect<Uint8Array<ArrayBuffer>, CoreError>
     /** Waits, beside all calls, until the primary tells of a change or ten minutes went by. */
     readonly hear: Effect.Effect<boolean, CoreError>
   }
@@ -179,6 +185,18 @@ export class Core extends Context.Service<
       const listen = yield* makeCall
       return Core.of({
         call,
+        download: file =>
+          Effect.tryPromise({
+            // A module of its own, whose memory goes with it.
+            try: () => makeRun()('file.download', file),
+            catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
+          }).pipe(
+            Effect.flatMap(reply =>
+              reply.isRefused || reply.file === undefined
+                ? new CoreError({ message: reply.text })
+                : Effect.succeed(reply.file),
+            ),
+          ),
         hear: listen('hear').pipe(Effect.map(({ has_changed }) => has_changed)),
       })
     }),

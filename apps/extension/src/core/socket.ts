@@ -10,7 +10,7 @@ const BEAT_MS = 20_000
 const DEAD_MS = 45_000
 const CONNECT_MS = 15_000
 
-export type Answer = Readonly<{ status: number; body: string }>
+export type Answer = Readonly<{ status: number; body: Uint8Array<ArrayBuffer> }>
 type Waiting = Readonly<{ resolve: (answer: Answer) => void; reject: (error: Error) => void }>
 type Link = Readonly<{
   send: (name: string, token: string, body: string, waiting: Waiting) => () => void
@@ -18,7 +18,6 @@ type Link = Readonly<{
 }>
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
 
 const links = new Map<string, Promise<Link>>()
 
@@ -70,7 +69,7 @@ const open = (url: string) =>
       const number = view.getUint32(0, true)
       waiting.get(number)?.resolve({
         status: view.getUint32(4, true),
-        body: decoder.decode(new Uint8Array(data, 8)),
+        body: new Uint8Array(data, 8),
       })
       waiting.delete(number)
     })
