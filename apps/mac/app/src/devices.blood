@@ -105,30 +105,20 @@ priv fn device_row(s: App, mut v: ui.View<Msg>, d: vault.Device, is_first: bool)
     if is_me { return }
     row(k, mut v, "${d.id}-remove", false) { mut v =>
         grow(mut v, "g")
-        button(k, mut v, "b", "Remove…", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } })
+        button(k, mut v, "b", "Remove", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone(), frees: true } })
     }
 }
 
-/// The two ways to remove a device, each with what it does.
-pub fn remove_draw(s: App, mut v: ui.View<Msg>, id: str) {
+/// The two ways to remove a device. Only one that is away can give up its place alone.
+pub fn remove_ways(s: App, mut v: ui.View<Msg>, id: str, frees: bool) {
     let k = s.look
-    paragraph(mut v, "t", "Remove ${device_name(s, id)}?", 14.5, SEMIBOLD, k.ink)
-    card(k, mut v, "ways") { mut v =>
-        if s.net.can_free(id) { way_row(s, mut v, "free", true, "Free Its Place", "It stays in your vault, and connects again when a place is free.", .No, .FreePlace { id: id.clone() }) }
-        way_row(s, mut v, "remove", !s.net.can_free(id), "Remove from Vault", "For a lost device, or one that you gave away. It gets nothing new, and needs a new link to come back.", .Danger, .Confirmed)
-    }
-    v.row("acts", ui.Box { w: .Fill, justify: .End }) { mut v => button(k, mut v, "no", "Cancel", 0, .No, .Hug, true, .Unask) }
-}
-
-priv fn way_row(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, what: str, look: ButtonKind, move m: Msg) {
-    let k = s.look
-    v.col(key, ui.Box { w: .Fill }) { mut v =>
-        rule(k, mut v, is_first)
-        v.col("in", ui.Box { w: .Fill, gap: 10.0, pad: pad_xy(14.0, 13.0) }) { mut v =>
-            paragraph(mut v, "what", what, 13.0, SANS, k.dim)
-            button(k, mut v, "go", name, 0, look, .Fill, !is_busy(s), move m)
+    if !s.net.can_free(id) { return paragraph(mut v, "what", "It needs a new link to return.", 13.0, SANS, k.dim) }
+    card(k, mut v, "ways") { mut v => for (is_first, name, what) in [(true, "Free its place", "Stays in your vault and can connect again"), (false, "Remove from vault", "Lost or given away. Needs a new link")] {
+        row_button(k, mut v, name, is_first, .Ask { what: .RemoveDevice { id: id.clone(), frees: is_first } }) { mut v =>
+            titled(k, mut v, name, what)
+            check(k, mut v, frees == is_first)
         }
-    }
+    } }
 }
 
 priv fn relay_rows(s: App, mut v: ui.View<Msg>) {

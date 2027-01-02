@@ -22,7 +22,8 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
+/// With `frees` only the place of a device at the relay goes.
+pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str, frees: bool }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -162,7 +163,6 @@ pub enum Msg {
     AddFile
     OpenFile { file: str, name: str }
     RemoveFile { file: str }
-    FreePlace { id: str }
     Trash { on: bool }
     Ask { what: Confirm }
     Unask
@@ -435,10 +435,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             leave(mut s)
             s.selected = ""
         },
-        .FreePlace { id } => {
-            s.confirm = .None
-            ask_for(mut s, .FreePlace { id: id.clone() })
-        },
         .Ask { what } => s.confirm = .Some(what.clone()),
         .Unask => s.confirm = .None,
         .Confirmed => confirmed(mut s),
@@ -505,7 +501,7 @@ priv fn confirmed(mut s: App) {
         .Some(.DeleteCollection { name }) => ask_for(mut s, .SaveAccess { form: Access { members: [], ..access_group(s, name) } }),
         .Some(.RemovePasskey { id, field }) => ask_for(mut s, .RemoveField { id: id.clone(), field: field.clone() }),
         .Some(.ClearMade) => ask_for(mut s, .ClearMade),
-        .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
+        .Some(.RemoveDevice { id, frees }) => if frees && s.net.can_free(id) { ask_for(mut s, .FreePlace { id: id.clone() }) } else { ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }) },
         .Some(.Forget) => ask_for(mut s, .Forget),
         .None => {},
     }
@@ -602,7 +598,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         .Erase { id } => ("Erase ${entry_title(s.state, id)} and its history?", "Erase"),
         .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
-        .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
+        .RemoveDevice { id, frees } => ("Remove ${device_name(s, id)}?", if frees && s.net.can_free(id) { "Free Place" } else { "Remove" }),
         .Forget => ("Forget this vault on this Mac?", "Forget"),
     }
     let shade = v.style(ui.Style { bg: .Some(k.veil), overlay: true })
@@ -611,13 +607,13 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         v.key(.Escape, ui.Mods {}, .Unask)
         v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style { radius: 15.0, bg: .Some(k.page), border: .Some(k.edge), border_w: 1.0, shadow_blur: 40.0, shadow_dy: 10.0, shadow_alpha: 0.25 })
-            v.col("card", ui.Box { style: st, w: px(if what is .RemoveDevice { .. } { 360.0 } else { 300.0 }), gap: 16.0, pad: pad_xy(16.0, 16.0) }) { mut v =>
+            v.col("card", ui.Box { style: st, w: px(if what is .RemoveDevice { .. } { 340.0 } else { 300.0 }), gap: 16.0, pad: pad_xy(16.0, 16.0) }) { mut v =>
                 v.on_click(.Ignore)
-                if what is .RemoveDevice { id } { return remove_draw(s, mut v, id) }
                 paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
+                if what is .RemoveDevice { id, frees } { remove_ways(s, mut v, id, frees) }
                 v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
                     button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)
-                    button(k, mut v, "yes", yes, 0, .Danger, .Fill, true, .Confirmed)
+                    button(k, mut v, "yes", yes, 0, if yes == "Free Place" { .Go } else { .Danger }, .Fill, true, .Confirmed)
                 }
             }
         }

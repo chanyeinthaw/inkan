@@ -154,7 +154,7 @@ private struct AddCode: View {
     var body: some View {
         if let scanned { CodeLogins(address: scanned.address, first: scanned.code) { added($0, scanned.address); close() } } else {
             ScanSheet(stays: true) { text in
-                let address = codeAddress(text)
+                let address = try codeAddress(text)
                 scanned = Scanned(address: address, code: try await vault.core.code(address))
             }
         }

@@ -156,7 +156,7 @@ struct InviteSheet: View {
 
     var body: some View {
         FittedSheet {
-            Text("Scan with Inkan").font(.title3.weight(.semibold))
+            Text("Scan on the New Device").font(.title3.weight(.semibold))
             QRCode(text: link).frame(width: 232, height: 232).padding(16)
                 .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge, lineWidth: .hairline) }
             HStack(spacing: 10) {
@@ -227,6 +227,7 @@ private struct DeviceSheet: View {
     @Environment(\.dismiss) private var close
     @State private var action = Action()
     @State private var isRemoving = false
+    @State private var isFreeing = true
 
     var body: some View {
         FittedSheet { if isRemoving { ways } else { about } }.acting(action)
@@ -242,33 +243,54 @@ private struct DeviceSheet: View {
             Line(label: "Fingerprint") { Text(device.fingerprint).font(.callout.monospaced()) }
             Line("Can approve", device.isApprover ? "Yes" : "No")
         }
-        if vault.keys.isHere, !device.isThis { WideButton("Remove…", look: .quiet) { withAnimation(.snappy) { isRemoving = true } } }
+        if vault.keys.isHere, !device.isThis { WideButton("Remove", look: .quiet) { withAnimation(.snappy) { isRemoving = true } } }
     }
 
-    /// The two ways to remove a device, each with what it does.
+    /// The two ways to remove a device. Only one that is away can give up its place alone.
     @ViewBuilder private var ways: some View {
-        Text("Remove \(device.name)?").font(.title3.weight(.semibold))
+        VStack(spacing: 12) {
+            Icon(name: device.kind.icon, style: .color, side: 60)
+            Text("Remove \(device.name)?").font(.title3.weight(.semibold))
+        }
         if vault.canFree(device) {
-            way("Free Its Place", "It stays in your vault, and connects again when a place is free.", look: .main) { try await vault.core.freePlace(device.id) }
-        }
-        way("Remove from Vault", "For a lost device, or one that you gave away. It gets nothing new, and needs a new link to come back.", look: .grave) {
-            try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
-        }
-        WideButton("Cancel", look: .link) { close() }
-    }
-
-    private func way(_ name: String, _ what: String, look: WideButton.Look, _ work: @escaping () async throws -> Void) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(what).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                WideButton(name, look: look) {
+            Card {
+                way("Free its place", "Stays in your vault and can connect again", frees: true)
+                way("Remove from vault", "Lost or given away. Needs a new link", frees: false)
+            }
+        } else { Text("It needs a new link to return.").foregroundStyle(.secondary) }
+        HStack(spacing: 10) {
+            WideButton("Cancel", look: .quiet) { close() }
+            if isFreeing, vault.canFree(device) {
+                WideButton("Free Place") {
                     action.run {
-                        try await work()
+                        try await vault.core.freePlace(device.id)
+                        close()
+                    }
+                }
+            } else {
+                WideButton("Remove", icon: "face", look: .grave) {
+                    action.run {
+                        try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
                         close()
                     }
                 }
             }
-            .padding(16)
         }
+    }
+
+    private func way(_ name: String, _ what: String, frees: Bool) -> some View {
+        Button { isFreeing = frees } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).fontWeight(.medium)
+                    Text(what).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                CheckMark(isOn: isFreeing == frees)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 13).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isFreeing == frees ? .isSelected : [])
     }
 }

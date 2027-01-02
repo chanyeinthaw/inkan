@@ -6,6 +6,7 @@ import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wg
 import Logo from '../components/Logo.astro'
 import Icon from '../components/Icon.astro'
 import Install from '../components/Install.astro'
+import Ownership from '../components/Ownership.astro'
 import Papers from '../components/Papers.astro'
 import Table from '../components/Table.astro'
 import Timesheet from '../components/Timesheet.astro'
@@ -57,7 +58,7 @@ const setup = [
     <section class="hero">
       <div class="say">
         <h1>Agents ask.<br />You stamp.</h1>
-        <p>A password manager you host yourself, for you and your agents.</p>
+        <p>A password manager for you and your agents. Your vault stays on your devices.</p>
       </div>
       <div class="pile" id="pile">
         {
@@ -131,6 +132,8 @@ const setup = [
         <figcaption>Twelve words open your backup.</figcaption>
       </figure>
     </section>
+
+    <Ownership />
 
     <Timesheet />
 

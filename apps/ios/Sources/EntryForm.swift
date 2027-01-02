@@ -153,7 +153,7 @@ struct EntryForm: View {
             .fileImporter(isPresented: $isImporting, allowedContentTypes: [.item], allowsMultipleSelection: true) { files += (try? $0.get()) ?? [] }
             .sheet(isPresented: $isScanning) {
                 ScanSheet { text in
-                    let address = codeAddress(text)
+                    let address = try codeAddress(text)
                     _ = try await vault.core.code(address)
                     fields["otp"] = address
                 }

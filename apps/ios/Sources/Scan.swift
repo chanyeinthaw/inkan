@@ -39,8 +39,9 @@ struct ScanSheet: View {
 }
 
 /// What makes the codes of a website. Some show the bare key instead of an address.
-func codeAddress(_ text: String) -> String {
-    text.hasPrefix("otpauth://") ? text : "otpauth://totp/?secret=\(text.filter { !$0.isWhitespace }.uppercased())"
+func codeAddress(_ text: String) throws -> String {
+    if isInvite(text) { throw CoreError(message: "This code adds a device. Scan it on the new device") }
+    return text.hasPrefix("otpauth://") ? text : "otpauth://totp/?secret=\(text.filter { !$0.isWhitespace }.uppercased())"
 }
 
 private struct Camera: UIViewControllerRepresentable {
