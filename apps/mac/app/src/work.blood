@@ -458,8 +458,7 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
         .SaveBackup { path } => {
             let s = vault.load()?
             // The panel asked before it takes the place of a file, which stays until the new one is whole.
-            let new = "$path.new"
-            std.sys.Fs.remove(new) ?? ()
+            let new = "$path.${vault.now()}"
             let done = sync.save_backup(s, new)?
             std.sys.Fs.rename(new, path) catch { std.sys.IoError { .. } => {
                 std.sys.Fs.remove(new) ?? ()

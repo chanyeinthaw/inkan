@@ -124,6 +124,7 @@ pub fn form_failed(mut s: App, message: str) {
 /// Takes the key file that was picked, whose name is a title until there is one.
 pub fn form_picked(mut s: App, name: str, text: str) {
     let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    if f.is_saving { return s.form = .Some(f) }
     set(mut f, vault.KEY_FILE, text)
     if (value_of(f.fields, "title") ?? "").is_empty() { set(mut f, "title", name) }
     f.error = ""
