@@ -86,8 +86,7 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
         } }).id
         if s.known.contains(id) {
             if s.settles(signed, is_vouched)? {
-                Log.put(rows)?
-                rows = []
+                s.keep(mut rows, mut erased)?
                 Log.swap([id.clone()], [Row { place: 0, id, signed: signed.clone() }], false)?
                 s = load()?
                 out.has_changed = true
@@ -100,8 +99,7 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
         }
         out.has_changed = true
         if is_phrase(item) && !(item.body is .Genesis { .. }) {
-            Log.put(rows)?
-            rows = []
+            s.keep(mut rows, mut erased)?
             s.renew_log(signed, item)?
             continue
         }
@@ -109,13 +107,19 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
         s.apply(item)
         rows.push(Row { place: 0, id, signed: signed.clone() })
     }
-    // Of an erased entry nothing is kept.
+    s.keep(mut rows, mut erased)?
+    out
+}
+
+/// Stores what was taken so far. Of an erased entry nothing is kept.
+priv fn State.keep(s: State, mut rows: Vec<Row>, mut erased: Vec<str>) needs { Log } fails { Problem } {
     let kept: Vec<Row> = []
     for row in rows { if !s.erased.contains(entry_of(read_item(row.signed.text)?)) { kept.push(row.clone()) } }
     let gone: Vec<str> = []
     for entry in erased { for id in items_of(entry)? { gone.push(id.clone()) } }
     Log.swap(gone, kept, false)?
-    out
+    rows = []
+    erased = []
 }
 
 /// Whether an item takes the place of the one with its id. Two approvers that approve the same change make the same version,
