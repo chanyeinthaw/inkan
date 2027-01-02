@@ -376,21 +376,27 @@ priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, h
     }
     let env: Vec<(str, str)> = []
     let files: Vec<str> = []
+    if w.has("--file") { host.hold_end() }
     for i in 0..texts.len() {
         if w.has("--stdin") { break }
         if w.has("--file") {
             let file = "$dir/${vault.new_id()?}"
-            write_private(file, as_file(texts[i]))?
             files.push(file.clone())
+            if (try write_private(file, as_file(texts[i]))) is .Err(e) {
+                remove_all(files)
+                fail e
+            }
             env.push((names[i].clone(), file))
         } else { env.push((names[i].clone(), texts[i].clone())) }
     }
     let (program, rest) = (w.rest[0].clone(), w.rest.slice(1, w.rest.len()))
     let ended = if w.has("--terminal") { try host.run_program(program, rest, env) } else { try host.run_hiding(program, rest, env, if w.has("--stdin") { .Some(as_file(texts[0])) } else { .None }, texts) }
-    for f in files { std.sys.Fs.remove(f) ?? () }
+    remove_all(files)
     let code = match ended { .Ok(code) => code, .Err(e) => fail failure(e.message) }
     std.num.clamp(code, 0i64, 255i64).to_u8()
 }
+
+priv fn remove_all(files: Vec<str>) needs { std.sys.Fs } { for f in files { std.sys.Fs.remove(f) ?? () } }
 
 /// A value as a file or standard input has it. Text of several lines ends its last one, because ssh refuses a key that does not.
 priv fn as_file(text: str) -> str { if text.contains("\n") && !text.ends_with("\n") { "$text\n" } else { text.clone() } }

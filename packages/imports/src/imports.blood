@@ -59,13 +59,13 @@ pub fn Found.leave(mut f: Found, what: str, is_kept: bool) {
 
 /// Adds an encrypted field. Empty ones are nothing, and a second one of the same name becomes a custom field.
 pub fn Draft.put(mut d: Draft, name: str, value: str) {
-    if value.trim().is_empty() { return }
+    if value.is_empty() { return }
     if d.fields.any({ f => f.name == name }) { return d.custom(name, "hidden", value) }
     d.fields.push(vault.Plain { name: name.clone(), value: value.clone() })
 }
 
 pub fn Draft.custom(mut d: Draft, name: str, kind: str, value: str) {
-    if value.trim().is_empty() { return }
+    if value.is_empty() { return }
     let clean = name.replace("\n", " ").trim().clone()
     if clean.is_empty() { clean = "Field" }
     let (at, n) = ("x:$clean", 2u64)

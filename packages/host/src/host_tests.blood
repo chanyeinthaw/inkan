@@ -59,7 +59,7 @@ test "a local socket carries one request and its reply, for this user only" {
 }
 
 test "a program gets the added environment and its exit code comes back" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { Ffi, std.sys.Host, std.sys.ProcSys } {
         assert run_program("sh", ["-c", "test -n \"$$HOME\" && exit $$CODE"], [("CODE", "7")])? == 7
         assert run_program("sh", ["-c", "kill -9 $$$$"], [])? == 137
         assert (try run_program("no-such-program", [], [])).is_err()

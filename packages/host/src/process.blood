@@ -4,33 +4,41 @@ namespace host
 /// Keeps this program's memory out of core dumps. Call it before there is a secret in it.
 pub fn harden() needs { Ffi } { Ffi.harden() }
 
+/// Call it before this program leaves something behind that it has to take away after `run_program` or `run_hiding`. What
+/// ends this program then ends the other one, and this one goes on.
+pub fn hold_end() needs { Ffi } { Ffi.hold_end() }
+
 pub struct Captured { pub code: i64, pub output: str, pub errors: str }
 
 /// Runs a program on this program's own input and output, with `env` added to its environment, and returns its
 /// exit code, or 128 and the signal that ended it, as shells do.
-pub fn run_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> i64 needs { std.sys.Process, std.sys.ProcSys } fails { Failure } {
+pub fn run_program(program: str, args: Vec<str>, env: Vec<(str, str)>) -> i64 needs { Ffi, std.sys.Process, std.sys.ProcSys } fails { Failure } {
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command_of(program, args, env), options) catch { e => fail not_started(program, e) }
+    Ffi.pass_end_to(std.sys.IoChild.pid(child))
     // Ctrl-C reaches both programs. The other one decides what it means, and this one waits for it.
     let interrupt = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), std.sys.SIG_IGN)
     let quit = std.sys.ProcSys.signal(SIGQUIT, std.sys.SIG_IGN)
     defer {
         let _ = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), interrupt)
         let _ = std.sys.ProcSys.signal(SIGQUIT, quit)
+        Ffi.pass_end_to(0)
     }
     exit_code(std.sys.IoChild.wait(move child) catch { e => fail not_started(program, e) })
 }
 
 /// The same, but with `input` if there is one, and what it writes goes through `hide` first, so that none of `secrets` shows. The program sees pipes in
 /// place of a terminal.
-pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Option<str>, secrets: Vec<str>) -> i64 needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Failure } {
+pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Option<str>, secrets: Vec<str>) -> i64 needs { Ffi, std.os.Libc, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Failure } {
     let options = std.sys.SpawnOptions { stdin: if input.is_some() { .Pipe } else { .Inherit }, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command_of(program, args, env), options) catch { e => fail not_started(program, e) }
+    Ffi.pass_end_to(std.sys.IoChild.pid(child))
     let interrupt = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), std.sys.SIG_IGN)
     let quit = std.sys.ProcSys.signal(SIGQUIT, std.sys.SIG_IGN)
     defer {
         let _ = std.sys.ProcSys.signal(std.sys.Signal.number(.Int), interrupt)
         let _ = std.sys.ProcSys.signal(SIGQUIT, quit)
+        Ffi.pass_end_to(0)
     }
     if input is .Some(text) {
         // A program that does not read it may be gone.
@@ -45,18 +53,20 @@ pub fn run_hiding(program: str, args: Vec<str>, env: Vec<(str, str)>, input: Opt
         if is_out { is_out = more_of(try std.sys.IoChild.read_stdout_within(mut child, mut a, if is_err { 20 * MS } else { 200 * MS })) }
         if is_err { is_err = more_of(try std.sys.IoChild.read_stderr_within(mut child, mut b, if is_out { 0 } else { 200 * MS })) }
         let is_still = a.is_empty() && b.is_empty()
-        // A question without a line end is shown once the program waits.
-        let (x, y) = (if is_still && !is_quiet || !is_out { held_back(mut out) } else { [] }, if is_still && !is_quiet || !is_err { held_back(mut err) } else { [] })
-        if !a.is_empty() { x = hidden_in(mut out, a.view_of()) }
-        if !b.is_empty() { y = hidden_in(mut err, b.view_of()) }
-        // Whoever read this may be gone. The program goes on to its end.
-        if !x.is_empty() { std.sys.Stdio.write_out(x) ?? () }
-        if !y.is_empty() { std.sys.Stdio.write_err_bytes(y) ?? () }
+        write_both(hidden_in(mut out, a.view_of()), hidden_in(mut err, b.view_of()))
         // Something that it left running may keep the pipes open.
         if is_still && is_quiet && (std.sys.IoChild.try_wait(mut child) ?? Option<std.sys.Exit>.None).is_some() { break }
         is_quiet = is_still
     }
+    // What looks like the start of a secret waits until here, because the rest may come late.
+    write_both(held_back(mut out), held_back(mut err))
     exit_code(std.sys.IoChild.wait(move child) catch { e => fail not_started(program, e) })
+}
+
+/// Whoever read this may be gone. The program goes on to its end.
+priv fn write_both(out: [u8], err: [u8]) needs { std.sys.Stdio } {
+    if !out.is_empty() { std.sys.Stdio.write_out(out) ?? () }
+    if !err.is_empty() { std.sys.Stdio.write_err_bytes(err) ?? () }
 }
 
 /// Whether a stream goes on after a read.

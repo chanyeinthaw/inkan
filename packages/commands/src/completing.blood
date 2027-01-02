@@ -139,7 +139,7 @@ priv fn is_plain(text: str) -> bool {
     for i in 0..text.len() {
         let c = text.byte(i)
         let is_word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-        if !is_word && !"-_./@+:".contains(text[i..i + 1]) { return false }
+        if !is_word && c != '-' && c != '_' && c != '.' && c != '/' && c != '@' && c != '+' && c != ':' { return false }
     }
     true
 }

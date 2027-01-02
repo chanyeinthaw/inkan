@@ -226,6 +226,12 @@ const manyRows = (count: number, name: string) =>
     Array.from({ length: count }, (_, i) => ({ name: `${name}/${i}`, values: { value: 'v' } })),
   )
 
+/** An entry as KeePass exports it. */
+const keepassEntry = (title: string, password: string) =>
+  `<Entry>${Object.entries({ Title: title, Password: password })
+    .map(([key, value]) => `<String><Key>${key}</Key><Value>${value}</Value></String>`)
+    .join('')}</Entry>`
+
 const started = Date.now()
 async function step(name: string, work: () => Promise<void>) {
   await work()
@@ -678,11 +684,21 @@ try {
     const path = `${home}/solo.inkan`
     await solo.call('backup.save', { path })
 
-    await solo.call('entry.trash', { id: one.id })
-    await solo.call('entry.erase', { id: one.id })
-    assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 1)
-    assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 0)
-    assert.equal((await solo.call('entries')).entries.length, 2)
+    const texts = async () => {
+      const { entries } = await solo.call('entries')
+      const read = ({ id }: Entry) =>
+        solo
+          .call('entry.read', { id, names: ['value'], keys: own })
+          .then(got => got.values[0]?.value)
+      return new Set(await Promise.all(entries.map(read)))
+    }
+    for (const { id } of [one, other]) {
+      await solo.call('entry.trash', { id })
+      await solo.call('entry.erase', { id })
+      assert((await solo.call('backup.restore', { path, keys: own })).count > 0)
+      assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 0)
+      assert.deepEqual(await texts(), new Set(['one', 'other']))
+    }
     solo.end()
 
     const again = await app('solo-again', undefined, false)
@@ -965,6 +981,57 @@ try {
     assert.match((await extra).out, /^\d{6}\n$/)
     await inkan('laptop', ['session', 'end'], { session: other })
   })
+
+  await step(
+    'nothing of a secret is left behind or shown, also when a program is ended',
+    async () => {
+      assert.equal(
+        (await inkan('silicon', ['insert', 'demo/run'], { input: 'review-café-123' })).code,
+        0,
+      )
+      await all()
+      const shown = await allowed(['show', 'demo/run', '--env'])
+      assert.match(shown.out, /^DEMO_RUN='review-café-123'/)
+      const slow =
+        'printf "%.8s" "$X"; sleep 0.5; printf "%s\\n" "${X#????????}"; printf "$ "; sleep 0.5'
+      const ran = await allowed(['env', 'X=demo/run', '--', 'sh', '-c', slow])
+      assert.equal(ran.out, '<hidden by inkan>\n$ ')
+
+      const ended = inkan('laptop', [
+        'env',
+        'X=demo/run',
+        '--file',
+        '--',
+        'sh',
+        '-c',
+        'echo "$X"; kill $PPID; sleep 20',
+      ])
+      await approve((await waiting()).id)
+      const { code, out } = await ended
+      assert.equal(code, 143)
+      await refused(readFile(out.trim()), /ENOENT/)
+
+      const file = `${home}/keepass.xml`
+      const both = [
+        keepassEntry('Odd', 'a&#xD;b&#233;&amp;lt;'),
+        keepassEntry('Blank', '   '),
+      ].join('')
+      await writeFile(
+        file,
+        `<?xml version="1.0"?><KeePassFile><Root><Group><Name>R</Name>${both}</Group></Root></KeePassFile>`,
+      )
+      const taken = await inkan('silicon', ['import', file, '--yes'])
+      assert.equal(taken.code, 0, taken.err)
+      await until('The import', () =>
+        entryOf(phone, 'Blank').then(
+          () => true,
+          () => undefined,
+        ),
+      )
+      assert.equal(await readOn(phone, keys, 'Odd', 'password'), 'a\rbé&lt;')
+      assert.equal(await readOn(phone, keys, 'Blank', 'password'), '   ')
+    },
+  )
 
   await step('collections, unattended reads and longer sessions are asked for', async () => {
     const added = await allowed(['collection', 'add', 'Ship', 'demo/old', 'demo/server'])

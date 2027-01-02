@@ -86,4 +86,26 @@ priv fn parse_xml(text: str) -> Option<Xml> {
     .None
 }
 
-priv fn unescape(text: str) -> str { text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#xD;", "").replace("&#xA;", "\n").replace("&amp;", "&") }
+/// The characters that an XML text means. A line end is `\n` alone, as everywhere in the vault.
+priv fn unescape(text: str) -> str {
+    let parts = text.split("&")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let .Some(end) = (try std.text.find(parts[i], ";")).ok() else { out.push("&${parts[i]}"); continue }
+        let name = parts[i][0..end].clone()
+        out.push(meant_by(name) ?? "&$name;")
+        out.push(parts[i][end + 1..])
+    }
+    out.replace("\r\n", "\n")
+}
+
+priv fn meant_by(name: str) -> Option<str> {
+    match name { "lt" => return .Some("<"), "gt" => return .Some(">"), "quot" => return .Some("\""), "apos" => return .Some("'"), "amp" => return .Some("&"), _ => {} }
+    let n: Option<u64> = if name.starts_with("#x") { (try std.num.parse_u64_radix(name[2..], 16)).ok() } else if name.starts_with("#") { (try std.text.parse_u64(name[1..])).ok() } else { .None }
+    if n is .Some(c) && c > 0 && c < 0x110000 && !(c >= 0xd800 && c < 0xe000) {
+        let out = ""
+        out.push_char(std.text.Char(c.to_u32()))
+        return .Some(out)
+    }
+    .None
+}
