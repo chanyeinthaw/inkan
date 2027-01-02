@@ -33,7 +33,7 @@ priv struct Kept { priv request: str, priv until: i64, priv token: str, priv sec
 @derive(Copy)
 priv struct Waiter { priv id: u64, priv until: i64, priv news: Option<u64> }
 
-priv struct Memory { priv kept: Vec<Kept> = [], priv asked: Vec<approval.Pending> = [], priv waiters: Vec<Waiter> = [], priv news: u64 = 1, priv used_at: i64 = 0 }
+priv struct Memory { priv kept: Vec<Kept> = [], priv asked: Vec<approval.Pending> = [], priv waiters: Vec<Waiter> = [], priv news: u64 = 1, priv used_at: i64 = 0, priv is_leaving: bool = false }
 
 /// How long it stays with nothing to keep, unless the system runs it.
 priv const IDLE_MS: i64 = 600_000
@@ -72,8 +72,7 @@ priv fn Memory.answer(mut m: Memory, id: u64, order: Order, now: i64) -> Option<
             m.asked.retain { p => p.request.id != request }
         },
         .Look => {},
-        // As if nobody asked for long.
-        .Leave => m.used_at = 1,
+        .Leave => m.is_leaving = true,
         .Ready { ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .None }); return .None },
         .Wait { news, ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .Some(news) }); return .None },
     }
@@ -120,7 +119,7 @@ priv service Held {
     fn answer(id: u64, order: Order, now: i64) -> Option<Reply>
     /// Requests whose keys are kept.
     fn requests() -> Vec<str>
-    /// Lets those go whose time is over. Answers whether nothing is left and nobody asked for a while.
+    /// Lets those go whose time is over. Answers whether nothing is left and nobody asked for a while, or it was told to leave.
     fn expire(now: i64) -> bool
     /// The commands that do not have to wait anymore, each with its news.
     fn ready(has_news: bool, is_ready: bool, now: i64) -> Vec<(u64, u64)>
@@ -143,7 +142,7 @@ priv layer Held.Live: Held {
             if m.used_at == 0 { m.used_at = now }
             m.asked.retain { p => is_due(p, now) }
             m.kept.retain { k => k.until > now }
-            m.kept.is_empty() && m.asked.is_empty() && m.waiters.is_empty() && m.used_at + IDLE_MS < now
+            m.kept.is_empty() && m.asked.is_empty() && m.waiters.is_empty() && (m.is_leaving || m.used_at + IDLE_MS < now)
         }
     }
     fn ready(has_news: bool, is_ready: bool, now: i64) -> Vec<(u64, u64)> {
