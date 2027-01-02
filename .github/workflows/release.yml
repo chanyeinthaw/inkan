@@ -1,33 +1,84 @@
 name: Release
 
+# A tag publishes. A push to main that changes the Rust library only builds, which fills the caches: a tag can read
+# those of main, and not those of another tag.
 on:
   push:
+    branches: [main]
     tags: ['v*']
+    paths:
+      - native/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: ${{ matrix.part }}
     strategy:
       matrix:
         include:
-          - runner: ubuntu-24.04
-            platform: linux-x64
-            target: wasm32-unknown-unknown
-          - runner: macos-26
-            platform: darwin-arm64
+          - part: cli-linux
+            runner: ubuntu-24.04
+            run: |
+              scripts/build.sh
+              test "$(apps/cli/bin/inkan --version)" = "inkan v$INKAN_VERSION"
+              tar -czf "dist/inkan-$INKAN_VERSION-linux-x64.tar.gz" -C apps/cli/bin inkan
+          - part: cli-mac
+            runner: macos-26
+            run: |
+              scripts/build.sh
+              test "$(apps/cli/bin/inkan --version)" = "inkan v$INKAN_VERSION"
+              tar -czf "dist/inkan-$INKAN_VERSION-darwin-arm64.tar.gz" -C apps/cli/bin inkan
+          - part: app-mac
+            runner: macos-26
+            run: |
+              scripts/mac-app.sh zip
+              cp "apps/mac/bin/Inkan-$INKAN_VERSION-mac-arm64.zip" dist/
+          - part: app-iphone
+            runner: macos-26
             target: aarch64-apple-ios
+            run: |
+              scripts/ios-app.sh
+              cp apps/ios/bin/Inkan.ipa "dist/Inkan-$INKAN_VERSION.ipa"
+          # With real devices in one vault, which use the extension's module too.
+          - part: extension
+            runner: ubuntu-24.04
+            target: wasm32-unknown-unknown
+            run: |
+              scripts/extension.sh
+              asset="inkan-extension-$INKAN_VERSION.zip"
+              if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
+              scripts/devices.sh
+          # Each simulation draws its own runs, so three at a time are as good as one that is three times as long.
+          - part: checks
+            runner: ubuntu-24.04
+            run: |
+              scripts/setup.sh
+              scripts/blood.sh pkg fetch
+              scripts/native.sh
+              scripts/blood.sh check
+              scripts/lint.sh
+              export SIM_RUNS=100
+              pids=
+              for i in 1 2 3; do scripts/blood.sh --slot "$i" test --release --timeout 3600 & pids="$pids $!"; done
+              for pid in $pids; do wait "$pid"; done
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Validate tag
+      - name: Read the version
         shell: bash
         run: |
-          number='(0|[1-9][0-9]*)'
-          pattern="^v$number\\.$number\\.$number(-latest\\.[0-9]{8}\\.[0-9]{4})?$"
-          [[ "$GITHUB_REF_NAME" =~ $pattern ]] || { echo "Expected vX.Y.Z or vX.Y.Z-latest.YYYYMMDD.HHMM"; exit 1; }
-          echo "INKAN_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          version=0.0.0
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            number='(0|[1-9][0-9]*)'
+            pattern="^v$number\\.$number\\.$number(-latest\\.[0-9]{8}\\.[0-9]{4})?$"
+            [[ "$GITHUB_REF_NAME" =~ $pattern ]] || { echo "Expected vX.Y.Z or vX.Y.Z-latest.YYYYMMDD.HHMM"; exit 1; }
+            version=${GITHUB_REF_NAME#v}
+          fi
+          echo "INKAN_VERSION=$version" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.1
@@ -35,52 +86,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
-      - name: Build CLI
-        run: |
-          scripts/build.sh
-          test "$(apps/cli/bin/inkan --version)" = "inkan v$INKAN_VERSION"
-          mkdir -p dist
-          tar -czf "dist/inkan-$INKAN_VERSION-${{ matrix.platform }}.tar.gz" -C apps/cli/bin inkan
-      - name: Check, lint and test
-        if: runner.os == 'Linux'
-        env:
-          SIM_RUNS: 300
-        run: |
-          scripts/blood.sh check
-          scripts/lint.sh
-          scripts/blood.sh test --release --timeout 3600
+          shared-key: ${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@v4
+        if: matrix.part == 'extension'
       - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
+        if: matrix.part == 'extension'
         with:
           node-version: 26
-      - uses: pnpm/action-setup@v4
-        if: runner.os == 'Linux'
-      - name: Build extension
-        if: runner.os == 'Linux'
+      - name: Build
+        shell: bash
         run: |
-          scripts/extension.sh
-          asset="inkan-extension-$INKAN_VERSION.zip"
-          if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
-      - name: Real devices in one vault
-        if: runner.os == 'Linux'
-        run: scripts/devices.sh
-      - name: Build Mac app
-        if: runner.os == 'macOS'
-        run: |
-          scripts/mac-app.sh zip
-          cp "apps/mac/bin/Inkan-$INKAN_VERSION-mac-arm64.zip" dist/
-      - name: Build unsigned iPhone app
-        if: runner.os == 'macOS'
-        run: |
-          scripts/ios-app.sh
-          cp apps/ios/bin/Inkan.ipa "dist/Inkan-$INKAN_VERSION.ipa"
+          mkdir -p dist
+          ${{ matrix.run }}
       - uses: actions/upload-artifact@v4
+        if: matrix.part != 'checks'
         with:
-          name: ${{ matrix.platform }}
+          name: ${{ matrix.part }}
           path: dist/*
           if-no-files-found: error
 
   publish:
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
