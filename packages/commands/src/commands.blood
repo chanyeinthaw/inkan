@@ -158,7 +158,10 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                 "--version" | "version" => print("inkan v$version\n")?,
                 "update" => updates.update(version, rest)?,
                 "launcher" => updates.launcher(version, rest)?,
-                "service" => updates.manage(rest)?,
+                "service" => {
+                    if rest.get_cloned(0) == .Some("install") { let _ = send_order(data_dir()?, .Leave) }
+                    updates.manage(rest)?
+                },
                 "completion" => completion(rest.get_cloned(0) ?? "")?,
                 _ => {
                     let dir = data_dir()?

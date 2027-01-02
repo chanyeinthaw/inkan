@@ -17,7 +17,7 @@ Choose Add Device. On the new device, scan the code with Inkan or open the link.
 
 ### Add a computer
 
-[Install the command line](https://inkan.satslab.xyz/#install) there. Choose Add Device in the app, and run the two commands with the link it shows:
+[Install the command line](https://inkan.satslab.xyz/#install) there. If the installer says that your shell does not look in `~/.local/bin` yet, add the line that it shows. Then choose Add Device in the app, and run the two commands with the link it shows:
 
 ```sh
 inkan join LINK

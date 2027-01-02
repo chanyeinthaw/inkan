@@ -60,7 +60,10 @@ pub fn manage(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
     }
     if action == "install" {
         let _ = installed(p)?
-        let line: Vec<str> = [p.link.clone(), "launcher"]
+        let line: Vec<str> = []
+        if std.sys.Env.var("INKAN_HOME") is .Some(home) { line.push("/usr/bin/env"); line.push("INKAN_HOME=$home") }
+        line.push(p.link.clone())
+        line.push("launcher")
         for i in 1..args.len() { line.push(args[i].clone()) }
         let path = std.os.env("PATH") ?? "/usr/bin:/bin"
         std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".") catch { _ => fail problem("Cannot create service directory") }

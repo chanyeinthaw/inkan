@@ -90,3 +90,9 @@ mv -f "$work/channel" "$dir/channel"
 ln -s "$target/inkan" "$bin/.inkan-$$"
 mv -f "$bin/.inkan-$$" "$bin/inkan"
 printf 'Installed Inkan %s in %s/inkan\n' "$version" "$bin"
+case ":$PATH:" in
+  *":$bin:"*) ;;
+  *)
+    case "${SHELL:-}" in */zsh) file='~/.zshrc' ;; */bash) file='~/.bashrc' ;; *) file="your shell's startup file" ;; esac
+    printf 'Your shell does not look there yet. Add this line to %s and open a new terminal:\n  export PATH="$HOME/.local/bin:$PATH"\n' "$file" ;;
+esac

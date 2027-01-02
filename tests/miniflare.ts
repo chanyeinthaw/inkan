@@ -2,7 +2,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
-export const secret = process.env.RELAY_SECRET ?? randomBytes(32).toString('base64url')
+export const secret = randomBytes(32).toString('base64url')
 
 /** Somebody's own relay, or the one of Inkan, whose accounts are signed in by `clerk`. */
 export async function startRelay(clerk?: string) {

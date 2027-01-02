@@ -1,6 +1,5 @@
 /**
- * What every relay has to do, whoever wrote it: `node tests/relay.ts` runs it against Cloudflare's own runtime on this
- * computer, and `RELAY_URL` with `RELAY_SECRET` against one that is somewhere else.
+ * What the relay has to do: `node tests/relay.ts` runs it in Cloudflare's own runtime on this computer.
  */
 /* oxlint-disable no-await-in-loop -- One step comes after another. */
 import assert from 'node:assert/strict'
@@ -232,7 +231,6 @@ try {
   })
 
   step('a device keeps its place until it is shut out', async () => {
-    if (process.env.RELAY_URL) return
     const room = await newRoom()
     const all = []
     for (let i = 0; i < MOST; i++) {
@@ -257,7 +255,6 @@ try {
   })
 
   step('the owner sees who has a place, and frees one', async () => {
-    if (process.env.RELAY_URL) return
     const user = newId()
     const room = await newRoom(user)
     const all = async () => {
@@ -317,7 +314,6 @@ try {
   })
 
   step('an account has one room, for one vault', async () => {
-    if (process.env.RELAY_URL) return
     const [user, vault, other] = [newId(), newId(), newId()]
     const first = await claim(tokenOf(user), vault)
     assert(typeof first === 'object')
@@ -339,7 +335,6 @@ try {
   })
 
   step('only what Clerk signed for this page is an account', async () => {
-    if (process.env.RELAY_URL) return
     const user = newId()
     const good = tokenOf(user)
     const forged = `${good.split('.').slice(0, 2).join('.')}.${Buffer.alloc(256).toString('base64url')}`

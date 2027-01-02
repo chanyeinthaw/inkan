@@ -19,6 +19,8 @@ priv enum Order {
     Ready { ms: u64 }
     /// Waits for news after `news`, for `ms` at most.
     Wait { news: u64, ms: u64 }
+    /// Ends one that the system does not run as soon as it holds nothing, for the one that the system will run.
+    Leave
 }
 
 /// `news` counts what changed in the vault or in requests.
@@ -70,6 +72,8 @@ priv fn Memory.answer(mut m: Memory, id: u64, order: Order, now: i64) -> Option<
             m.asked.retain { p => p.request.id != request }
         },
         .Look => {},
+        // As if nobody asked for long.
+        .Leave => m.used_at = 1,
         .Ready { ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .None }); return .None },
         .Wait { news, ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .Some(news) }); return .None },
     }
@@ -178,7 +182,7 @@ priv fn take_orders() needs { host.Local, Held, relay.Lines, std.sys.Clock } {
         let given: Option<Order> = (try std.json.decode<Order>(q.text)).ok()
         let reply: Option<Reply> = match given { .Some(order) => Held.answer(q.id, order, vault.now()), .None => .Some(Reply {}) }
         // The other task answers those that wait, and looks what was written.
-        match given { .Some(.Look) | .Some(.Ready { .. }) | .Some(.Wait { .. }) => relay.Lines.poke(), _ => {} }
+        match given { .Some(.Look) | .Some(.Leave) | .Some(.Ready { .. }) | .Some(.Wait { .. }) => relay.Lines.poke(), _ => {} }
         if reply is .Some(r) { say_to(q.id, r) }
     }
 }
@@ -226,10 +230,10 @@ priv fn follow_one(dir: str, stays: bool) -> bool needs { crypto.Crypto, host.Lo
         for w in Held.ready(has_news, is_ready, now) { say_to(w.0, Reply { news: w.1, standing: standing.clone() }) }
         let says = if standing.url.is_empty() { "No relay" } else if standing.is_connected { "Connected to ${standing.url}, with ${standing.there.len()} devices" } else { standing.problem() }
         if says != said { said = says.clone(); logs.Log.info(says) }
+        if !stays && Held.expire(now) { return true }
         if has_news || checked_at + CHECK_MS < now || checked_at > now {
             checked_at = now
             end_sessions(dir)?
-            if !stays && Held.expire(now) { return true }
             // Nobody can ask it anything without its socket.
             if !(std.sys.Fs.exists(socket_path(dir)) ?? true) { return true }
         }
