@@ -55,8 +55,7 @@ export const from = (device: string, data: Uint8Array) => frame(1, idOf(device),
 export const there = (devices: ReadonlyArray<string>) => frame(2, ...devices.map(idOf))
 export const came = (device: string) => frame(3, idOf(device))
 export const left = (device: string) => frame(4, idOf(device))
-export function slow(ms: number) {
-  const size = new Uint8Array(4)
-  new DataView(size.buffer).setUint32(0, ms, true)
-  return frame(5, size)
-}
+const numbers = (kind: number, ...all: ReadonlyArray<number>) =>
+  frame(kind, new Uint8Array(Uint32Array.from(all).buffer))
+export const slow = (ms: number) => numbers(5, ms)
+export const places = (taken: number, most: number) => numbers(6, taken, most)

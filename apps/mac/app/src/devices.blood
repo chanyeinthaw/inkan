@@ -10,8 +10,6 @@ pub struct Joiner {
     pub can_approve: bool = false
     /// Whether the relay has no room for another one.
     pub is_full: bool = false
-    /// Those that the owner did not let in, which are not asked about again.
-    pub refused: Vec<str> = []
     pub error: str = ""
 }
 
@@ -20,13 +18,13 @@ pub enum JoinerMsg { Add, CanApprove, Admit, Refuse }
 
 pub fn device_name(s: App, id: str) -> str { match s.state.devices.get_view(id) { .Some(d) => d.name.clone(), .None => "" } }
 
-/// The devices that use the relay themselves.
-priv fn device_count(s: App) -> u64 { [d.id.clone() for d in s.state.devices.values() if !d.is_removed && d.through.is_empty()].len() }
+/// How many places the relay has, and how many are taken.
+priv fn places_text(s: App) -> str { match s.net.places { .Some(p) => "${p.taken} of ${p.most}", .None => "" } }
 
 pub fn joiner_update(mut s: App, m: JoinerMsg) {
     s.joiner.error = ""
     match m {
-        .Add => if s.state.relay.is_none() { setup_open(mut s, .Reach) } else if s.net.url == RELAY && device_count(s) >= MOST_DEVICES { s.joiner.is_full = true } else { setup_open(mut s, .Scan) },
+        .Add => if s.state.relay.is_none() { setup_open(mut s, .Reach) } else if s.net.is_full() { s.joiner.is_full = true } else { setup_open(mut s, .Scan) },
         .CanApprove => s.joiner.can_approve = !s.joiner.can_approve,
         .Admit => if !is_busy(s) { ask_for(mut s, .Admit { device: s.joiner.device.clone(), name: s.joiner.name.clone(), can_approve: s.joiner.can_approve }) },
         .Refuse => turn_down(mut s),
@@ -37,11 +35,10 @@ pub fn joiner_update(mut s: App, m: JoinerMsg) {
 pub fn took_guests(mut s: App, all: Vec<Guest>) {
     if !s.joiner.device.is_empty() {
         if all.any({ g => g.device == s.joiner.device }) { return }
-        s.joiner = Joiner { refused: s.joiner.refused.clone() }
+        s.joiner = Joiner {}
     }
     for g in all {
-        if s.joiner.refused.contains(g.device) { continue }
-        s.joiner = Joiner { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), mark: g.mark.clone(), can_approve: g.kind == "iphone" || g.kind == "mac", refused: s.joiner.refused.clone() }
+        s.joiner = Joiner { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), mark: g.mark.clone(), can_approve: g.kind == "iphone" || g.kind == "mac" }
         if s.setup.step == .Scan { s.setup.step = .Newcomer } else if !s.setup.is_open { setup_open(mut s, .Newcomer) }
         return open_window(mut s)
     }
@@ -49,9 +46,8 @@ pub fn took_guests(mut s: App, all: Vec<Guest>) {
 
 /// Does not let in who waits, if anyone does.
 pub fn turn_down(mut s: App) {
-    let refused = s.joiner.refused.clone()
-    if !s.joiner.device.is_empty() { refused.push(s.joiner.device.clone()) }
-    s.joiner = Joiner { refused }
+    if !s.joiner.device.is_empty() { ask_for(mut s, .Refuse { device: s.joiner.device.clone() }) }
+    s.joiner = Joiner {}
 }
 
 pub fn devices_draw(s: App, mut v: ui.View<Msg>) {
@@ -98,7 +94,8 @@ priv fn device_row(s: App, mut v: ui.View<Msg>, d: vault.Device, is_first: bool)
     row_button(k, mut v, d.id, is_first, .Select { id: if is_open { "" } else { d.id.clone() } }) { mut v =>
         tile(k, mut v, device_face(d.kind), 28.0)
         titled(k, mut v, if is_me { "${d.name} · This Mac" } else { d.name }, note)
-        if is_me && s.net.url.is_empty() { return }
+        // Only the computer that connects a device knows whether it is there.
+        if is_me && s.net.url.is_empty() || !d.through.is_empty() && d.through != s.me { return }
         line(mut v, "s", text, 13.0, SANS, k.dim)
         dot(mut v, color)
     }
@@ -123,17 +120,15 @@ priv fn relay_rows(s: App, mut v: ui.View<Msg>) {
     }
     if !is_on { return }
     if !at.is_connected && at.why != 0 { row(k, mut v, "why", false) { mut v => line_fill(mut v, "t", at.problem(), 13.0, SANS, k.wait) } }
-    if at.url == RELAY {
-        if !s.account.is_empty() { fact(k, mut v, "account", false, "Account", s.account, SANS) }
-        fact(k, mut v, "devices", false, "Devices", "${device_count(s)} of $MOST_DEVICES", SANS)
-    }
+    if at.url == peers.INKAN && !s.account.is_empty() { fact(k, mut v, "account", false, "Account", s.account, SANS) }
+    if at.places.is_some() { fact(k, mut v, "devices", false, "Devices", places_text(s), SANS) }
     if at.moving is .Some(m) { fact(k, mut v, "moving", false, "Moving from", "${relay_name(m.from)} · ${m.done} of ${m.total}", SANS) }
 }
 
 /// The Inkan relay takes no more devices.
 priv fn full_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
-    empty_draw(s, mut v, "", I_DEVICES, k.ink, "${device_count(s)} of $MOST_DEVICES devices", .Fill) { mut v =>
+    empty_draw(s, mut v, "", I_DEVICES, k.ink, "${places_text(s)} devices", .Fill) { mut v =>
         v.col("ways", ui.Box { w: px(220.0), gap: 10.0 }) { mut v =>
             button(k, mut v, "remove", "Remove a Device", 0, .Go, .Fill, true, .Go { page: .Devices })
             button(k, mut v, "own", "Use My Cloudflare", 0, .No, .Fill, true, .Setup { m: .Open { to: .Reach } })

@@ -1,0 +1,38 @@
+/// Getting a room at the relay that Inkan runs. The owner signs in on its page, which opens the app again with the room.
+namespace peers
+
+pub const INKAN: str = "https://relay.inkan.satslab.xyz"
+
+/// A sign-in that was begun. `page` is what the browser opens. `state` says that an answer is for it, and `secret` covers the
+/// room's key, because another app may listen to `inkan://` too.
+@derive(std.Json)
+pub struct SignIn { pub page: str, pub state: str, pub secret: str }
+
+/// The relay gets only a hash of the vault's id, and a device that knows the id gets the same room again.
+pub fn sign_in(s: vault.State) -> SignIn needs { crypto.Crypto } fails { vault.Problem } {
+    let state = vault.new_id()?
+    let secret = std.enc.base64_str(crypto.Crypto.random(32) catch { e => fail broken(e) }, .UrlNoPad)
+    SignIn { page: "$INKAN/connect#$state/${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s.id)))}/$secret", state, secret }
+}
+
+/// The room that the page gave, and the account's email.
+@derive(std.Json)
+pub struct SignedIn { pub room: Room, pub email: str }
+
+/// Whether a link is from the page, and not one to join a vault.
+pub fn is_from_page(link: str) -> bool { link.starts_with(FROM_PAGE) }
+
+priv const FROM_PAGE: str = "inkan://connect/"
+
+/// Reads `inkan://connect/<state>/<room>/<key>/<email>`.
+pub fn SignIn.read(i: SignIn, link: str) -> SignedIn fails { vault.Problem } {
+    let bad = vault.problem("The relay did not answer as it should")
+    let parts = link.replace(FROM_PAGE, "").split("/")
+    if !is_from_page(link) || parts.len() != 4 || i.state.is_empty() || parts[0] != i.state || !vault.is_id(parts[1]) { fail bad }
+    let covered = std.enc.hex_decode_vec(parts[2]) catch { _ => fail bad }
+    let cover = std.enc.base64_decode_vec(std.bytes.of_str(i.secret), .UrlNoPad) catch { _ => fail bad }
+    if covered.len() != 32 || cover.len() != 32 { fail bad }
+    let email = ""
+    std.enc.push_percent_decode_lossy(mut email, parts[3])
+    SignedIn { room: Room { url: INKAN, room: parts[1].clone(), key: vault.base64([covered[n] ^ cover[n] for n in 0..32u64]) }, email }
+}

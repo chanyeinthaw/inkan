@@ -246,7 +246,7 @@ const newRoom = (url: string) => {
   return { url, room, key: keyOf(room).toString('base64') }
 }
 
-const relay = await startRelay(0)
+const relay = await startRelay()
 const door = await freePort()
 try {
   const [phone, mac, chrome] = [await app('iphone'), await app('mac', door), await browser()]
@@ -923,7 +923,7 @@ try {
 
   await step('all follow the owner to another relay, also one that was away', async () => {
     browsers = []
-    const other = await startRelay(0)
+    const other = await startRelay()
     try {
       mac.end()
       await online(phone, 2)

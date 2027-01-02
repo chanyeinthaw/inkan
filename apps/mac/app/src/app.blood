@@ -272,9 +272,9 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.setup.found = .Some(found.clone())
             s.setup.account = 0
         },
-        .SignInAt { url, state } => {
-            s.setup.sign_in = state.clone()
-            s.wishes.push(.OpenUrl { url: url.clone() })
+        .SignInAt { begun } => {
+            s.setup.sign_in = .Some(begun.clone())
+            s.wishes.push(.OpenUrl { url: begun.page.clone() })
         },
         .Opened { entry, purpose, values } => {
             if entry != s.selected { return }
@@ -367,18 +367,11 @@ pub fn open_window(mut s: App) {
 priv fn followed(mut s: App, url: str) {
     if s.standing == .Opening { return s.first_link = url.clone() }
     open_window(mut s)
-    let back = "inkan://connect/"
-    if url.starts_with(back) {
-        let parts: Vec<str> = []
-        for p in url.replace(back, "").split("/") {
-            let text = ""
-            std.enc.push_percent_decode_lossy(mut text, p)
-            parts.push(text)
-        }
+    if peers.is_from_page(url) {
         // Only what this app asked for counts.
-        if parts.len() != 4 || s.setup.sign_in.is_empty() || parts[0] != s.setup.sign_in { return }
-        s.setup.sign_in = ""
-        return ask_for(mut s, .UseRelay { room: parts[1].clone(), key: parts[2].clone(), email: parts[3].clone() })
+        let .Some(begun) = s.setup.sign_in.clone() else { return }
+        s.setup.sign_in = .None
+        return ask_for(mut s, .UseRelay { begun, link: url.clone() })
     }
     if s.standing != .New { return }
     setup_update(mut s, .Step { to: .Join })

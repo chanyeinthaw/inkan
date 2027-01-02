@@ -45,6 +45,7 @@ pub enum Job {
     OpenWrites { ask: Ask }
     Revoke { ask: Ask }
     Admit { device: str, name: str, can_approve: bool }
+    Refuse { device: str }
     RemoveDevice { id: str, name: str }
     ChangePhrase { phrase: str }
     /// Remembers a password that was copied from the generator.
@@ -60,8 +61,9 @@ pub enum Job {
     /// Puts a relay on the owner's Cloudflare account, and has the devices use it.
     Connect { token: str, account: cloudflare.Account }
     /// Makes the page where the owner signs in to the Inkan relay, which answers with `UseRelay`.
-    SignIn { name: str }
-    UseRelay { room: str, key: str, email: str }
+    SignIn
+    /// What the page answered to a sign-in.
+    UseRelay { begun: peers.SignIn, link: str }
     /// A link that lets a device ask to join.
     NewInvite
     /// Lets the `inkan` command on this Mac into the vault.
@@ -96,7 +98,7 @@ pub enum News {
     Words { phrase: str }
     PhraseFits
     Token { token: str, found: cloudflare.Found }
-    SignInAt { url: str, state: str }
+    SignInAt { begun: peers.SignIn }
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
     Activity { items: Vec<sync.Activity>, has_more: bool, is_first: bool }
@@ -154,10 +156,10 @@ pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, folders: 
 priv fn place_of(job: Job) -> Place {
     match job {
         .Weekly { .. } | .Load | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
-        .NewPhrase | .LookToken { .. } | .Connect { .. } | .SignIn { .. } | .UseRelay { .. } | .NewInvite | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
+        .NewPhrase | .LookToken { .. } | .Connect { .. } | .SignIn | .UseRelay { .. } | .NewInvite | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
-        .Admit { .. } => .Join,
+        .Admit { .. } | .Refuse { .. } => .Join,
         _ => .Notice,
     }
 }
@@ -259,16 +261,12 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
             }
             use_relay(d, mut s, keys, peers.Room { url: made.url, room: made.room, key: made.key }, "")?
         },
-        .SignIn { name } => {
-            let state = vault.new_id()?
-            let title = ""
-            std.enc.push_percent(mut title, name, .Component)
-            tell(d, .SignInAt { url: "$RELAY/connect#$state/${vault.load()?.id}/$title", state })
-        },
-        .UseRelay { room, key, email } => {
+        .SignIn => tell(d, .SignInAt { begun: peers.sign_in(vault.load()?)? }),
+        .UseRelay { begun, link } => {
             let (s, me) = (vault.load()?, need_me()?)
+            let got = begun.read(link)?
             let keys = relay_keys(mut s, me)?
-            use_relay(d, mut s, keys, peers.Room { url: RELAY, room: room.clone(), key: key.clone() }, email)?
+            use_relay(d, mut s, keys, got.room, got.email)?
         },
         .NewInvite => {
             let link = peers.invite()?.text()
@@ -405,6 +403,10 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
             tell(d, .Admitted)
             tell(d, .Said { text: "$name was added" })
         },
+        .Refuse { device } => {
+            peers.turn_down(device)?
+            relay.Lines.poke()
+        },
         .RemoveDevice { id, name } => {
             let s = vault.load()?
             s.remove_device(keys_for(mut s, need_me()?, "remove $name")?, id)?
@@ -480,9 +482,6 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
         },
     }
 }
-
-/// The address of the Inkan relay.
-pub const RELAY: str = "https://relay.inkan.satslab.xyz"
 
 priv fn relay_keys(mut s: vault.State, me: vault.Me) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } { keys_for(mut s, me, if s.relay.is_some() { "change the relay" } else { "connect your devices" })? }
 

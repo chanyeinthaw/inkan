@@ -4,16 +4,13 @@ namespace app
 @derive(Copy, Eq)
 pub enum Way { Inkan, Cloudflare }
 
-/// How many devices the Inkan relay takes.
-pub const MOST_DEVICES: u64 = 5
-
 priv fn way_name(way: Way) -> str { match way { .Inkan => "Inkan relay", .Cloudflare => "My Cloudflare" } }
 
 /// An address without its scheme.
 pub fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "") }
 
 /// What a relay is called.
-pub fn relay_name(url: str) -> str { if url == RELAY { way_name(.Inkan) } else if url.ends_with(".workers.dev") { way_name(.Cloudflare) } else { host_of(url) } }
+pub fn relay_name(url: str) -> str { if url == peers.INKAN { way_name(.Inkan) } else if url.ends_with(".workers.dev") { way_name(.Cloudflare) } else { host_of(url) } }
 
 /// The Cloudflare account that gets the relay, once the token may put one there.
 pub fn chosen_account(s: App) -> Option<cloudflare.Account> { match s.setup.found { .Some(f) => if f.is_ready() { f.accounts.get_cloned(s.setup.account) } else { .None }, .None => .None } }
@@ -36,7 +33,6 @@ pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
                 .Inkan => {
                     fact(k, mut v, "reads", false, "It can read", "Nothing", SANS)
                     fact(k, mut v, "stores", false, "It stores", "Nothing of your vault", SANS)
-                    fact(k, mut v, "devices", false, "Devices", "Up to $MOST_DEVICES", SANS)
                 },
                 .Cloudflare => cloudflare_draw(s, mut v),
             }

@@ -4,7 +4,7 @@ namespace relay
 pub struct Door { priv id: str, priv room: Room }
 
 /// `id` and `key` are of its one room.
-pub fn Door.open(id: str, key: [u8]) -> Door { Door { id: id.clone(), room: Room.open(key, 0, Set.new()) } }
+pub fn Door.open(id: str, key: [u8]) -> Door { Door { id: id.clone(), room: Room.open(key, Set.new()) } }
 
 /// Takes an event of one that connected to this program. Answers false for any other event.
 pub fn Door.take(mut d: Door, e: Event) -> bool needs { Lines, std.sys.Clock } {

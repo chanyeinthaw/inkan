@@ -7,6 +7,8 @@ namespace peers
 priv const INVITE: str = "invite"
 priv const JOINING: str = "join"
 priv const WELCOMED: str = "welcome"
+/// Who came with a link and was not let in.
+priv const TURNED_DOWN: str = "turned down"
 priv const INVITE_MS: i64 = 900_000
 
 /// On the new device, until it has the vault.
@@ -65,10 +67,26 @@ priv fn take_guest(mut p: Peer, device: str, data: [u8], mut out: Vec<Out>) need
 }
 
 /// The devices that want to be let in, the latest first.
-pub fn guests(s: vault.State) -> Vec<vault.Introduction> needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
-    sync.Desk.remove_before(JOINING, vault.now() - INVITE_MS)?
+pub fn guests(s: vault.State) -> Vec<vault.Introduction> needs { sync.Desk } fails { vault.Problem } {
     let all = [vault.read<vault.Introduction>(text)? for text in sync.Desk.all(JOINING)?]
     [g.clone() for g in all if !s.devices.contains(g.device) && sync.Desk.get(INVITE, g.device)?.is_some()]
+}
+
+/// Does not let a device in.
+pub fn turn_down(device: str) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    sync.Desk.remove(INVITE, device)?
+    sync.Desk.remove(JOINING, device)?
+    sync.Desk.put(TURNED_DOWN, device, vault.now(), device)?
+}
+
+/// The devices that were turned down, or that nobody let in for as long as their link was good.
+priv fn turned_down(s: vault.State) -> Vec<str> needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    sync.Desk.remove_before(INVITE, vault.now() - INVITE_MS)?
+    for text in sync.Desk.all(JOINING)? {
+        let id = vault.read<vault.Introduction>(text)?.device
+        if !s.devices.contains(id) && sync.Desk.get(INVITE, id)?.is_none() { turn_down(id)? }
+    }
+    sync.Desk.all(TURNED_DOWN)?
 }
 
 /// Lets a device in. Only one that may approve gets the vault's secrets.

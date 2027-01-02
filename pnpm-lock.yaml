@@ -232,6 +232,9 @@ importers:
       effect:
         specifier: 4.2.1
         version: 4.2.1
+      jose:
+        specifier: 6.3.2
+        version: 6.3.2
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261013.1
@@ -1882,6 +1885,9 @@ packages:
     resolution: {integrity: sha512-XjH1AECxf0giL2V1aU8vKyRR2ppRUb5c0EvT7zuJTokQ74bNo52zOtghqdWIqrhUD79fo3x0WfKZdOqxF6LG1Q==}
     engines: {node: '>=18'}
 
+  jose@6.3.2:
+    resolution: {integrity: sha512-UvVSGOCrmuoy7cJSOD4tct89DSWIWemLHtw0A0JvnintS4Kt8WFfefj6zi6LAOMFZiavWQBrPhQRRMCqLIqzTQ==}
+
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
@@ -3358,6 +3364,8 @@ snapshots:
   get-caller-file@2.0.5: {}
 
   get-east-asian-width@1.7.0: {}
+
+  jose@6.3.2: {}
 
   js-tokens@4.0.0: {}
 

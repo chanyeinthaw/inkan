@@ -11,19 +11,20 @@ priv const OWN: str = "https://inkan.mika.workers.dev"
 /// The relay's key, which is not secret here.
 priv const KEY: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-/// A relay where the devices `there` are, and nobody says anything.
-layer Lines(there: Vec<str>): relay.Lines needs { std.sys.Clock, std.tasks.Tasks } {
+/// A relay where the devices `there` are, and nobody says anything. It has `places`, of which so many are taken.
+layer Lines(there: Vec<str>, places: Option<(u8, u8)>): relay.Lines needs { std.sys.Clock, std.tasks.Tasks } {
     let events: std.sync.Mutex<Vec<relay.Event>> = std.sync.Mutex.new([])
 
     fn open(line: u64, url: str, _room: str, device: str, _pass: str) {
         // The room in this program, which stays empty.
         if url.contains("127.0.0.1") { return }
         let key = vault.unbase64(KEY) ?? []
-        let room = relay.Room.open(key, 0, Set.new())
+        let room = relay.Room.open(key, Set.new())
         for i in 0..there.len() { let _ = room.enter(i, there[i], relay.pass_of(key, there[i]), vault.now()) }
         events.with { mut all =>
             all.push(.Opened { line })
             for x in room.enter(1000, device, relay.pass_of(key, device), vault.now()) { if x is .Send { conn, frame } && conn == 1000 { all.push(.Frame { line, data: frame.clone() }) } }
+            if places is .Some((taken, most)) { all.push(.Frame { line, data: [6, taken, 0, 0, 0, most, 0, 0, 0] }) }
         }
     }
     fn send(_line: u64, _data: [u8]) {}
@@ -117,8 +118,8 @@ priv fn fill(stage: str, all: Vec<Other>) needs { app.Enclave, relay.Lines, sync
         // A real device says by itself what it can do.
         s.acknowledge(x.me)?
     }
-    use_relay(mut s, me, keys, if stage == "move" { OWN } else { app.RELAY })?
-    if stage == "move" { use_relay(mut s, me, keys, app.RELAY)? }
+    use_relay(mut s, me, keys, if stage == "move" { OWN } else { peers.INKAN })?
+    if stage == "move" { use_relay(mut s, me, keys, peers.INKAN)? }
     vault.Log.set_note("account", "mika@example.com")?
     if stage == "guest" { knock()? }
     if stage != "empty" { entries(mut s, me, keys, all[0].me, stage)? }
@@ -182,9 +183,9 @@ pub fn main() -> u8 {
             let all = provide { host.Sqlite(app.database(home), false), db.Log } { others(stage)? }
             let there: Vec<str> = if stage == "away" || stage == "move" { [all[0].me.device.clone()] } else { [x.me.device.clone() for x in all] }
             if stage == "away" { there = [] }
-            provide { Lines(there), Drawer(home), sync.Folder("$home/files") } {
+            provide { Lines(there, if stage == "full" { .Some((5, 5)) } else if stage == "move" { .Some((3, 5)) } else { .None }), Drawer(home), sync.Folder("$home/files") } {
                 if stage != "new" { provide { host.Sqlite(app.database(home), false), db.Log, db.Desk } { fill(stage, all)? } }
-                let script = (std.sys.Env.var("INKAN_SCRIPT") ?? "").replace("LINK", peers.Link { way: peers.Way { url: app.RELAY, room: vault.new_id()?, device: vault.new_id()?, pass: "pass" }, secret: KEY }.text())
+                let script = (std.sys.Env.var("INKAN_SCRIPT") ?? "").replace("LINK", peers.Link { way: peers.Way { url: peers.INKAN, room: vault.new_id()?, device: vault.new_id()?, pass: "pass" }, secret: KEY }.text())
                 app.run(home, "apps/mac/bin/assets", false, app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))
             }
         } catch {

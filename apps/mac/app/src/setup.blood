@@ -30,7 +30,7 @@ pub struct Setup {
     pub found: Option<cloudflare.Found> = .None
     pub account: u64 = 0
     /// What the page where the owner signs in has to give back.
-    pub sign_in: str = ""
+    pub sign_in: Option<peers.SignIn> = .None
     pub link: str = ""
     /// This Mac's fingerprint, for the owner to compare.
     pub mark: str = ""
@@ -165,7 +165,7 @@ pub fn setup_update(mut s: App, m: SetupMsg) {
 /// Shows the setup at a step, while there is a vault.
 pub fn setup_open(mut s: App, to: SetupStep) {
     // What is not in use is what a change leads to.
-    s.setup = Setup { step: to, is_open: true, way: if s.net.url == RELAY { .Cloudflare } else { .Inkan } }
+    s.setup = Setup { step: to, is_open: true, way: if s.net.url == peers.INKAN { .Cloudflare } else { .Inkan } }
     if to == .Scan { ask_for(mut s, .NewInvite) }
 }
 
@@ -184,7 +184,7 @@ priv fn setup_next(mut s: App) {
         .Welcome | .Phrase | .Scan | .Waiting | .Getting => {},
         .Touch => ask_for(mut s, .Create { phrase: phrase_text(s.phrase), name: s.name.clone() }),
         .Reach => match s.setup.way {
-            .Inkan => ask_for(mut s, .SignIn { name: s.name.clone() }),
+            .Inkan => ask_for(mut s, .SignIn),
             .Cloudflare => if chosen_account(s) is .Some(account) { ask_for(mut s, .Connect { token: s.setup.token.clone(), account }) },
         },
         .Newcomer => joiner_update(mut s, .Admit),

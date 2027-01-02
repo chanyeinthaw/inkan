@@ -5,8 +5,9 @@ export const secretOf = Config.Redacted('RELAY_SECRET').pipe(
   Effect.map(secret => Uint8Array.fromBase64(Redacted.value(secret), { alphabet: 'base64url' })),
 )
 
-/** How many devices may be in a room at once, or 0 for any number. */
-export const mostOf = Config.Int('RELAY_MOST_DEVICES').pipe(Config.withDefault(0))
+/** What Clerk calls its Frontend API, such as `https://clerk.example.com`. It signs the tokens and has its script. */
+export const clerkUrlOf = Config.String('CLERK_URL')
+export const clerkKeyOf = Config.String('CLERK_PUBLISHABLE_KEY')
 
 /**
  * What a device asks for and gets as the protocol of its WebSocket. Its pass is the second name that it asks for, because a

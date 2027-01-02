@@ -12,8 +12,6 @@ priv struct Member { priv conn: u64, priv budget: i64, priv at: i64, priv was_to
 
 pub struct Room {
     priv key: Vec<u8>
-    /// How many devices may be there at once, or 0 for any number.
-    priv most: u64
     priv here: std.OrderedMap<str, Member>
     /// What has to outlive the program: the devices that were shut out.
     pub out: Set<str>
@@ -22,7 +20,8 @@ pub struct Room {
 /// What to do with a connection.
 pub enum Do { Send { conn: u64, frame: Vec<u8> }, End { conn: u64, why: u32 } }
 
-pub fn Room.open(key: [u8], most: u64, out: Set<str>) -> Room { Room { key: key.to_vec(), most, here: std.OrderedMap.new(), out: out.clone() } }
+/// It has places for any number of devices.
+pub fn Room.open(key: [u8], out: Set<str>) -> Room { Room { key: key.to_vec(), here: std.OrderedMap.new(), out: out.clone() } }
 
 /// Whether a pass is that of the device. A relay can ask this before it wakes the room.
 pub fn is_pass(key: [u8], device: str, pass: str) -> bool { is_same(std.bytes.of_str(pass), std.bytes.of_str(pass_of(key, device))) }
@@ -45,7 +44,7 @@ pub fn Room.enter(mut r: Room, conn: u64, device: str, pass: str, now: i64) -> V
         out.push(.End { conn: old.conn, why: REPLACED })
         // Coming back is no way around the limit.
         budget = old.refilled(now)
-    } else if r.most > 0 && r.here.len() >= r.most { return [.End { conn, why: FULL }] }
+    }
     out.push(.Send { conn, frame: there_frame([d.clone() for d in r.here.keys()]) })
     // The others hear it also of one that takes its own place, because what was on its way to it is lost.
     for m in r.here.values() { out.push(.Send { conn: m.conn, frame: came_frame(device) }) }

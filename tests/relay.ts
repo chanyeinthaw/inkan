@@ -4,10 +4,12 @@
  */
 /* oxlint-disable no-await-in-loop -- One step comes after another. */
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { createServer } from 'node:http'
 import { keyOf, mac, startRelay } from './miniflare.ts'
 
-const MOST = 3
+/** How many places a room of an account has. */
+const MOST = 5
 
 const newId = () => randomBytes(16).toString('hex')
 const passOf = (room: string, id: string) => mac(keyOf(room), `pass|${id}`).toString('base64url')
@@ -32,25 +34,66 @@ function words(frame: Buffer): string {
       return `left ${ids(1)}`
     case 5:
       return `slow ${frame.readUInt32LE(1)}`
+    case 6:
+      return `places ${frame.readUInt32LE(1)} of ${frame.readUInt32LE(5)}`
     default:
       return `unknown ${frame[0]}`
   }
 }
 
-const { url, end } = await startRelay(MOST)
+/** Stands in for Clerk: it has the public key of what signs the tokens here. */
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const clerk = createServer((_, reply) => {
+  const key = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256' }
+  reply.setHeader('content-type', 'application/json').end(JSON.stringify({ keys: [key] }))
+})
+await new Promise<void>(resolve => clerk.listen(0, '127.0.0.1', resolve))
+const address = clerk.address()
+assert(address && typeof address === 'object')
+const issuer = `http://127.0.0.1:${address.port}`
+
+const { url, end } = await startRelay(issuer)
+
+function tokenOf(user: string, changes: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000)
+  const claims = { iss: issuer, sub: user, azp: url, iat: now, exp: now + 60, ...changes }
+  const text = [{ alg: 'RS256', kid: 'test', typ: 'JWT' }, claims]
+    .map(part => Buffer.from(JSON.stringify(part)).toString('base64url'))
+    .join('.')
+  return `${text}.${sign('sha256', Buffer.from(text), privateKey).toString('base64url')}`
+}
+
+/** What the sign-in page asks: the room of a vault and its key. */
+async function claim(token: string, vault: string, replaces = false) {
+  const reply = await fetch(`${url}/claim`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, origin: url, 'content-type': 'application/json' },
+    body: JSON.stringify({ vault: createHash('sha256').update(vault).digest('hex'), replaces }),
+  })
+  return reply.ok ? ((await reply.json()) as { room: string; key: string }) : reply.status
+}
+
+async function newRoom(user = newId(), vault = newId()) {
+  const got = await claim(tokenOf(user), vault)
+  assert(typeof got === 'object')
+  return got.room
+}
 
 /** A device's connection, and what came over it. */
 function device(room: string, id: string, pass = passOf(room, id)) {
   const socket = new WebSocket(`${url.replace('http', 'ws')}/v1/${room}/${id}`, ['inkan', pass])
   socket.binaryType = 'arraybuffer'
   const heard: Array<string> = []
+  const places: Array<string> = []
   let why = 0
   const closed = new Promise<number>(resolve => {
     socket.addEventListener('close', ({ code }) => resolve((why = code)))
   })
-  socket.addEventListener('message', ({ data }) =>
-    heard.push(typeof data === 'string' ? data : words(Buffer.from(data))),
-  )
+  socket.addEventListener('message', ({ data }) => {
+    const said = typeof data === 'string' ? data : words(Buffer.from(data))
+    if (said.startsWith('places')) places.push(said)
+    else heard.push(said)
+  })
   socket.addEventListener('error', () => {})
   const next = async (what: string) => {
     for (let tries = 0; tries < 200; tries++) {
@@ -64,6 +107,7 @@ function device(room: string, id: string, pass = passOf(room, id)) {
     id,
     socket,
     heard,
+    places,
     next,
     closed,
     send: (frame: Buffer) => socket.send(new Uint8Array(frame)),
@@ -161,25 +205,63 @@ try {
     assert.deepEqual(a.heard, [])
   })
 
-  step('a room has an end to how many are in it', async () => {
+  step('a device keeps its place until it is shut out', async () => {
     if (process.env.RELAY_URL) return
-    const room = newId()
+    const room = await newRoom()
     const all = []
     for (let i = 0; i < MOST; i++) {
       const one = device(room, newId())
-      await one.next(
-        `there ${all
-          .map(other => other.id)
-          .toSorted()
-          .join(' ')}`.trim(),
-      )
+      await one.next(['there', ...all.map(other => other.id).toSorted()].join(' '))
       all.push(one)
     }
+    const [first, second] = all
+    assert(first && second)
+    first.socket.close()
+    await second.next(`left ${first.id}`)
+    // Away is not gone.
     assert.equal(await device(room, newId()).closed, 4005)
-    all[0]?.socket.close()
-    await all[1]?.next(`left ${all[0]?.id}`)
+    second.send(shutOut(room, first.id))
     const late = device(room, newId())
-    await all[1]?.next(`came ${late.id}`)
+    await second.next(`came ${late.id}`)
+    await quiet()
+    assert.deepEqual(
+      second.places,
+      [2, 3, 4, 5, 4, 5].map(taken => `places ${taken} of ${MOST}`),
+    )
+  })
+
+  step('an account has one room, for one vault', async () => {
+    if (process.env.RELAY_URL) return
+    const [user, vault, other] = [newId(), newId(), newId()]
+    const first = await claim(tokenOf(user), vault)
+    assert(typeof first === 'object')
+    assert.equal(first.key, keyOf(first.room).toString('base64url'))
+    // The first answer may not have reached the app.
+    assert.deepEqual(await claim(tokenOf(user), vault), first)
+    assert.notDeepEqual(await claim(tokenOf(newId()), vault), first)
+
+    const a = device(first.room, newId())
+    await a.next('there')
+    assert.equal(await claim(tokenOf(user), other), 409)
+    const second = await claim(tokenOf(user), other, true)
+    assert(typeof second === 'object' && second.room !== first.room)
+    assert.deepEqual(
+      await Promise.all([a.closed, device(first.room, a.id).closed]),
+      [4001, 4001],
+    )
+    await device(second.room, a.id).next('there')
+  })
+
+  step('only what Clerk signed for this page is an account', async () => {
+    if (process.env.RELAY_URL) return
+    const user = newId()
+    const good = tokenOf(user)
+    const forged = `${good.split('.').slice(0, 2).join('.')}.${Buffer.alloc(256).toString('base64url')}`
+    const all = ['', 'x', forged]
+    all.push(tokenOf(user, { exp: Math.floor(Date.now() / 1000) - 60 }))
+    all.push(tokenOf(user, { iss: 'https://clerk.example.com' }))
+    all.push(tokenOf(user, { azp: 'https://example.com' }))
+    for (const token of all) assert.equal(await claim(token, newId()), 401)
   })
 
   step('a device that is shut out stays out', async () => {
@@ -217,6 +299,7 @@ try {
   })
   await Promise.all(steps)
 } finally {
+  clerk.close()
   await end()
 }
 process.exit(0)

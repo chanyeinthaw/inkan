@@ -4,8 +4,10 @@ import { readFile } from 'node:fs/promises'
 
 export const secret = process.env.RELAY_SECRET ?? randomBytes(32).toString('base64url')
 
-/** How many devices a room takes, or 0 for any number. */
-export async function startRelay(most: number) {
+/** Somebody's own relay, or the one of Inkan, whose accounts are signed in by `clerk`. */
+export async function startRelay(clerk?: string) {
+  const program = clerk ? 'inkan.js' : 'relay.js'
+  const objects = clerk ? ['Room', 'Account'] : ['Room']
   const { Miniflare } = await import('../apps/relay/node_modules/miniflare/dist/src/index.js')
   const local = new Miniflare({
     workers: [
@@ -15,13 +17,13 @@ export async function startRelay(most: number) {
           compatibilityDate: '2026-11-01',
           compatibilityFlags: ['nodejs_compat'],
           manifest: {
-            mainModule: 'relay.js',
+            mainModule: program,
             modulesRoot: `${import.meta.dirname}/../apps/relay/dist`,
             modules: {
-              'relay.js': {
+              [program]: {
                 type: 'esm',
                 contents: await readFile(
-                  `${import.meta.dirname}/../apps/relay/dist/relay.js`,
+                  `${import.meta.dirname}/../apps/relay/dist/${program}`,
                   'utf8',
                 ),
               },
@@ -29,10 +31,18 @@ export async function startRelay(most: number) {
           },
           env: {
             RELAY_SECRET: { type: 'text', value: secret },
-            RELAY_MOST_DEVICES: { type: 'text', value: `${most}` },
-            Room: { type: 'durable-object', worker: 'relay', exportName: 'Room' },
+            CLERK_URL: { type: 'text', value: clerk ?? '' },
+            CLERK_PUBLISHABLE_KEY: { type: 'text', value: 'pk_test_none' },
+            ...Object.fromEntries(
+              objects.map(name => [
+                name,
+                { type: 'durable-object', worker: 'relay', exportName: name },
+              ]),
+            ),
           },
-          exports: { Room: { type: 'durable-object', storage: 'sqlite' } },
+          exports: Object.fromEntries(
+            objects.map(name => [name, { type: 'durable-object', storage: 'sqlite' }]),
+          ),
         },
       },
     ],

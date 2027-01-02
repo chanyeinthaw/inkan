@@ -78,10 +78,10 @@ priv fn key_of(i: u64) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str("$KEY$i")
 pub enum Trick { None, Lose, Twice, Change, Swap, Again, Old }
 
 pub fn Stage.open(world: simulation.devices.World, folder: str) -> Stage {
-    Stage { world: world.clone(), folder: folder.clone(), rooms: [relay.Room.open([], 0, Set.new()), new_room(1)], online: Set.new(), running: Map.new(), wrong: Set.new(), off: Set.new() }
+    Stage { world: world.clone(), folder: folder.clone(), rooms: [relay.Room.open([], Set.new()), new_room(1)], online: Set.new(), running: Map.new(), wrong: Set.new(), off: Set.new() }
 }
 
-priv fn new_room(i: u64) -> relay.Room { relay.Room.open(key_of(i), 0, Set.new()) }
+priv fn new_room(i: u64) -> relay.Room { relay.Room.open(key_of(i), Set.new()) }
 
 priv fn now_ms() -> i64 needs { simulation.Time } { simulation.Time.now() * 1000 }
 
@@ -231,7 +231,7 @@ pub fn Stage.invite(mut g: Stage, by: u64, is_here: bool) -> str needs { crypto.
         let text = provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log, db.Desk } {
             if is_here {
                 let here = peers.open_here()?
-                g.rooms[HERE] = relay.Room.open(vault.unbase64(here.key)?, 0, Set.new())
+                g.rooms[HERE] = relay.Room.open(vault.unbase64(here.key)?, Set.new())
             } else if peers.room()?.is_none() { return "ok: has no relay yet" }
             peers.invite(is_here)?.text()
         }

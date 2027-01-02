@@ -13,6 +13,8 @@
 /// | `3` device | That device came |
 /// | `4` device | That device left |
 /// | `5` milliseconds | Too fast: wait that long before sending more |
+/// | `6` taken, most | How many devices have a place, in a room that has places for only so many. A device gets one when it
+/// first comes, and has it until it is shut out |
 namespace relay
 
 /// Bytes that a device sends at once, with what is around them.
@@ -28,7 +30,7 @@ pub const BAD_FRAME: u32 = 4009
 
 pub enum ToRelay { Send { to: str, data: Vec<u8> }, ShutOut { device: str, proof: Vec<u8> }, Bad }
 
-pub enum FromRelay { From { device: str, data: Vec<u8> }, There { devices: Vec<str> }, Came { device: str }, Left { device: str }, Slow { ms: u64 }, Bad }
+pub enum FromRelay { From { device: str, data: Vec<u8> }, There { devices: Vec<str> }, Came { device: str }, Left { device: str }, Slow { ms: u64 }, Places { taken: u64, most: u64 }, Bad }
 
 /// Ids are 16 bytes in lowercase hex everywhere else.
 priv fn id_bytes(id: str) -> Vec<u8> { std.enc.hex_decode_vec(id) ?? Vec.filled(16, 0u8) }
@@ -67,6 +69,8 @@ priv fn there_frame(devices: Vec<str>) -> Vec<u8> {
 
 priv fn slow_frame(ms: u64) -> Vec<u8> { [5, (ms & 255).to_u8(), ((ms >> 8) & 255).to_u8(), ((ms >> 16) & 255).to_u8(), ((ms >> 24) & 255).to_u8()] }
 
+priv fn number_at(f: [u8], at: u64) -> u64 { f[at].to_u64() + (f[at + 1].to_u64() << 8) + (f[at + 2].to_u64() << 16) + (f[at + 3].to_u64() << 24) }
+
 pub fn read_from_relay(f: [u8]) -> FromRelay {
     if f.is_empty() { return .Bad }
     match f[0] {
@@ -74,7 +78,8 @@ pub fn read_from_relay(f: [u8]) -> FromRelay {
             if f.len() % 16 != 1 { return .Bad }
             .There { devices: [id_at(f, 1 + i * 16) for i in 0..f.len() / 16] }
         },
-        5 => if f.len() == 5 { .Slow { ms: f[1].to_u64() + (f[2].to_u64() << 8) + (f[3].to_u64() << 16) + (f[4].to_u64() << 24) } } else { .Bad },
+        5 => if f.len() == 5 { .Slow { ms: number_at(f, 1) } } else { .Bad },
+        6 => if f.len() == 9 { .Places { taken: number_at(f, 1), most: number_at(f, 5) } } else { .Bad },
         _ => {
             if f.len() < 17 { return .Bad }
             match f[0] { 1 => .From { device: id_at(f, 1), data: f[17..f.len()].to_vec() }, 3 => .Came { device: id_at(f, 1) }, 4 => .Left { device: id_at(f, 1) }, _ => .Bad }
