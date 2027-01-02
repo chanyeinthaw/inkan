@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream, lookup_host};
-use tokio::sync::{Mutex as Turn, mpsc};
+use tokio::sync::{Mutex as Turn, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{interval, sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -40,6 +40,10 @@ const OTHERS: u64 = 1 << 62;
 const BEAT: u64 = 30_000;
 const DEAD: u64 = 45_000;
 const MAX_MESSAGE: usize = 4 << 20;
+/// How many bytes of messages wait for the program. Nothing more is read while there are as many.
+const MAX_WAITING: usize = 64 << 20;
+/// What an event takes beside its message, about.
+const OVERHEAD: usize = 64;
 
 /// The clock on the wall, which goes on while the computer sleeps, so that a connection from before counts as dead.
 fn now() -> u64 {
@@ -115,15 +119,19 @@ struct Line {
     task: AbortHandle,
 }
 
+/// An event, and the room that it takes until the program has it.
+type Waiting = (Vec<u8>, Option<OwnedSemaphorePermit>);
+
 struct Queue {
-    put: mpsc::UnboundedSender<Vec<u8>>,
-    take: Turn<mpsc::UnboundedReceiver<Vec<u8>>>,
+    put: mpsc::UnboundedSender<Waiting>,
+    take: Turn<mpsc::UnboundedReceiver<Waiting>>,
+    room: Arc<Semaphore>,
 }
 
 static LINES: LazyLock<Mutex<HashMap<u64, Line>>> = LazyLock::new(Default::default);
 static QUEUE: LazyLock<Queue> = LazyLock::new(|| {
     let (put, take) = mpsc::unbounded_channel();
-    Queue { put, take: Turn::new(take) }
+    Queue { put, take: Turn::new(take), room: Arc::new(Semaphore::new(MAX_WAITING)) }
 });
 
 fn lines() -> MutexGuard<'static, HashMap<u64, Line>> {
@@ -131,7 +139,11 @@ fn lines() -> MutexGuard<'static, HashMap<u64, Line>> {
 }
 
 fn tell(kind: u8, line: u64, payload: &[u8]) {
-    let _ = QUEUE.put.send([&[kind][..], &line.to_le_bytes(), payload].concat());
+    put(kind, line, payload, None);
+}
+
+fn put(kind: u8, line: u64, payload: &[u8], room: Option<OwnedSemaphorePermit>) {
+    let _ = QUEUE.put.send(([&[kind][..], &line.to_le_bytes(), payload].concat(), room));
 }
 
 /// Connects, and answers why the connection ended.
@@ -194,7 +206,10 @@ async fn talk<S: AsyncRead + AsyncWrite + Unpin>(line: u64, socket: WebSocketStr
     let reading = async {
         loop {
             match source.next().await {
-                Some(Ok(Message::Binary(data))) => tell(FRAME, line, &data),
+                Some(Ok(Message::Binary(data))) => {
+                    let room = QUEUE.room.clone().acquire_many_owned((data.len() + OVERHEAD) as u32).await.ok();
+                    put(FRAME, line, &data, room);
+                }
                 // A browser cannot send a real one.
                 Some(Ok(Message::Text(text))) if text.as_str() == "ping" => {
                     let _ = pings.send(Message::text("pong"));
@@ -339,7 +354,7 @@ pub extern "C" fn inkan_line_next(ms: u64) -> u64 {
         job::start(async move {
             let mut take = QUEUE.take.lock().await;
             match timeout(Duration::from_millis(ms), take.recv()).await {
-                Ok(Some(event)) => Ok(event),
+                Ok(Some((event, _))) => Ok(event),
                 Ok(None) => Err(Failure::new(ERR_INTERNAL, "the queue ended")),
                 Err(_) => Ok(Vec::new()),
             }

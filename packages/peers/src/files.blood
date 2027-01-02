@@ -6,6 +6,10 @@ priv const WANTED: str = "wanted"
 
 priv fn wanted() -> Vec<str> needs { vault.Log } fails { vault.Problem } { [id.clone() for id in (vault.Log.note(WANTED)? ?? "").split(" ") if !id.is_empty()] }
 
+/// When a device that did not have a file is asked again, because it may have got it from another one. One that keeps all
+/// files may lack many, and nobody waits for them.
+priv const MISSED_MS: i64 = 600_000
+
 /// Has the engine fetch a file, or with `is_wanted` false forget that.
 pub fn want_file(blob: str, is_wanted: bool) needs { vault.Log } fails { vault.Problem } {
     let all = wanted()?
@@ -24,10 +28,11 @@ priv fn fetch(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs,
     }
     let met = p.met()
     if met.is_empty() { return }
+    let pause = if p.keeps_files { MISSED_MS } else { LATE_MS }
     for blob in if p.keeps_files { sync.blobs_of(p.state) } else { wanted()? } {
         if sync.Blobs.has(blob)? { continue }
         for from in met {
-            if p.missed.contains("$from/$blob") { continue }
+            if p.missed.get_cloned("$from/$blob") is .Some(at) && now >= at && now - at <= pause { continue }
             return ask_part(mut p, Coming { blob: blob.clone(), from: from.clone(), since: now }, mut out)?
         }
     }
@@ -42,8 +47,7 @@ priv fn ask_part(mut p: Peer, c: Coming, mut out: Vec<Out>) needs { crypto.Crypt
 
 priv fn give_part(p: Peer, mut l: Talk, d: Other, blob: str, at: u64, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs } fails { vault.Problem } {
     let bytes = if sync.is_blob(blob) { sync.Blobs.get(blob)? ?? [] } else { [] }
-    let end = std.num.min(at + PART_BYTES, bytes.len())
-    let part: Vec<u8> = if at < end { bytes.slice(at, end) } else { Vec.new<u8>() }
+    let part: Vec<u8> = if at < bytes.len() { bytes.slice(at, at + std.num.min(PART_BYTES, bytes.len() - at)) } else { [] }
     say(p, mut l, d.id, .Part { blob: blob.clone(), at, size: bytes.len() }, mut out, part)?
 }
 
@@ -59,4 +63,4 @@ priv fn take_part(mut p: Peer, from: str, blob: str, at: u64, size: u64, bytes: 
     if sync.blob_id(c.bytes)? == blob { sync.Blobs.put(blob, c.bytes)?; p.has_new_items = true } else { misses(mut p, from, blob) }
 }
 
-priv fn misses(mut p: Peer, from: str, blob: str) { let _ = p.missed.insert("$from/$blob") }
+priv fn misses(mut p: Peer, from: str, blob: str) needs { std.sys.Clock } { p.missed.insert("$from/$blob", vault.now()) }

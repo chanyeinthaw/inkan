@@ -66,13 +66,13 @@ pub struct Peer {
     priv there: Set<str>
     priv talks: Map<str, Talk>
     priv coming: Option<Coming> = .None
-    /// Until this device has the vault, and who was told something about joining.
+    /// Until this device has the vault, and when others were last told something about joining.
     priv joining: Option<Joining> = .None
-    priv greeted: Set<str>
+    priv greeted: Map<str, i64>
     /// Devices that gave a share before this one knew them.
     priv strangers: Set<str>
-    /// Files that nobody who is there has.
-    priv missed: Set<str>
+    /// Files that others who are there did not have, and when they said so.
+    priv missed: Map<str, i64>
     /// Whether the vault, or what is asked and opened, changed since somebody looked.
     priv has_new_items: bool = false
     priv has_new_letters: bool = false
@@ -81,7 +81,7 @@ pub struct Peer {
 }
 
 pub fn Peer.open(me: vault.Me, keeps_files: bool) -> Peer needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
-    let p = Peer { state: vault.State.new(), me: me.clone(), box: vault.unbase64(me.box)?, keeps_files, there: Set.new(), talks: Map.new(), missed: Set.new(), greeted: Set.new(), strangers: Set.new(), joining: joining()? }
+    let p = Peer { state: vault.State.new(), me: me.clone(), box: vault.unbase64(me.box)?, keeps_files, there: Set.new(), talks: Map.new(), missed: Map.new(), greeted: Map.new(), strangers: Set.new(), joining: joining()? }
     p.read()?
     p
 }
@@ -152,15 +152,15 @@ pub fn Peer.disconnected(mut p: Peer) {
     p.there = Set.new()
     p.talks = Map.new()
     p.coming = .None
-    p.missed = Set.new()
-    p.greeted = Set.new()
+    p.missed = Map.new()
+    p.greeted = Map.new()
     p.strangers = Set.new()
 }
 
 pub fn Peer.came(mut p: Peer, device: str) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     p.left(device)
     let _ = p.there.insert(device.clone())
-    p.missed = Set.new()
+    p.missed = Map.new()
     p.look()?
 }
 
@@ -359,7 +359,7 @@ priv fn Peer.take_gift(mut p: Peer, mut l: Talk, d: Other, g: Gift, mut out: Vec
         for letter in g.letters {
             l.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone())
             for other in g.told { if p.talks.get_cloned(other) is .Some(x) { x.told_letters.insert("${letter.kind}/${letter.id}", Hearsay { by: d.id.clone(), text: letter.text.clone() }); p.talks.insert(other.clone(), x) } }
-            p.take_letter(letter)?
+            p.take_letter(d.id, letter)?
         }
         here = Place { log: g.log.clone(), after: std.num.max(g.after, here.after), rev: std.num.max(g.rev, here.rev) }
         if g.from == 0 { here.after = g.after }
@@ -372,11 +372,11 @@ priv fn Peer.take_gift(mut p: Peer, mut l: Talk, d: Other, g: Gift, mut out: Vec
 }
 
 /// A request or an opening that does not fit yet waits for what it is about.
-priv fn Peer.take_letter(mut p: Peer, l: sync.Letter) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+priv fn Peer.take_letter(mut p: Peer, from: str, l: sync.Letter) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
     if l.kind != "request" && l.kind != "seen" { return }
     match try sync.take_letter(p.state, l) {
         .Ok(is_new) => if is_new { p.has_new_letters = true },
-        .Err(_) => sync.Desk.put(LATER, "${l.kind}/${l.id}", vault.now(), std.json.encode(l))?,
+        .Err(_) => keep_for_later(from, l)?,
     }
 }
 

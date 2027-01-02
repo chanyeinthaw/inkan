@@ -18,10 +18,10 @@ priv fn keep_place(device: str, p: Place) needs { crypto.Crypto, vault.Log } fai
 priv const LIMBO: str = "limbo"
 /// Letters that did not.
 priv const LATER: str = "later"
-/// How long they wait, and how many items do from one device.
+/// How long they wait, and how many items and how many letters do from one device.
 priv const LIMBO_MS: i64 = 2_592_000_000
 priv const LATER_MS: i64 = 86_400_000
-priv const MOST_IN_LIMBO: u64 = 500
+priv const MOST_WAITING: u64 = 500
 
 @derive(std.Json)
 priv struct Waiting { priv id: str, priv from: str, priv is_vouched: bool, priv signed: vault.Signed }
@@ -29,8 +29,19 @@ priv struct Waiting { priv id: str, priv from: str, priv is_vouched: bool, priv 
 priv fn limbo() -> Vec<Waiting> needs { sync.Desk } fails { vault.Problem } { [vault.read<Waiting>(text)? for text in sync.Desk.all(LIMBO)?] }
 
 priv fn keep_in_limbo(w: Waiting) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
-    if sync.Desk.some(LIMBO, "${w.from}/", std.i64.MAX, MOST_IN_LIMBO)?.len() >= MOST_IN_LIMBO { return }
+    if sync.Desk.some(LIMBO, "${w.from}/", std.i64.MAX, MOST_WAITING)?.len() >= MOST_WAITING { return }
     sync.Desk.put(LIMBO, "${w.from}/${w.id}", vault.now(), std.json.encode(w))?
+}
+
+@derive(std.Json)
+priv struct Late { priv from: str, priv letter: sync.Letter }
+
+priv fn Late.id(x: Late) -> str { "${x.from}/${x.letter.kind}/${x.letter.id}" }
+
+priv fn keep_for_later(from: str, l: sync.Letter) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    if sync.Desk.some(LATER, "$from/", std.i64.MAX, MOST_WAITING)?.len() >= MOST_WAITING { return }
+    let x = Late { from: from.clone(), letter: l.clone() }
+    sync.Desk.put(LATER, x.id(), vault.now(), std.json.encode(x))?
 }
 
 /// Tries again what did not fit, as long as that helps. Answers whether anything did.
@@ -50,9 +61,9 @@ priv fn retry(mut p: Peer) -> bool needs { crypto.Crypto, sync.Desk, vault.Log, 
         did_help = true
     }
     for text in sync.Desk.all(LATER)? {
-        let l = vault.read<sync.Letter>(text)?
-        if (try sync.take_letter(p.state, l)) is .Ok(is_new) {
-            sync.Desk.remove(LATER, "${l.kind}/${l.id}")?
+        let x = vault.read<Late>(text)?
+        if (try sync.take_letter(p.state, x.letter)) is .Ok(is_new) {
+            sync.Desk.remove(LATER, x.id())?
             if is_new { p.has_new_letters = true }
         }
     }

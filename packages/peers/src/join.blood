@@ -109,13 +109,20 @@ pub fn admit(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, ca
     sync.Desk.remove(JOINING, device)?
 }
 
+/// Whether to tell a device something about joining now: first, and again as long as that did not help.
+priv fn is_to_greet(mut p: Peer, id: str) -> bool needs { std.sys.Clock } {
+    let now = vault.now()
+    if p.greeted.get_cloned(id) is .Some(at) && now >= at && now - at <= LATE_MS { return false }
+    p.greeted.insert(id.clone(), now)
+    true
+}
+
 /// Sends what those who were let in wait for.
 priv fn welcome(mut p: Peer, mut out: Vec<Out>) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
     sync.Desk.remove_before(WELCOMED, vault.now() - LATER_MS)?
     for id in p.there.items_view().to_vec() {
-        if p.greeted.contains(id) { continue }
         let .Some(text) = sync.Desk.get(WELCOMED, id)? else { continue }
-        let _ = p.greeted.insert(id.clone())
+        if (p.talks.get_view(id) is .Some(l) && l.is_met) || !is_to_greet(mut p, id) { continue }
         out.push(Out { to: id.clone(), data: with_kind(WELCOME, vault.unbase64(text)?) })
     }
 }
@@ -157,11 +164,11 @@ pub fn joining_progress() -> Option<Progress> needs { crypto.Crypto, vault.Log }
 }
 
 /// Says to all who are there that this device wants to be let in.
-priv fn knock(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto } fails { vault.Problem } {
+priv fn knock(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
     let .Some(j) = p.joining.clone() else { return }
     if j.guide.is_some() { return }
     for id in p.there.items_view().to_vec() {
-        if !p.greeted.insert(id.clone()) { continue }
+        if !is_to_greet(mut p, id) { continue }
         out.push(Out { to: id.clone(), data: with_kind(JOIN, sealed(j.secret, std.json.encode(j.who), "join|${p.me.device}")?) })
     }
 }
