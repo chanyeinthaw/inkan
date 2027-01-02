@@ -135,6 +135,8 @@ struct EntryPage: View {
             }
         }
         .quickLookPreview($file)
+        // Who opens the app again has to ask for it again.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in file = nil }
         .onChange(of: file) { old, _ in if let old { try? FileManager.default.removeItem(at: old) } }
         .alert("Remove this passkey? You cannot sign in with it anymore.", isPresented: .init { leaving != nil } set: { if !$0 { leaving = nil } }, presenting: leaving) { passkey in
             Button("Cancel", role: .cancel) {}
@@ -235,7 +237,7 @@ struct Stacked<End: View>: View {
         HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(label).font(.footnote).foregroundStyle(.secondary)
-                Text(value).font(isMono ? .callout.monospaced() : .body).multilineTextAlignment(.leading).lineLimit(lines).truncationMode(.middle).textSelection(.enabled)
+                Text(value).font(isMono ? .callout.monospaced() : .body).multilineTextAlignment(.leading).lineLimit(lines).truncationMode(.middle)
             }
             Spacer(minLength: 8)
             end
@@ -357,6 +359,8 @@ extension View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in if !Keys.isAsking { value.wrappedValue = nil } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in value.wrappedValue = nil }
+        // What was still being read meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in value.wrappedValue = nil }
         .onDisappear { value.wrappedValue = nil }
     }
 }
@@ -597,7 +601,7 @@ private struct VersionSheet: View {
                     if version.field.hasPrefix("file:") {
                         Line("File", vault.entry(entry)?.files.first { version.field == "file:\($0.id)" }?.name ?? "Removed", icon: "clip")
                     } else if let text = value ?? (isSealed ? nil : version.open) {
-                        Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                        Text(text.isEmpty ? "Empty" : text).font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     } else {
                         Line(label: fieldName(version.field)) {
                             Text((version.field == KeyNote.field ? nil : version.open) ?? "•••••••••").accessibilityLabel("Hidden")

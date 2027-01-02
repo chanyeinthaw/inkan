@@ -121,7 +121,8 @@ private struct CheckPage: View {
 
     init(words: [String], done: @escaping (String) async throws -> Void) {
         (self.words, self.done) = (words, done)
-        let asked = Array(words.indices.shuffled().prefix(3)).sorted()
+        // A phrase may have a word twice, which could be picked only once.
+        let asked = Array(words.indices.filter { words.firstIndex(of: words[$0]) == $0 }.shuffled().prefix(3)).sorted()
         let right = asked.map { words[$0] }
         self.asked = asked
         choices = (right + Set(words).subtracting(right).shuffled().prefix(3)).shuffled()

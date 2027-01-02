@@ -115,6 +115,7 @@ final class Vault {
                 change(&known)
             } catch { failure = error.localizedDescription }
             ahead.removeAll { $0.id == id }
+            show()
             await refresh()
             await refreshRequests()
             Task {

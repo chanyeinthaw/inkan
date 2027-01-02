@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension URL {
-    /// A copy in the app's own folder of a file that was chosen elsewhere, which the core can read. The caller deletes it.
+    /// A copy in the app's own folder of a file that was chosen elsewhere, which the core can read.
     func imported() throws -> URL {
         let isScoped = startAccessingSecurityScopedResource()
         defer { if isScoped { stopAccessingSecurityScopedResource() } }
@@ -12,14 +12,23 @@ extension URL {
         try FileManager.default.copyItem(at: self, to: copy)
         return copy
     }
+}
 
-    fileprivate func discard() { try? FileManager.default.removeItem(at: deletingLastPathComponent()) }
+/// A copy that `imported` made, which goes once nothing holds this anymore. A page that disappears may come back.
+private nonisolated final class Temporary: Hashable, Sendable {
+    let url: URL
+
+    init(_ url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    static func == (one: Temporary, other: Temporary) -> Bool { one === other }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 // MARK: Import
 
 struct ImportPage: View {
-    private struct Chosen: Hashable { let file: URL, preview: ImportPreview }
+    private struct Chosen: Hashable { let file: Temporary, preview: ImportPreview }
 
     @Environment(Vault.self) private var vault
     @State private var programs: [ImportProgram] = []
@@ -51,11 +60,8 @@ struct ImportPage: View {
         .task { programs = (try? await vault.core.programs()) ?? [] }
         .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.item]) { result in
             action.run {
-                let file = try result.get().imported()
-                do { chosen = Chosen(file: file, preview: try await vault.core.readImport(file)) } catch {
-                    file.discard()
-                    throw error
-                }
+                let file = Temporary(try result.get().imported())
+                chosen = Chosen(file: file, preview: try await vault.core.readImport(file.url))
             }
         }
         .sheet(item: $shown) { StepsSheet(program: $0) }
@@ -103,7 +109,7 @@ private struct StepsSheet: View {
 
 /// What an export adds, before it does.
 private struct ImportPreviewPage: View {
-    let file: URL
+    let file: Temporary
     let preview: ImportPreview
     let title: String
     @Environment(Vault.self) private var vault
@@ -146,7 +152,7 @@ private struct ImportPreviewPage: View {
                 }
             } else {
                 WideButton(action.isBusy ? "Importing…" : preview.total == 0 ? "Nothing to Import" : "Import \(preview.total)") {
-                    action.run { try await vault.change { added = try await $0.addImport(file) } }
+                    action.run { try await vault.change { added = try await $0.addImport(file.url) } }
                 }
                 .disabled(preview.total == 0)
             }
@@ -155,7 +161,6 @@ private struct ImportPreviewPage: View {
         .acting(action)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(action.isBusy)
-        .onDisappear { file.discard() }
     }
 
     @ViewBuilder private func count(_ name: String, _ number: Int) -> some View { if number > 0 { Line(name, number.formatted()) } }
@@ -190,7 +195,7 @@ enum WeeklyFolder {
 }
 
 struct BackupPage: View {
-    private struct Opened: Hashable { let file: URL, info: BackupInfo, phrase: String }
+    private struct Opened: Hashable { let file: Temporary, info: BackupInfo, phrase: String }
 
     @Environment(Vault.self) private var vault
     @State private var last: Date?
@@ -200,7 +205,7 @@ struct BackupPage: View {
     /// A backup that was saved here, until the owner chose its place.
     @State private var saved: URL?
     /// One that needs another phrase.
-    @State private var locked: URL?
+    @State private var locked: Temporary?
     @State private var opened: Opened?
     @State private var action = Action()
 
@@ -242,8 +247,8 @@ struct BackupPage: View {
             WideButton("Restore", look: .quiet) { isChoosingFile = true }
                 .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.item]) { result in
                     action.run {
-                        let file = try result.get().imported()
-                        let info = try await vault.core.readBackup(file, keys: vault.keys.open("Read the backup"))
+                        let file = Temporary(try result.get().imported())
+                        let info = try await vault.core.readBackup(file.url, keys: vault.keys.open("Read the backup"))
                         if info.isOpen { opened = Opened(file: file, info: info, phrase: "") } else { locked = file }
                     }
                 }
@@ -259,7 +264,7 @@ struct BackupPage: View {
         .navigationDestination(item: $opened) { RestorePage(file: $0.file, info: $0.info, phrase: $0.phrase) }
         .navigationDestination(item: $locked) { file in
             TypePhrasePage(title: "Its Recovery Phrase") { phrase in
-                let info = try await vault.core.readBackup(file, keys: "", phrase: phrase)
+                let info = try await vault.core.readBackup(file.url, keys: "", phrase: phrase)
                 guard info.isOpen else { throw CoreError(message: "This phrase does not open the backup") }
                 locked = nil
                 opened = Opened(file: file, info: info, phrase: phrase)
@@ -273,7 +278,7 @@ struct BackupPage: View {
 
 /// What a backup brings back, before it does.
 private struct RestorePage: View {
-    let file: URL
+    let file: Temporary
     let info: BackupInfo
     let phrase: String
     @Environment(Vault.self) private var vault
@@ -295,7 +300,7 @@ private struct RestorePage: View {
         .footer {
             WideButton(info.gone == 0 ? "Nothing to Bring Back" : "Bring Back \(info.gone)") {
                 action.run {
-                    try await vault.change("Restore the backup") { try await $0.restoreBackup(file, keys: $1, phrase: phrase) }
+                    try await vault.change("Restore the backup") { try await $0.restoreBackup(file.url, keys: $1, phrase: phrase) }
                     dismiss()
                 }
             }
@@ -304,6 +309,5 @@ private struct RestorePage: View {
         .onPage()
         .acting(action)
         .navigationTitle("Restore").navigationBarTitleDisplayMode(.inline)
-        .onDisappear { file.discard() }
     }
 }

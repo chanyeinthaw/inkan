@@ -52,6 +52,8 @@ struct CodesPlace: View {
         .onDisappear(perform: hide)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in if !Keys.isAsking { hide() } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in hide() }
+        // What was still being read meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in hide() }
         .onChange(of: search) { touches += 1 }
         .task(id: isOpen) { await run() }
         .task(id: touches) {

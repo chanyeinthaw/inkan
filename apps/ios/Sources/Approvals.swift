@@ -110,6 +110,12 @@ private struct RequestCard: View {
     @Environment(Vault.self) private var vault
     @State private var action = Action()
 
+    /// The fields that a read wants, by entry when it is about several.
+    private var asked: String {
+        let ids = request.members ?? []
+        return ids.map { ids.count == 1 ? request.fields(of: $0) : "\(vault.entry($0)?.title ?? "Removed"): \(request.fields(of: $0))" }.joined(separator: "\n")
+    }
+
     var body: some View {
         let members = vault.members(request)
         VStack(alignment: .leading, spacing: 14) {
@@ -128,10 +134,12 @@ private struct RequestCard: View {
                     if request.isGrant {
                         HStack(spacing: 10) {
                             TileStack(entries: members)
-                            Text(request.titles.joined(separator: ", ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                            Text(request.titles.joined(separator: ", ")).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                         }
-                    } else if !request.command.isEmpty {
-                        Text(request.command).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                    } else {
+                        // All that it gives, because it can be allowed from here.
+                        if request.want == .read { Text(asked).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading) }
+                        if !request.command.isEmpty { Text(request.command).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading) }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
@@ -335,7 +343,8 @@ struct MemberRow<End: View>: View {
 }
 
 struct ApproveSheet: View {
-    let request: Request
+    /// The request as it was when the sheet opened.
+    private let opened: Request
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var hours: Int
@@ -345,11 +354,13 @@ struct ApproveSheet: View {
     @State private var values: String?
 
     init(request: Request) {
-        self.request = request
+        opened = request
         hours = request.hours
         selected = Set(request.members ?? [])
     }
 
+    /// As it is now: another device may have answered it.
+    private var request: Request { (vault.requests.waiting + vault.requests.sessions + vault.requests.past).first { $0.id == opened.id } ?? opened }
     private var isWaiting: Bool { request.state == .waiting }
 
     var body: some View {
@@ -371,7 +382,7 @@ struct ApproveSheet: View {
                 if request.want == .write, isWaiting, vault.keys.isHere {
                     Line(label: "New values") { RowButton(values == nil ? "Show Changes" : "Hide Changes", "eye", action: showValues) }
                 }
-                if let values { Text(values).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
+                if let values { Text(values).font(.callout.monospaced()).frame(maxWidth: .infinity, alignment: .leading).padding(16) }
                 if !isWaiting { Line(request.fate, (request.answeredAt ?? request.at).formatted(date: .abbreviated, time: .shortened)) }
             } }
             if isWaiting { answers }

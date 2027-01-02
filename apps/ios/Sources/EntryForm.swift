@@ -28,9 +28,9 @@ struct EntryForm: View {
     let kind: EntryKind
     /// The entry that changes.
     private let id: String?
-    /// The fields as they were, of which only changed ones are saved.
-    private let before: [String: String]
-    private let wasExtras: [Extra]
+    /// The fields as they are in the vault, of which only changed ones are saved.
+    @State private var before: [String: String]
+    @State private var wasExtras: [Extra]
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var fields: [String: String]
@@ -291,9 +291,12 @@ struct EntryForm: View {
         // A renamed or removed field is emptied, and a new or changed one is written.
         for old in wasExtras where !extras.contains(where: { $0.name == old.name }) { changed.append(Value(name: "x:\(old.name)", value: "", kind: "text")) }
         for extra in extras where !extra.name.isEmpty && !wasExtras.contains(extra) { changed.append(Value(name: "x:\(extra.name)", value: extra.value, kind: extra.kind)) }
-        if id == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
+        if id == nil, made == nil { changed.append(Value(name: "kind", value: kind.rawValue)) }
         try await vault.change { core in
-            if made == nil { made = changed.isEmpty ? id : try await core.save(id: id, fields: changed) }
+            if !changed.isEmpty {
+                made = try await core.save(id: made ?? id, fields: changed)
+                (before, wasExtras) = (after, extras)
+            } else if made == nil { made = id }
             while let file = files.first, let made {
                 try await core.addFile(made, picked: file)
                 files.removeFirst()
