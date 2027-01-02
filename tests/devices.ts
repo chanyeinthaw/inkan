@@ -673,7 +673,8 @@ try {
           value,
         })),
       })
-    const [one, other] = [await note('one'), await note('other')]
+    await note('one')
+    const other = await note('other')
     await writeFile(`${home}/plan.txt`, 'the plan')
     const { file } = await solo.call('file.add', {
       id: other.id,
@@ -684,20 +685,24 @@ try {
     const path = `${home}/solo.inkan`
     await solo.call('backup.save', { path })
 
-    const texts = async () => {
+    const textOf = async (id: string) =>
+      (await solo.call('entry.read', { id, names: ['value'], keys: own })).values[0]?.value
+    const texts = async () =>
+      (
+        await Promise.all((await solo.call('entries')).entries.map(({ id }) => textOf(id)))
+      ).toSorted()
+    // Also what came back before.
+    for (const gone of ['one', 'other', 'other', 'one', 'other']) {
       const { entries } = await solo.call('entries')
-      const read = ({ id }: Entry) =>
-        solo
-          .call('entry.read', { id, names: ['value'], keys: own })
-          .then(got => got.values[0]?.value)
-      return new Set(await Promise.all(entries.map(read)))
-    }
-    for (const { id } of [one, other]) {
+      const found = await Promise.all(
+        entries.map(async ({ id }) => ({ id, text: await textOf(id) })),
+      )
+      const id = found.find(({ text }) => text === gone)?.id
       await solo.call('entry.trash', { id })
       await solo.call('entry.erase', { id })
-      assert((await solo.call('backup.restore', { path, keys: own })).count > 0)
+      assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 1)
       assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 0)
-      assert.deepEqual(await texts(), new Set(['one', 'other']))
+      assert.deepEqual(await texts(), ['one', 'other'])
     }
     solo.end()
 

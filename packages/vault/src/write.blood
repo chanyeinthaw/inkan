@@ -280,12 +280,17 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
 
 /// Makes an entry and answers its id. Any device may do this.
 pub fn State.add(mut s: State, me: Me, texts: Vec<Text>) -> str needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    if texts.any({ t => t.field == "kind" && t.text == "key" }) { s.check_keys()? }
     let id = new_id()?
+    s.add_as(me, id, texts)?
+    id
+}
+
+/// The same with an id that nothing in the vault has.
+pub fn State.add_as(mut s: State, me: Me, id: str, texts: Vec<Text>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    if texts.any({ t => t.field == "kind" && t.text == "key" }) { s.check_keys()? }
     let fields: Vec<FirstValue> = []
     for t in texts { fields.push(FirstValue { field: t.field.clone(), value: s.seal(id, id, t)? }) }
     s.write(id, me.device, unbase64(me.sign)?, .Add { at: now(), fields })?
-    id
 }
 
 /// An iPhone from before there were keys shows nothing of a vault that has one.

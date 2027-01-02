@@ -168,15 +168,9 @@ pub fn Backup.compare(b: Backup, s: vault.State) -> Return {
     let out = Return { gone: [], changed: 0 }
     for e in b.state.entries.values() {
         if e.is_trashed() { continue }
-        let .Some(now) = s.entries.get_view(e.id) else {
-            // It may have come back before, as a new entry, which the backup does not have. When fewer came back than were
-            // erased, nobody can tell which, and one too many is better than one too few.
-            let erased = [x.id.clone() for x in b.state.entries.values() if !x.is_trashed() && !s.entries.contains(x.id) && is_alike(x, e)].len()
-            let back = [x.id.clone() for x in s.entries.values() if !x.is_trashed() && !b.state.entries.contains(x.id) && is_alike(x, e)].len()
-            if back < erased { out.gone.push(e.id.clone()) }
-            continue
-        }
+        let .Some(now) = entry_now(s, e.id) else { out.gone.push(e.id.clone()); continue }
         if now.is_trashed() { out.gone.push(e.id.clone()); continue }
+        if now.id != e.id { continue }
         let has_changed = false
         for name in now.fields.keys() { if current_id(now, name) != current_id(e, name) { has_changed = true } }
         if has_changed { out.changed += 1 }
@@ -189,14 +183,32 @@ priv fn current_id(e: vault.Entry, field: str) -> str {
     if f.current() is .Some(v) { v.id.clone() } else { "" }
 }
 
-priv fn is_alike(a: vault.Entry, b: vault.Entry) -> bool { !["kind", "title", "username", "urls"].any({ f => a.open(f) != b.open(f) }) }
+/// An entry as it is in the vault now, also when it was erased and came back. One that is not in the trash comes first,
+/// because two devices can have brought it back.
+priv fn entry_now(s: vault.State, id: str) -> Option<vault.Entry> {
+    if s.entries.get_cloned(id) is .Some(e) { return .Some(e) }
+    let found: Option<vault.Entry> = .None
+    for device in s.devices.keys() {
+        let next = next_id(id, device)
+        if !s.entries.contains(next) && !s.erased.contains(next) { continue }
+        if entry_now(s, next) is .Some(e) {
+            if !e.is_trashed() { return .Some(e) }
+            found = .Some(e)
+        }
+    }
+    found
+}
+
+/// An erased id cannot be used again. The one that the entry gets when a device brings it back follows from it, so that
+/// everyone can tell that it did. No two devices make the same.
+priv fn next_id(id: str, device: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("restored|$id|$device"))[0..16]) }
 
 /// Brings them back. Those that were erased become new entries, for which the values are encrypted again.
 pub fn Backup.restore(b: Backup, mut s: vault.State, me: vault.Me) -> u64 needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let gone = b.compare(s).gone
     let _ = b.keep_files()?
     for id in gone {
-        if s.entries.contains(id) { s.set_trashed(me, id, false)?; continue }
+        if entry_now(s, id) is .Some(now) { s.set_trashed(me, now.id, false)?; continue }
         let .Some(e) = b.state.entries.get_cloned(id) else { continue }
         let texts: Vec<vault.Text> = []
         for name in e.fields.keys() {
@@ -209,7 +221,9 @@ pub fn Backup.restore(b: Backup, mut s: vault.State, me: vault.Me) -> u64 needs 
                 if !open.is_empty() { texts.push(if vault.is_open_field(name) { vault.Text { field: name.clone(), text: open } } else { vault.Text { field: name.clone(), text: "", open: .Some(open) } }) }
             } else { texts.push(vault.Text { field: name.clone(), text: b.state.reveal(.Some(b.keys.clone()), id, name, .None)?, open: v.value.open.clone() }) }
         }
-        let _ = s.add(me, texts)?
+        let new = next_id(id, me.device)
+        while s.erased.contains(new) { new = next_id(new, me.device) }
+        s.add_as(me, new, texts)?
     }
     gone.len()
 }
