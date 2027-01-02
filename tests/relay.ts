@@ -269,6 +269,7 @@ try {
     await a.next('there')
     const b = device(room, id)
     await a.next(`came ${id}`)
+    await b.next(`there ${a.id}`)
     const wrong = shutOut(newId(), a.id)
     b.send(wrong)
     assert.equal(await b.closed, 4009)
