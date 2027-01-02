@@ -156,9 +156,11 @@ struct InviteSheet: View {
 
     var body: some View {
         FittedSheet {
-            Text("Scan on the New Device").font(.title3.weight(.semibold))
+            Text("Add a Device").font(.title3.weight(.semibold))
             QRCode(text: link).frame(width: 232, height: 232).padding(16)
                 .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge, lineWidth: .hairline) }
+            Text("On the new iPhone, open Inkan, tap Join a Vault and scan this. For a Mac or another computer, copy the link.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
             HStack(spacing: 10) {
                 WideButton("Cancel", look: .quiet) { close() }
                 WideButton("Copy Link", icon: "link") {

@@ -227,6 +227,9 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
             } else if peers.joining_progress()? is .Some(progress) { tell(d, .Getting { progress }) }
         },
         .Forget => {
+            let s = vault.load()?
+            // Leaving a vault that this Mac still opens is for its owner alone.
+            if sync.me()? is .Some(me) && !peers.is_joining()? && s.devices.get_view(me.device) is .Some(mine) && !mine.is_removed { let _ = Enclave.open("leave this vault")? }
             sync.forget()?
             Enclave.forget()?
             wrote(d, vault.State.new())?

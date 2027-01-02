@@ -77,6 +77,13 @@ pub fn settings_update(mut s: App, m: SettingsMsg) {
     }
 }
 
+/// What is lost when this Mac forgets the vault.
+pub fn leaving_loses(s: App) -> str {
+    if !s.state.devices.values().any({ d => d.is_approver && !d.is_removed && d.id != s.me }) { return "No other device can open this vault. Without a backup and your recovery phrase, everything in it is gone." }
+    let n = unsent_count(s)
+    "${if n == 0 { "" } else if n == 1 { "1 entry is only on this Mac and will be gone. " } else { "$n entries are only on this Mac and will be gone. " }}Your entries stay on your other devices. Remove this Mac there too."
+}
+
 pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     page_body(mut v) { mut v =>
@@ -107,6 +114,12 @@ pub fn settings_draw(s: App, mut v: ui.View<Msg>) {
                 row(k, mut v, "channel", false) { mut v =>
                     line_fill(mut v, "n", "Channel", 13.0, SANS, k.ink)
                     v.row("pick", ui.Box { w: px(150.0) }) { mut v => segments(k, mut v, "s", ["Stable", "Latest"], if s.settings.is_stable { 0 } else { 1 }, |i| .Settings { m: .Channel { is_stable: i == 0 } }) }
+                }
+            }
+            card(k, mut v, "leave") { mut v =>
+                row(k, mut v, "r", true) { mut v =>
+                    line_fill(mut v, "n", "This Mac", 13.0, SANS, k.ink)
+                    button(k, mut v, "go", "Leave Vault", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .Forget })
                 }
             }
         }

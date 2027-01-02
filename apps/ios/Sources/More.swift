@@ -104,6 +104,15 @@ struct UnattendedPage: View {
 struct SettingsPage: View {
     @Environment(Vault.self) private var vault
     @State private var isChanging = false
+    @State private var isLeaving = false
+    @State private var action = Action()
+
+    /// What is lost when this iPhone forgets the vault.
+    private var loss: String {
+        if !vault.devices.contains(where: { $0.isApprover && !$0.isThis }) { return "No other device can open this vault. Without a backup and your recovery phrase, everything in it is gone." }
+        let stays = "Your entries stay on your other devices. Remove this iPhone there too."
+        return vault.unsent == 0 ? stays : "\(vault.unsent == 1 ? "1 entry is" : "\(vault.unsent) entries are") only on this iPhone and will be gone. \(stays)"
+    }
 
     var body: some View {
         CardPage {
@@ -127,9 +136,20 @@ struct SettingsPage: View {
                     ShareLink(item: vault.core.log) { Line(label: "Share Log") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
                 }
             }
+            Card { Button { isLeaving = true } label: { Line(label: "Leave Vault") {}.foregroundStyle(Color.seal) }.buttonStyle(.plain) }
         }
         .onPage()
         .navigationTitle("Settings")
+        .acting(action)
+        .alert("Leave this vault?", isPresented: $isLeaving) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave", role: .destructive) {
+                action.run {
+                    if vault.keys.isHere { _ = try await vault.keys.open("Leave this vault") }
+                    try await vault.startAgain()
+                }
+            }
+        } message: { Text(loss) }
         .sheet(isPresented: $isChanging) {
             NavigationStack {
                 PhrasePage { phrase in

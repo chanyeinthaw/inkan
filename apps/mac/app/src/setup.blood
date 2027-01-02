@@ -395,5 +395,6 @@ priv fn qr_draw(s: App, mut v: ui.View<Msg>) {
     v.col("qr", ui.Box { w: .Fill, align: .Center }) { mut v =>
         let st = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(0xffffff)), border: .Some(s.look.edge), border_w: 1.0 })
         v.col("paper", ui.Box { style: st, w: px(236.0), h: px(236.0), pad: pad_xy(14.0, 14.0) }) { mut v => if !q.is_none() { v.image("code", ui.Size { w: 208.0, h: 208.0 }, q) } }
+        v.col("how", ui.Box { w: px(310.0), pad: pad(0.0, 14.0, 0.0, 0.0) }) { mut v => paragraph(mut v, "t", "On the new iPhone, open Inkan, tap Join a Vault and scan this. For another Mac or a computer, copy the link.", 13.0, SANS, s.look.dim) }
     }
 }

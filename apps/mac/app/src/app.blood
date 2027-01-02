@@ -599,7 +599,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id, frees } => ("Remove ${device_name(s, id)}?", if frees && s.net.can_free(id) { "Free Place" } else { "Remove" }),
-        .Forget => ("Forget this vault on this Mac?", "Forget"),
+        .Forget => ("Leave this vault?", "Leave"),
     }
     let shade = v.style(ui.Style { bg: .Some(k.veil), overlay: true })
     v.stack("confirm", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
@@ -611,6 +611,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
                 v.on_click(.Ignore)
                 paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
                 if what is .RemoveDevice { id, frees } { remove_ways(s, mut v, id, frees) }
+                if what is .Forget { paragraph(mut v, "loss", leaving_loses(s), 13.0, SANS, k.dim) }
                 v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
                     button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)
                     button(k, mut v, "yes", yes, 0, if yes == "Free Place" { .Go } else { .Danger }, .Fill, true, .Confirmed)
