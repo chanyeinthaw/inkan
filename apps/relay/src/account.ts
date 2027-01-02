@@ -34,6 +34,16 @@ export default class Account extends Cloudflare.DurableObject<Account>()(
         } satisfies Kept)
         return room
       }),
+
+      /** The devices that have a place in its room. */
+      places: Effect.fn(function* () {
+        const mine = yield* state.storage.get<Kept>(KEPT)
+        return mine ? yield* rooms.getByName(mine.room).places() : { most: 0, in: [] }
+      }),
+      free: Effect.fn(function* (device: string) {
+        const mine = yield* state.storage.get<Kept>(KEPT)
+        if (mine) yield* rooms.getByName(mine.room).free(device)
+      }),
     })
   }),
 ) {}

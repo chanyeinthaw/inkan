@@ -87,6 +87,8 @@ pub fn Room.hear(mut r: Room, conn: u64, f: [u8], now: i64) -> Vec<Do> {
             let _ = r.out.insert(device.clone())
             if r.here.get_cloned(device) is .Some(x) { for d in r.ends(x.conn, SHUT_OUT) { out.push(d.clone()) } }
         },
+        // This room has places for all.
+        .About | .Free { .. } => {},
         .Bad => return r.ends(conn, BAD_FRAME),
     }
     out

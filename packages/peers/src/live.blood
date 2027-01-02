@@ -17,6 +17,9 @@ priv struct Route {
     priv is_open: bool = false
     priv there: Set<str> = Set.new()
     priv places: Option<Places> = .None
+    /// The devices that have a place, and whether the relay heard in this connection what this one is.
+    priv placed: Vec<str> = []
+    priv is_known: bool = false
     priv tries: u64 = 0
     priv next_at: i64 = 0
     /// Why the last connection ended, and until when the relay wants to get nothing.
@@ -36,15 +39,18 @@ pub struct Live {
     priv told: Option<Standing> = .None
 }
 
-/// How a device stands with its relay. `why` says why there is no connection, as `relay.Event.Ended` does.
+/// How a device stands with its relay. `placed` are the devices that have a place where there are only so many. `why` says why there is no connection, as `relay.Event.Ended` does.
 @derive(Eq, std.Json)
-pub struct Standing { pub url: str = "", pub is_connected: bool = false, pub why: u32 = 0, pub there: Vec<str> = [], pub places: Option<Places> = .None, pub moving: Option<Moving> = .None }
+pub struct Standing { pub url: str = "", pub is_connected: bool = false, pub why: u32 = 0, pub there: Vec<str> = [], pub places: Option<Places> = .None, pub placed: Vec<str> = [], pub moving: Option<Moving> = .None }
 
 /// How many devices have a place at a relay that has only so many.
 @derive(Copy, Eq, std.Json)
 pub struct Places { pub taken: u64, pub most: u64 }
 
 pub fn Standing.is_full(s: Standing) -> bool { match s.places { .Some(p) => p.taken >= p.most, .None => false } }
+
+/// Whether the owner can free a device's place. One that is there would take it again at once.
+pub fn Standing.can_free(s: Standing, device: str) -> bool { s.is_connected && s.placed.contains(device) && !s.there.contains(device) }
 
 /// A change of the relay: where the others still are, and how many are on the new one.
 @derive(Eq, std.Json)
@@ -103,7 +109,7 @@ pub fn Live.standing(l: Live) -> Standing needs { vault.Log } fails { vault.Prob
         // The old relay may stay longer for a link, which is nothing to wait for.
         if done < all.len() { moving = .Some(Moving { from: l.routes[1].way.url.clone(), done: done + 1, total: all.len() + 1 }) }
     }
-    Standing { url: r.way.url.clone(), is_connected: r.is_open, why: r.why, there, places: r.places, moving }
+    Standing { url: r.way.url.clone(), is_connected: r.is_open, why: r.why, there, places: r.places, placed: r.placed.clone(), moving }
 }
 
 /// Whether there is a relay from before.
@@ -120,7 +126,7 @@ pub fn Standing.problem(s: Standing) -> str {
     if s.url.is_empty() { return "No relay yet" }
     match s.why {
         relay.SHUT_OUT => "This device was removed",
-        relay.FULL => "The relay has no room for another device",
+        relay.FULL => "All places at the relay are taken",
         relay.REPLACED => "This device is connected twice",
         relay.BAD_PASS | 401 | 403 | 404 => "The relay does not let this device in",
         _ => "Cannot reach ${s.url.replace("https://", "").replace("http://", "")}",
@@ -173,6 +179,7 @@ pub fn Live.take(mut l: Live, e: relay.Event) needs { crypto.Crypto, relay.Lines
     if follow(l.peer.state, l.peer.me)? { l.change_routes()? }
     l.end_move()?
     l.shut_out()?
+    l.free_places()?
     if l.is_removed() { return l.close() }
     l.flush()
     l.connect()
@@ -204,8 +211,21 @@ priv fn Live.hear(mut l: Live, i: u64, data: [u8]) -> Vec<Out> needs { crypto.Cr
         .Left { device } => l.left(i, device)?,
         .Slow { ms } => { l.routes[i].held_until = vault.now() + std.num.min(ms.to_i64(), MOST_MS); [] },
         .Places { taken, most } => { l.routes[i].places = .Some(Places { taken, most }); [] },
+        .Placed { devices } => {
+            l.routes[i].placed = devices.clone()
+            if !l.routes[i].is_known { l.say_what_it_is(i)? }
+            []
+        },
         .Bad => [],
     }
+}
+
+/// Tells a relay whose owner sees a list of the devices what this one is.
+priv fn Live.say_what_it_is(mut l: Live, i: u64) needs { vault.Log } fails { vault.Problem } {
+    let me = l.peer.me.device
+    let (kind, sign): (str, Vec<u8>) = if l.peer.state.devices.get_view(me) is .Some(d) { (d.kind.clone(), d.sign.clone()) } else if joining_as()? is .Some(who) { (who.kind.clone(), vault.unbase64(who.sign)?) } else { return }
+    l.routes[i].is_known = true
+    l.routes[i].waiting.push(relay.about_frame(me, kind, std.crypto.sha256(sign)[0..4]))
 }
 
 /// Also one that was there comes again, because what was on its way to it is lost.
@@ -231,7 +251,7 @@ priv fn Live.ended(mut l: Live, i: u64, why: u32) -> Vec<Out> needs { crypto.Cry
     // What the relay refuses it will refuse again soon.
     let is_refused = why == relay.REPLACED || why == relay.SHUT_OUT || why == relay.FULL || why == relay.BAD_PASS || (why >= 400 && why < 500)
     let pause = if is_refused || r.tries > 6 { MOST_MS } else { std.num.min(FIRST_MS << r.tries.to_i64(), MOST_MS) }
-    l.routes[i] = Route { way: r.way, places: r.places, tries: r.tries + 1, next_at: vault.now() + pause, why }
+    l.routes[i] = Route { way: r.way, places: r.places, placed: r.placed, tries: r.tries + 1, next_at: vault.now() + pause, why }
     out
 }
 
@@ -296,6 +316,25 @@ priv fn Live.shut_out(mut l: Live) needs { sync.Desk, vault.Log, std.sys.Clock }
     if new.is_empty() { return }
     for id in new { l.routes[0].waiting.push(relay.shut_out_frame(id, relay.proof_of(vault.unbase64(r.key)?, id))) }
     vault.Log.set_note(key, std.text.join(gone, " "))?
+}
+
+/// Note of the devices whose places the owner wants to free.
+priv const FREE: str = "free places"
+
+/// Frees the place of a device at the relay. It stays in the vault, and takes a place again when it comes back and there is
+/// one.
+pub fn free_place(device: str) needs { relay.Lines, vault.Log } fails { vault.Problem } {
+    vault.Log.set_note(FREE, "${vault.Log.note(FREE)? ?? ""} $device")?
+    relay.Lines.poke()
+}
+
+priv fn Live.free_places(mut l: Live) needs { vault.Log } fails { vault.Problem } {
+    let all = [id.clone() for id in (vault.Log.note(FREE)? ?? "").split(" ") if !id.is_empty()]
+    if all.is_empty() || l.routes.is_empty() || !l.routes[0].is_open { return }
+    let .Some(r) = room()? else { return }
+    if r.room != l.routes[0].way.room { return }
+    for id in all { l.routes[0].waiting.push(relay.free_frame(id, relay.freeing_of(vault.unbase64(r.key)?, id))) }
+    vault.Log.set_note(FREE, "")?
 }
 
 // ---- When others were there ----

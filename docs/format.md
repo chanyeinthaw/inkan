@@ -151,7 +151,8 @@ A relay has rooms, and a vault uses one. The relay has one secret, from which ev
 ```
 room key = HMAC-SHA256(relay secret, "room|<room>")
 pass     = HMAC-SHA256(room key, "pass|<device>")
-proof    = HMAC-SHA256(room key, "out|<device>")
+proof    = HMAC-SHA256(room key, "out|<device>")       # to shut a device out
+           HMAC-SHA256(room key, "free|<device>")      # to free its place
 ```
 
 Approvers have the room's key, and every other device only its own pass. A device opens a WebSocket to `<relay>/v1/<room>/<device>` and asks for the protocols `inkan` and its pass in base64url. The relay checks the pass before it wakes the room.
@@ -162,6 +163,8 @@ Every frame is a binary message of up to 1 MiB: a byte that says what it is, the
 | --- | --- |
 | `1` device, bytes | Passes the bytes to that device, or to nobody when it is not there |
 | `2` device, proof | Shuts that device out for good, and frees its place |
+| `3` itself, kind, mark | Once it heard `7`: a byte for its kind, which is 1 for `mac`, 2 `iphone`, 3 `cli` and 4 `extension`, and the 4 bytes of its fingerprint |
+| `4` device, proof | Frees the place of a device that is not there. It may take one again |
 
 | From the relay | |
 | --- | --- |
@@ -171,14 +174,17 @@ Every frame is a binary message of up to 1 MiB: a byte that says what it is, the
 | `4` device | That device left |
 | `5` milliseconds | Too fast: wait that long |
 | `6` taken, most | How many devices have a place, where there are only so many |
+| `7` devices | Those that have one. Follows `6` |
 
 A device may send 500 frames at full speed and then one a second. The relay ends a connection with 4000 when the same device connected again, 4001 for a wrong pass or a closed room, 4003 when the device was shut out, 4005 when all places are taken, 4008 when it sent too fast and 4009 for a frame that no device sends.
 
-A relay stores for each room the ids of the devices that were shut out, and where places are limited those that have one. Inkan's relay also stores for each account its room, the SHA-256 of the vault's id, the plan and when it was made. An account has one room for one vault.
+A relay stores for each room the ids of the devices that were shut out. Where places are limited, it also stores of each device that has one its id, kind, fingerprint and when it was there last. Inkan's relay also stores for each account its room, the SHA-256 of the vault's id, the plan and when it was made. An account has one room for one vault.
 
 ### Inkan's relay
 
 The app opens `<relay>/connect#<state>/<SHA-256 of the vault's id, hex>/<secret>`, where `state` is 16 random bytes in hex and `secret` 32 in base64url. The browser does not send what follows the `#`. After the sign-in the page opens `inkan://connect/<state>/<room>/<room key XOR secret, hex>/<email>`. The key is covered because another app may listen to `inkan://` too.
+
+At `<relay>/account` the owner signs in the same way, sees the devices that have a place, and frees the place of one that is not there. So a new device gets in when all places are taken by lost ones. That is less than shutting one out: an email alone must not be enough to lock devices out.
 
 ### Another relay
 

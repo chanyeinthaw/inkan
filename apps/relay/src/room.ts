@@ -1,6 +1,6 @@
 /**
  * One room: who is there, and what goes to whom. It sleeps between messages, so what it has to remember of a connection
- * is with the connection. Of a vault it stores nothing, and of devices only their random ids. `packages/relay/src/room.blood` has the same rules.
+ * is with the connection. Of a vault it stores nothing, and of devices what `Place` has. `packages/relay/src/room.blood` has the same rules.
  */
 import * as Cloudflare from '@alchemy.run/cloudflare'
 import { Effect, Schema } from 'effect'
@@ -20,18 +20,41 @@ const Member = Schema.Struct({
 type Member = typeof Member.Type
 
 /**
- * All that a room stores. `in` are the devices that have a place, in a room with a limit: they keep it while they are away,
- * until they are shut out. `most` is how many places there are, or 0 for any number, as on somebody's own relay. A closed
+ * A device that has a place. `kind` and `mark`, its fingerprint in hex, are what it said of itself, for the owner to know it
+ * by. `seenAt` is when it was there last.
+ */
+export type Place = Readonly<{
+  id: string
+  kind: (typeof Frames.KINDS)[number]
+  mark: string
+  seenAt: number
+}>
+
+/**
+ * All that a room stores. `in` are those with a place, in a room with a limit: they keep it while they are away, until they
+ * are shut out or the owner frees it. `most` is how many places there are, or 0 for any number, as on somebody's own relay. A closed
  * room belongs to nobody anymore.
  */
 type Kept = Readonly<{
-  in: ReadonlyArray<string>
+  in: ReadonlyArray<Place>
   out: ReadonlyArray<string>
   most: number
   isClosed: boolean
 }>
 const KEPT = 'room'
 const NEW: Kept = { in: [], out: [], most: 0, isClosed: false }
+
+const placeOf = (id: string): Place => ({ id, kind: '', mark: '', seenAt: Date.now() })
+const idsOf = (places: ReadonlyArray<Place>) => places.map(place => place.id)
+/** The places with `change` made to the one of a device. */
+const changed = (
+  places: ReadonlyArray<Place>,
+  device: string,
+  change: Partial<Place>,
+): ReadonlyArray<Place> =>
+  places.map(place => (place.id === device ? Object.assign({}, place, change) : place))
+/** The first rooms stored only ids. */
+type First = Omit<Kept, 'in'> & Readonly<{ in: ReadonlyArray<string | Place> }>
 
 const refilled = (member: Member, now: number) =>
   Math.min(Frames.BURST * 1000, member.budget + Math.max(now - member.at, 0))
@@ -50,19 +73,27 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       let known: Kept | undefined
       /** Read once each time that the room wakes, and only when somebody comes or is shut out. */
       const kept = Effect.gen(function* () {
-        return (known ??= (yield* state.storage.get<Kept>(KEPT)) ?? NEW)
+        if (known) return known
+        const stored = (yield* state.storage.get<First>(KEPT)) ?? NEW
+        return (known = {
+          ...stored,
+          in: stored.in.map(one => (typeof one === 'string' ? placeOf(one) : one)),
+        })
       })
       const keep = Effect.fn(function* (change: Partial<Kept>) {
         known = { ...(yield* kept), ...change }
         yield* state.storage.put(KEPT, known)
       })
 
-      /** Tells everyone how many places are taken. */
+      /** Tells everyone which places are taken. */
       const tellPlaces = Effect.gen(function* () {
         const { in: inside, most } = yield* kept
         if (most === 0) return
         for (const socket of yield* state.getWebSockets())
-          if (memberOf(socket)) yield* socket.send(Frames.places(inside.length, most))
+          if (memberOf(socket)) {
+            yield* socket.send(Frames.places(inside.length, most))
+            yield* socket.send(Frames.placed(idsOf(inside)))
+          }
       })
 
       /** Everyone else who is there. */
@@ -82,6 +113,18 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         if (!member) return
         for (const other of yield* others(member.device))
           yield* other.socket.send(Frames.left(member.device))
+        const { in: inside } = yield* kept
+        if (inside.some(place => place.id === member.device))
+          yield* keep({ in: changed(inside, member.device, { seenAt: Date.now() }) })
+      })
+
+      /** Takes the place of a device that is not there. It may come back while there is one. */
+      const free = Effect.fn(function* (device: string) {
+        const { in: inside } = yield* kept
+        const isThere = (yield* state.getWebSockets(device)).some(memberOf)
+        if (isThere || !inside.some(place => place.id === device)) return
+        yield* keep({ in: inside.filter(place => place.id !== device) })
+        yield* tellPlaces
       })
 
       return {
@@ -94,6 +137,18 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           yield* keep({ isClosed: true })
           for (const socket of yield* state.getWebSockets()) yield* end(socket, Frames.Why.badPass)
         }),
+        /** For the account's page. */
+        places: Effect.fn(function* () {
+          const { in: inside, most } = yield* kept
+          const there = new Set(
+            (yield* state.getWebSockets()).flatMap(s => memberOf(s)?.device ?? []),
+          )
+          return {
+            most,
+            in: inside.map(place => Object.assign({ isOnline: there.has(place.id) }, place)),
+          }
+        }),
+        free,
 
         fetch: Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest
@@ -110,7 +165,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             'sec-websocket-protocol',
             PROTOCOL,
           )
-          const isNew = most > 0 && !inside.includes(device)
+          const isNew = most > 0 && !idsOf(inside).includes(device)
           const refused = isClosed
             ? Frames.Why.badPass
             : out.includes(device)
@@ -122,7 +177,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             yield* socket.close(refused, '')
             return response
           }
-          if (isNew) yield* keep({ in: [...inside, device] })
+          if (isNew) yield* keep({ in: [...inside, placeOf(device)] })
           let budget = Frames.BURST * 1000
           const old = before.flatMap(other => memberOf(other) ?? [])[0]
           if (old) {
@@ -144,7 +199,10 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           // The others hear it also of one that takes its own place, because what was on its way to it is lost.
           for (const other of there) yield* other.socket.send(Frames.came(device))
           if (isNew) yield* tellPlaces
-          else if (most > 0) yield* socket.send(Frames.places(inside.length, most))
+          else if (most > 0) {
+            yield* socket.send(Frames.places(inside.length, most))
+            yield* socket.send(Frames.placed(idsOf(inside)))
+          }
           return response
         }),
 
@@ -175,18 +233,27 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
               if (memberOf(to)) yield* to.send(Frames.from(member.device, said.data))
             return
           }
-          const key = yield* Effect.promise(() => keyOf(secret, member.room))
-          if (!(yield* Effect.promise(() => isProof(key, said.device, said.proof))))
-            return yield* end(socket, Frames.Why.badFrame)
           const { in: inside, out } = yield* kept
+          if (said.kind === 'about') {
+            const { device, is: kind, mark } = said
+            const mine = inside.find(place => place.id === device)
+            if (device !== member.device || !mine) return
+            if (mine.kind === kind && mine.mark === mark) return
+            return yield* keep({ in: changed(inside, device, { kind, mark }) })
+          }
+          const key = yield* Effect.promise(() => keyOf(secret, member.room))
+          const what = said.kind === 'free' ? 'free' : 'out'
+          if (!(yield* Effect.promise(() => isProof(key, what, said.device, said.proof))))
+            return yield* end(socket, Frames.Why.badFrame)
+          if (said.kind === 'free') return yield* free(said.device)
           if (!out.includes(said.device))
             yield* keep({
-              in: inside.filter(device => device !== said.device),
+              in: inside.filter(place => place.id !== said.device),
               out: [...out, said.device],
             })
           for (const other of yield* state.getWebSockets(said.device))
             yield* end(other, Frames.Why.shutOut)
-          if (inside.includes(said.device)) yield* tellPlaces
+          if (idsOf(inside).includes(said.device)) yield* tellPlaces
         }),
 
         webSocketClose: Effect.fn(function* (socket: Cloudflare.WebSocket) {

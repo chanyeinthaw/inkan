@@ -177,6 +177,9 @@ final class Vault {
 
     func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
 
+    /// Whether a device's place at the relay can be freed. One that is online would take it again at once.
+    func canFree(_ device: Device) -> Bool { standing.isConnected && standing.placed.contains(device.id) && !isOnline(device) }
+
     /// Does not let a device in.
     func refuse(_ guest: Guest) async throws {
         try await core.refuse(guest.device)

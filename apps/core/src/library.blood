@@ -55,6 +55,7 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, host.Ff
                     "backup.restore" => encode(restore_backup(read(input)?)?),
                     "relay.look" => provide { host.Http } { encode(look_at_token(read(input)?)?) },
                     "relay.wake" => { peers.wake()?; encode(Nothing {}) },
+                    "relay.free" => { peers.free_place(read<OfDevice>(input)?.device)?; encode(Nothing {}) },
                     "relay.is_there" => provide { host.Http } { let at = read<RelayAt>(input)?; encode(IsThere { is_there: cloudflare.is_there(at.url) }) },
                     "relay.make" => provide { host.Http } { encode(make_relay(read(input)?)?) },
                     "health" => provide { host.Strength } { encode(check_health(read(input)?)?) },

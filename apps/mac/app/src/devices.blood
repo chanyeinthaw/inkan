@@ -105,7 +105,29 @@ priv fn device_row(s: App, mut v: ui.View<Msg>, d: vault.Device, is_first: bool)
     if is_me { return }
     row(k, mut v, "${d.id}-remove", false) { mut v =>
         grow(mut v, "g")
-        button(k, mut v, "b", "Remove", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } })
+        button(k, mut v, "b", "Remove…", 0, .Danger, .Hug, !is_busy(s), .Ask { what: .RemoveDevice { id: d.id.clone() } })
+    }
+}
+
+/// The two ways to remove a device, each with what it does.
+pub fn remove_draw(s: App, mut v: ui.View<Msg>, id: str) {
+    let k = s.look
+    paragraph(mut v, "t", "Remove ${device_name(s, id)}?", 14.5, SEMIBOLD, k.ink)
+    card(k, mut v, "ways") { mut v =>
+        if s.net.can_free(id) { way_row(s, mut v, "free", true, "Free Its Place", "It stays in your vault, and connects again when a place is free.", .No, .FreePlace { id: id.clone() }) }
+        way_row(s, mut v, "remove", !s.net.can_free(id), "Remove from Vault", "For a lost device, or one that you gave away. It gets nothing new, and needs a new link to come back.", .Danger, .Confirmed)
+    }
+    v.row("acts", ui.Box { w: .Fill, justify: .End }) { mut v => button(k, mut v, "no", "Cancel", 0, .No, .Hug, true, .Unask) }
+}
+
+priv fn way_row(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, what: str, look: ButtonKind, move m: Msg) {
+    let k = s.look
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        rule(k, mut v, is_first)
+        v.col("in", ui.Box { w: .Fill, gap: 10.0, pad: pad_xy(14.0, 13.0) }) { mut v =>
+            paragraph(mut v, "what", what, 13.0, SANS, k.dim)
+            button(k, mut v, "go", name, 0, look, .Fill, !is_busy(s), move m)
+        }
     }
 }
 
@@ -119,7 +141,12 @@ priv fn relay_rows(s: App, mut v: ui.View<Msg>) {
         small_button(k, mut v, "go", if is_on { "Change" } else { "Connect" }, .Setup { m: .Open { to: .Reach } })
     }
     if !is_on { return }
-    if !at.is_connected && at.why != 0 { row(k, mut v, "why", false) { mut v => line_fill(mut v, "t", at.problem(), 13.0, SANS, k.wait) } }
+    if !at.is_connected && at.why != 0 {
+        row(k, mut v, "why", false) { mut v =>
+            line_fill(mut v, "t", at.problem(), 13.0, SANS, k.wait)
+            if at.why == relay.FULL && at.url == peers.INKAN { small_button(k, mut v, "free", "Free a Place", .OpenUrl { url: peers.ACCOUNT }) }
+        }
+    }
     if at.url == peers.INKAN && !s.account.is_empty() { fact(k, mut v, "account", false, "Account", s.account, SANS) }
     if at.places.is_some() { fact(k, mut v, "devices", false, "Devices", places_text(s), SANS) }
     if at.moving is .Some(m) { fact(k, mut v, "moving", false, "Moving from", "${relay_name(m.from)} · ${m.done} of ${m.total}", SANS) }

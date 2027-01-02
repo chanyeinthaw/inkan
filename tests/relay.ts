@@ -19,6 +19,17 @@ const send = (to: string, data: string | Buffer) =>
 const shutOut = (room: string, id: string) =>
   Buffer.concat([Buffer.from([2]), Buffer.from(id, 'hex'), mac(keyOf(room), `out|${id}`)])
 
+const free = (room: string, id: string) =>
+  Buffer.concat([Buffer.from([4]), Buffer.from(id, 'hex'), mac(keyOf(room), `free|${id}`)])
+/** What an iPhone with this fingerprint says of itself. */
+const iphone = (id: string, mark: string) =>
+  Buffer.concat([
+    Buffer.from([3]),
+    Buffer.from(id, 'hex'),
+    Buffer.from([2]),
+    Buffer.from(mark, 'hex'),
+  ])
+
 /** A frame as the words of it. */
 function words(frame: Buffer): string {
   const ids = (from: number) =>
@@ -36,6 +47,8 @@ function words(frame: Buffer): string {
       return `slow ${frame.readUInt32LE(1)}`
     case 6:
       return `places ${frame.readUInt32LE(1)} of ${frame.readUInt32LE(5)}`
+    case 7:
+      return `placed ${ids(1)}`
     default:
       return `unknown ${frame[0]}`
   }
@@ -75,6 +88,14 @@ async function claim(token: string, vault: string, replaces = false) {
   return got
 }
 
+/** What the account's page asks. */
+const asks = (token: string, path: string, body: object = {}) =>
+  fetch(`${url}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, origin: url, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
 async function newRoom(user = newId(), vault = newId()) {
   const got = await claim(tokenOf(user), vault)
   assert(typeof got === 'object')
@@ -87,6 +108,7 @@ function device(room: string, id: string, pass = passOf(room, id)) {
   socket.binaryType = 'arraybuffer'
   const heard: Array<string> = []
   const places: Array<string> = []
+  const placed: Array<string> = []
   let why = 0
   const closed = new Promise<number>(resolve => {
     socket.addEventListener('close', ({ code }) => resolve((why = code)))
@@ -94,6 +116,7 @@ function device(room: string, id: string, pass = passOf(room, id)) {
   socket.addEventListener('message', ({ data }) => {
     const said = typeof data === 'string' ? data : words(Buffer.from(data))
     if (said.startsWith('places')) places.push(said)
+    else if (said.startsWith('placed')) placed.push(said)
     else heard.push(said)
   })
   socket.addEventListener('error', () => {})
@@ -110,6 +133,7 @@ function device(room: string, id: string, pass = passOf(room, id)) {
     socket,
     heard,
     places,
+    placed,
     next,
     closed,
     send: (frame: Buffer) => socket.send(new Uint8Array(frame)),
@@ -230,6 +254,66 @@ try {
       second.places,
       [2, 3, 4, 5, 4, 5].map(taken => `places ${taken} of ${MOST}`),
     )
+  })
+
+  step('the owner sees who has a place, and frees one', async () => {
+    if (process.env.RELAY_URL) return
+    const user = newId()
+    const room = await newRoom(user)
+    const all = async () => {
+      const reply = await asks(tokenOf(user), '/places')
+      const said: {
+        most: number
+        in: Array<{ id: string; kind: string; mark: string; seenAt: number; isOnline: boolean }>
+      } = await reply.json()
+      assert.equal(said.most, MOST)
+      return said.in
+    }
+    assert.deepEqual(await all(), [])
+    const [a, b] = [device(room, newId()), device(room, newId())]
+    await a.next(`came ${b.id}`).catch(() => b.next(`came ${a.id}`))
+    await quiet()
+    b.send(iphone(b.id, 'd9d45686'))
+    // It says nothing of another one.
+    b.send(iphone(a.id, '00000000'))
+    await quiet()
+    const of = async (id: string) => (await all()).find(one => one.id === id)
+    const phone = await of(b.id)
+    assert.deepEqual([phone?.kind, phone?.mark, phone?.isOnline], ['iphone', 'd9d45686', true])
+    assert.equal((await of(a.id))?.kind, '')
+    // One that is there keeps its place.
+    a.send(free(room, b.id))
+    await asks(tokenOf(user), '/free', { device: b.id })
+    await quiet()
+    assert.equal((await all()).length, 2)
+    b.socket.close()
+    await a.next(`left ${b.id}`)
+    const before = await of(b.id)
+    assert(before && !before.isOnline && Date.now() - before.seenAt < 5000)
+
+    // Another account's page cannot do it, and nobody can without signing in.
+    await asks(tokenOf(newId()), '/free', { device: b.id })
+    assert.equal((await asks('x', '/free', { device: b.id })).status, 401)
+    assert.equal((await asks('x', '/places')).status, 401)
+    assert.equal((await asks(tokenOf(user), '/free', { device: 'x' })).status, 400)
+    assert.equal((await all()).length, 2)
+    assert.equal((await asks(tokenOf(user), '/free', { device: b.id })).status, 204)
+    assert.deepEqual(
+      (await all()).map(one => one.id),
+      [a.id],
+    )
+
+    // It may come back, and an approver in the room can do the same.
+    const again = device(room, b.id)
+    await again.next(`there ${a.id}`)
+    again.socket.close()
+    await a.next(`left ${b.id}`)
+    a.send(free(room, b.id))
+    await quiet()
+    assert.equal(a.placed.at(-1), `placed ${a.id}`)
+    // The proof for one is not the proof for the other.
+    a.send(Buffer.concat([Buffer.from([2]), free(room, b.id).subarray(1)]))
+    assert.equal(await a.closed, 4009)
   })
 
   step('an account has one room, for one vault', async () => {

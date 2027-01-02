@@ -81,6 +81,9 @@ nonisolated struct Core: Sendable {
     /// Has it connect at once, because somebody looks.
     func wake() async throws { try await run("relay.wake") }
 
+    /// Frees the place of a device that is not online. It stays in the vault.
+    func freePlace(_ id: String) async throws { try await run("relay.free", ["device": id]) }
+
     func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
 
     @discardableResult

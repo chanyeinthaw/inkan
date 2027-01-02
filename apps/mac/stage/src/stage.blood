@@ -1,7 +1,7 @@
 /// The app with a vault, a relay, a Cloudflare account and an enclave that are not real.
 ///
 /// `INKAN_STAGE` is `new` for a Mac without a vault, `alone` for a vault without a relay, `empty` for one without anything,
-/// `away` when no other device is there, `move` while the relay changes, `full` for an Inkan relay without room, `guest` for a
+/// `away` when no other device is there, `move` while the relay changes, `full` for an Inkan relay without room, where one device is there, `guest` for a
 /// phone that wants to join, `write` for a request to write, and else there are entries and requests. `LINK` in the script
 /// becomes a link. `INKAN_SCRIPT` and `INKAN_SHOT` drive it: see `drive.blood` of the app.
 namespace stage
@@ -11,8 +11,8 @@ priv const OWN: str = "https://inkan.mika.workers.dev"
 /// The relay's key, which is not secret here.
 priv const KEY: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-/// A relay where the devices `there` are, and nobody says anything. It has `places`, of which so many are taken.
-layer Lines(there: Vec<str>, places: Option<(u8, u8)>): relay.Lines needs { std.sys.Clock, std.tasks.Tasks } {
+/// A relay where the devices `there` are, and nobody says anything. It has `places`, of which so many are taken, `placed` among them.
+layer Lines(there: Vec<str>, places: Option<(u8, u8)>, placed: Vec<str>): relay.Lines needs { std.sys.Clock, std.tasks.Tasks } {
     let events: std.sync.Mutex<Vec<relay.Event>> = std.sync.Mutex.new([])
 
     fn open(line: u64, url: str, _room: str, device: str, _pass: str) {
@@ -24,7 +24,12 @@ layer Lines(there: Vec<str>, places: Option<(u8, u8)>): relay.Lines needs { std.
         events.with { mut all =>
             all.push(.Opened { line })
             for x in room.enter(1000, device, relay.pass_of(key, device), vault.now()) { if x is .Send { conn, frame } && conn == 1000 { all.push(.Frame { line, data: frame.clone() }) } }
-            if places is .Some((taken, most)) { all.push(.Frame { line, data: [6, taken, 0, 0, 0, most, 0, 0, 0] }) }
+            if places is .Some((taken, most)) {
+                all.push(.Frame { line, data: [6, taken, 0, 0, 0, most, 0, 0, 0] })
+                let ids: Vec<u8> = [7]
+                for d in placed { for b in std.enc.hex_decode_vec(d) ?? [] { ids.push(b) } }
+                all.push(.Frame { line, data: ids })
+            }
         }
     }
     fn send(_line: u64, _data: [u8]) {}
@@ -183,7 +188,9 @@ pub fn main() -> u8 {
             let all = provide { host.Sqlite(app.database(home), false), db.Log } { others(stage)? }
             let there: Vec<str> = if stage == "away" || stage == "move" { [all[0].me.device.clone()] } else { [x.me.device.clone() for x in all] }
             if stage == "away" { there = [] }
-            provide { Lines(there, if stage == "full" { .Some((5, 5)) } else if stage == "move" { .Some((3, 5)) } else { .None }), Drawer(home), sync.Folder("$home/files") } {
+            let placed = [x.me.device.clone() for x in all]
+            if stage == "full" { there = [all[0].me.device.clone()] }
+            provide { Lines(there, if stage == "full" { .Some((5, 5)) } else if stage == "move" { .Some((3, 5)) } else { .None }, placed), Drawer(home), sync.Folder("$home/files") } {
                 if stage != "new" { provide { host.Sqlite(app.database(home), false), db.Log, db.Desk } { fill(stage, all)? } }
                 let script = (std.sys.Env.var("INKAN_SCRIPT") ?? "").replace("LINK", peers.Link { way: peers.Way { url: peers.INKAN, room: vault.new_id()?, device: vault.new_id()?, pass: "pass" }, secret: KEY }.text())
                 app.run(home, "apps/mac/bin/assets", false, app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))

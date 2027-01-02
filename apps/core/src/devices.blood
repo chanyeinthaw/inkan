@@ -52,8 +52,9 @@ priv fn guests() -> Guests needs { crypto.Crypto, sync.Desk, vault.Log } fails {
     Guests { devices: [Guest { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), fingerprint: g.mark()? } for g in peers.guests(vault.load()?)?] }
 }
 
+/// For a call that is about one device, in the vault or not.
 @derive(std.Json)
-priv struct Refuse { priv device: str }
+priv struct OfDevice { priv device: str }
 
 @derive(std.Json)
 priv struct ApproveJoin { priv device: str, priv can_approve: bool, priv keys: str }

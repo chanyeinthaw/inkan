@@ -37,6 +37,7 @@ struct DevicesPage: View {
     @Environment(Vault.self) private var vault
     @State private var opened: Device?
     @State private var isFull = false
+    @Environment(\.openURL) private var openURL
 
     private var relay: String? { vault.status?.relay }
     private var places: Standing.Places? { vault.standing.places }
@@ -70,6 +71,8 @@ struct DevicesPage: View {
                     if let moving = vault.standing.moving { Line("Moving from", "\(Relay.name(moving.from)) · \(moving.done) of \(moving.total)") }
                 }
                 if !vault.now.problem.isEmpty { Text(vault.now.problem).font(.footnote).foregroundStyle(.secondary) }
+                // Without a place it cannot free one by itself.
+                if vault.standing.hasNoPlace { WideButton("Free a Place") { openURL(Relay.account) } }
                 if vault.unsent > 0 { Card { Line("Only on this iPhone", vault.unsent == 1 ? "1 entry" : "\(vault.unsent) entries") } }
                 if vault.keys.isHere, relay != nil {
                     WideButton("Add Device") { if let places, places.taken >= places.most { isFull = true } else { vault.asked = .invite } }
@@ -226,27 +229,46 @@ private struct DeviceSheet: View {
     @State private var isRemoving = false
 
     var body: some View {
-        FittedSheet {
-            VStack(spacing: 12) {
-                Icon(name: device.kind.icon, style: .color, side: 60)
-                Text(device.name).font(.title3.weight(.semibold))
-            }
-            Card {
-                Line("Kind", device.kind.name)
-                Line(label: "Fingerprint") { Text(device.fingerprint).font(.callout.monospaced()) }
-                Line("Can approve", device.isApprover ? "Yes" : "No")
-            }
-            if vault.keys.isHere, !device.isThis { WideButton("Remove", look: .quiet) { isRemoving = true } }
+        FittedSheet { if isRemoving { ways } else { about } }.acting(action)
+    }
+
+    @ViewBuilder private var about: some View {
+        VStack(spacing: 12) {
+            Icon(name: device.kind.icon, style: .color, side: 60)
+            Text(device.name).font(.title3.weight(.semibold))
         }
-        .acting(action)
-        .alert("Remove \(device.name)?", isPresented: $isRemoving) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                action.run {
-                    try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
-                    close()
+        Card {
+            Line("Kind", device.kind.name)
+            Line(label: "Fingerprint") { Text(device.fingerprint).font(.callout.monospaced()) }
+            Line("Can approve", device.isApprover ? "Yes" : "No")
+        }
+        if vault.keys.isHere, !device.isThis { WideButton("Remove…", look: .quiet) { withAnimation(.snappy) { isRemoving = true } } }
+    }
+
+    /// The two ways to remove a device, each with what it does.
+    @ViewBuilder private var ways: some View {
+        Text("Remove \(device.name)?").font(.title3.weight(.semibold))
+        if vault.canFree(device) {
+            way("Free Its Place", "It stays in your vault, and connects again when a place is free.", look: .main) { try await vault.core.freePlace(device.id) }
+        }
+        way("Remove from Vault", "For a lost device, or one that you gave away. It gets nothing new, and needs a new link to come back.", look: .grave) {
+            try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
+        }
+        WideButton("Cancel", look: .link) { close() }
+    }
+
+    private func way(_ name: String, _ what: String, look: WideButton.Look, _ work: @escaping () async throws -> Void) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(what).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                WideButton(name, look: look) {
+                    action.run {
+                        try await work()
+                        close()
+                    }
                 }
             }
+            .padding(16)
         }
     }
 }

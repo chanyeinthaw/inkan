@@ -32,7 +32,7 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Desk, v
         "join.poll" => encode(poll_joining()?),
         "join.link" => encode(new_link(read(input)?)?),
         "join.waiting" => encode(guests()?),
-        "join.refuse" => { peers.turn_down(read<Refuse>(input)?.device)?; encode(Nothing {}) },
+        "join.refuse" => { peers.turn_down(read<OfDevice>(input)?.device)?; encode(Nothing {}) },
         "join.approve" => encode(approve_join(read(input)?)?),
         "entries" => encode(entries()?),
         "entry.save" => encode(save_entry(read(input)?)?),

@@ -47,6 +47,7 @@ pub enum Job {
     Admit { device: str, name: str, can_approve: bool }
     Refuse { device: str }
     RemoveDevice { id: str, name: str }
+    FreePlace { id: str }
     ChangePhrase { phrase: str }
     /// Remembers a password that was copied from the generator.
     KeepMade { password: str }
@@ -407,6 +408,7 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
             peers.turn_down(device)?
             relay.Lines.poke()
         },
+        .FreePlace { id } => peers.free_place(id)?,
         .RemoveDevice { id, name } => {
             let s = vault.load()?
             s.remove_device(keys_for(mut s, need_me()?, "remove $name")?, id)?

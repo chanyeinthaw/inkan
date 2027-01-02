@@ -2,6 +2,8 @@
 namespace peers
 
 pub const INKAN: str = "https://relay.inkan.satslab.xyz"
+/// Where the owner sees the devices that have a place there, and frees one. Also for a device that got none.
+pub const ACCOUNT: str = "https://relay.inkan.satslab.xyz/account"
 
 /// A sign-in that was begun. `page` is what the browser opens. `state` says that an answer is for it, and `secret` covers the
 /// room's key, because another app may listen to `inkan://` too.

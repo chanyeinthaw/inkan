@@ -162,6 +162,7 @@ pub enum Msg {
     AddFile
     OpenFile { file: str, name: str }
     RemoveFile { file: str }
+    FreePlace { id: str }
     Trash { on: bool }
     Ask { what: Confirm }
     Unask
@@ -434,6 +435,10 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             leave(mut s)
             s.selected = ""
         },
+        .FreePlace { id } => {
+            s.confirm = .None
+            ask_for(mut s, .FreePlace { id: id.clone() })
+        },
         .Ask { what } => s.confirm = .Some(what.clone()),
         .Unask => s.confirm = .None,
         .Confirmed => confirmed(mut s),
@@ -606,8 +611,9 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         v.key(.Escape, ui.Mods {}, .Unask)
         v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style { radius: 15.0, bg: .Some(k.page), border: .Some(k.edge), border_w: 1.0, shadow_blur: 40.0, shadow_dy: 10.0, shadow_alpha: 0.25 })
-            v.col("card", ui.Box { style: st, w: px(300.0), gap: 16.0, pad: pad_xy(16.0, 16.0) }) { mut v =>
+            v.col("card", ui.Box { style: st, w: px(if what is .RemoveDevice { .. } { 360.0 } else { 300.0 }), gap: 16.0, pad: pad_xy(16.0, 16.0) }) { mut v =>
                 v.on_click(.Ignore)
+                if what is .RemoveDevice { id } { return remove_draw(s, mut v, id) }
                 paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
                 v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
                     button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)

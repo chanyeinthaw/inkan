@@ -60,9 +60,10 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `relay.make` ⇅ | `token`, `account`, `path` | `{ url, room, key }`. Puts a relay on that account. `path` is `relay.js`, which the app has |
 | `relay.is_there` ⇅ | `url` | `{ is_there }`. A new relay answers within a minute |
 | `relay.use` | `url`, `room`, `key`, `keys` | `{}`. Has all devices use this relay |
+| `relay.free` | `device` | `{}`. Frees the place of a device that is not online. It stays in the vault |
 | `relay.wake` | | `{}`. Connects now, such as when the app is opened again |
 
-`standing` is `{ url, is_connected, why, there, places?, moving? }`. `there` has the ids of the devices that are online, `places` is `{ taken, most }`, and `moving` is `{ from, done, total }` while some devices are still at the relay from before.
+`standing` is `{ url, is_connected, why, there, places?, placed, moving? }`. `there` has the ids of the devices that are online, `places` is `{ taken, most }` and `placed` the ids of those that have one, and `moving` is `{ from, done, total }` while some devices are still at the relay from before.
 
 ### Vault
 

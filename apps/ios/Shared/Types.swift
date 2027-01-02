@@ -243,10 +243,17 @@ nonisolated struct Standing: Codable, Equatable {
 
     var url = ""
     var isConnected = false
+    /// Why there is no connection, in the relay's numbers.
+    var why = 0
     /// The devices that are online.
     var there: [String] = []
     var places: Places? = nil
+    /// The devices that have one of them.
+    var placed: [String] = []
     var moving: Moving? = nil
+
+    /// Whether the Inkan relay has none left for this iPhone.
+    var hasNoPlace: Bool { why == 4005 && url == Relay.inkan }
 }
 
 nonisolated struct News: Codable {
@@ -266,6 +273,8 @@ nonisolated struct News: Codable {
 /// The relays that Inkan knows by name.
 nonisolated enum Relay {
     static let inkan = "https://relay.inkan.satslab.xyz"
+    /// Where the owner sees the devices that have a place there, and frees one.
+    static let account = URL(string: "\(inkan)/account")!
 
     static func name(_ url: String) -> String {
         url == inkan ? "Inkan relay" : url.hasSuffix(".workers.dev") ? "My Cloudflare" : URL(string: url)?.host() ?? url

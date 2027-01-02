@@ -17,7 +17,7 @@ pub fn new_me() -> vault.Me needs { crypto.Crypto, vault.Log } fails { vault.Pro
 /// Forgets a vault that this device could not start or join, or was removed from.
 pub fn forget() needs { vault.Log } fails { vault.Problem } {
     vault.Log.remove([r.id.clone() for r in vault.Log.rows()?])?
-    for key in ["me", "log id", "joining", "way", "old ways", "room", "given way", "moved", "room here"] { vault.Log.set_note(key, "")? }
+    for key in ["me", "log id", "joining", "way", "old ways", "room", "given way", "moved", "room here", "free places"] { vault.Log.set_note(key, "")? }
 }
 
 /// An address as people type it, without a slash at the end. Only this computer may be reached without TLS.

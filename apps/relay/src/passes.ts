@@ -21,5 +21,10 @@ export async function isPass(key: Uint8Array<ArrayBuffer>, device: string, pass:
   return isMark(key, `pass|${device}`, Uint8Array.fromBase64(pass, { alphabet: 'base64url' }))
 }
 
-export const isProof = (key: Uint8Array<ArrayBuffer>, device: string, proof: Uint8Array) =>
-  isMark(key, `out|${device}`, new Uint8Array(proof))
+/** Whether somebody with the room's key wants this for a device: to shut it `out`, or to `free` its place. */
+export const isProof = (
+  key: Uint8Array<ArrayBuffer>,
+  what: 'out' | 'free',
+  device: string,
+  proof: Uint8Array,
+) => isMark(key, `${what}|${device}`, new Uint8Array(proof))

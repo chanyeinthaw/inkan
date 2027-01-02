@@ -19,6 +19,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private let changed = NSCondition()
     private var changes = 0
     private var stage: Stage
+    /// Devices whose place at the relay was freed.
+    private var freed: Set<String> = []
     private var made: [(PastPassword, String)] = []
     private var relay: String?
     private var guests: [Guest] = []
@@ -63,7 +65,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         let isOffline = UserDefaults.standard.bool(forKey: "offline")
         let there = isOffline || relay == nil ? [] : devices.filter { !$0.isThis && $0.through == nil && $0.name != "helium" }.map(\.id)
         let moving = UserDefaults.standard.bool(forKey: "moving") ? Standing.Moving(from: Relay.inkan, done: 3, total: 5) : nil
-        return try json(News(count: changes + 1, now: .init(items: changes, letters: changes, standing: Standing(url: relay ?? "", isConnected: relay != nil, there: there, places: relay == Relay.inkan ? .init(taken: devices.count { $0.through == nil }, most: 5) : nil, moving: moving))))
+        return try json(News(count: changes + 1, now: .init(items: changes, letters: changes, standing: Standing(url: relay ?? "", isConnected: relay != nil, there: there, places: relay == Relay.inkan ? .init(taken: devices.count { $0.through == nil && !freed.contains($0.id) }, most: 5) : nil, placed: relay == Relay.inkan ? devices.filter { $0.through == nil && !freed.contains($0.id) }.map(\.id) : [], moving: moving))))
     }
 
     private func answer(_ name: String, _ input: [String: Any]) throws -> Data {
@@ -231,6 +233,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             return try json(["link": "https://inkan.mika.workers.dev/i/9c41d07be2a84f63b1d5c0e7f2a3948b/5d90c2ab7f2a91c4e7a04471b546a4c9#Zk3u8vQ1mT5xR7yW2nB4cD6eF8gH0jK1lM3pS5tU7vX.pY2nB4cD6eF8gH0jK1lM3pS5tU7vXZk3u8vQ1mT5xR7yW"])
         case "join.waiting": return try json(["devices": guests])
         case "join.refuse": guests = []
+        case "relay.free": freed.insert(text("device"))
         case "join.approve":
             guests = []
             devices.append(Device(id: Self.guest.device, name: "athena", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false, seenAt: .now))

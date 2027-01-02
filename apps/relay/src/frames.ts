@@ -20,10 +20,15 @@ export const Why = {
 
 const SEND = 1
 const SHUT_OUT = 2
+const ABOUT = 3
+const FREE = 4
+
+export const KINDS = ['', 'mac', 'iphone', 'cli', 'extension'] as const
 
 export type FromDevice =
   | Readonly<{ kind: 'send'; to: string; data: Uint8Array }>
-  | Readonly<{ kind: 'shutOut'; device: string; proof: Uint8Array }>
+  | Readonly<{ kind: 'shutOut' | 'free'; device: string; proof: Uint8Array }>
+  | Readonly<{ kind: 'about'; device: string; is: (typeof KINDS)[number]; mark: string }>
 
 const hex = (bytes: Uint8Array) => bytes.toHex()
 const idOf = (id: string) => Uint8Array.fromHex(id)
@@ -37,6 +42,9 @@ export function read(said: Uint8Array): FromDevice | null {
   const rest = said.subarray(17)
   if (said[0] === SEND) return { kind: 'send', to: device, data: rest }
   if (said[0] === SHUT_OUT && rest.length === 32) return { kind: 'shutOut', device, proof: rest }
+  if (said[0] === FREE && rest.length === 32) return { kind: 'free', device, proof: rest }
+  if (said[0] === ABOUT && rest.length === 5)
+    return { kind: 'about', device, is: KINDS[rest[0] ?? 0] ?? '', mark: hex(rest.subarray(1)) }
   return null
 }
 
@@ -59,3 +67,4 @@ const numbers = (kind: number, ...all: ReadonlyArray<number>) =>
   frame(kind, new Uint8Array(Uint32Array.from(all).buffer))
 export const slow = (ms: number) => numbers(5, ms)
 export const places = (taken: number, most: number) => numbers(6, taken, most)
+export const placed = (devices: ReadonlyArray<string>) => frame(7, ...devices.map(idOf))
