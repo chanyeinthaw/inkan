@@ -77,6 +77,8 @@ if [ "${INKAN_AUTOFILL:-}" = 1 ]; then
 fi
 compile "$app/Inkan" app.inkan.ios -module-name Inkan apps/ios/Sources/*.swift
 wait $icons
+# What the app puts on somebody's own Cloudflare account. `pnpm --filter @inkan/relay build` makes it.
+cp apps/relay/dist/relay.js "$app/"
 info apps/ios/Info.plist "$app/Info.plist"
 /usr/libexec/PlistBuddy -c "Merge $work/icon.plist" "$app/Info.plist"
 plutil -lint -s "$app/Info.plist"

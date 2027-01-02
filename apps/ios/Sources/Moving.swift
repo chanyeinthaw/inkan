@@ -236,7 +236,7 @@ struct BackupPage: View {
                     let done = try await vault.core.saveBackup(to: file)
                     saved = file
                     await look()
-                    if done.missing > 0 { throw CoreError(message: "\(done.missing) files could not be fetched from the server. The backup does not have them") }
+                    if done.missing > 0 { throw CoreError(message: "\(done.missing) files are only on other devices. The backup does not have them") }
                 }
             }
             WideButton("Restore", look: .quiet) { isChoosingFile = true }

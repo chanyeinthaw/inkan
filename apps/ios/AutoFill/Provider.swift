@@ -281,9 +281,8 @@ private struct FillPage: View {
         fill(ASPasskeyAssertionCredential(userHandle: handle, relyingParty: want.rp, signature: signature, clientDataHash: want.clientHash, authenticatorData: data, credentialID: id))
     }
 
-    /// Sends what was saved, because a website may ask on another device next, and lets the system offer it.
+    /// Lets the system offer what was saved. The other devices get it once the app is open.
     private func settle(_ core: Core) async {
-        try? await core.sync()
         if let entries = try? await core.entries() { await Identities.update(entries) }
     }
 

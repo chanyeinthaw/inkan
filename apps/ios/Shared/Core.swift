@@ -47,32 +47,40 @@ nonisolated struct Core: Sendable {
     func words() async throws -> [String] { try await (call("phrase.words") as Words).words }
     func check(phrase: String) async throws { try await run("phrase.check", ["phrase": phrase]) }
 
-    func create(url: String, code: String, phrase: String, name: String) async throws -> String {
-        try await (call("vault.create", ["url": url, "code": code, "phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
+    func create(phrase: String, name: String) async throws -> String {
+        try await (call("vault.create", ["phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
     }
 
-    func recover(url: String, phrase: String, name: String) async throws -> String {
-        try await (call("vault.recover", ["url": url, "phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
+    /// Makes this iPhone the first device again, from a backup.
+    func recover(_ backup: URL, phrase: String, name: String) async throws -> String {
+        try await (call("vault.recover", ["path": backup.path, "phrase": phrase, "name": name, "kind": Self.kind]) as Keyed).keys
     }
 
-    func startJoining(url: String, name: String) async throws -> Joining {
-        try await call("join.start", ["url": url, "name": name, "kind": Self.kind])
+    func startJoining(link: String, name: String) async throws -> String {
+        try await (call("join.start", ["link": link, "name": name, "kind": Self.kind]) as Joining).fingerprint
     }
 
     func pollJoining() async throws -> JoinPoll { try await call("join.poll") }
 
     // MARK: Vault
 
-    /// Takes page after page. `report` hears how far it is when there is more than one.
-    func sync(_ report: @MainActor (Progress?) -> Void = { _ in }) async throws {
-        while true {
-            let step: Synced = try await call("sync")
-            guard step.hasMore else { return await report(nil) }
-            await report(step.progress)
+    /// Keeps the vault alike with the other devices for as long as the app lives.
+    func follow() {
+        Thread.detachNewThread {
+            let input = try? JSONEncoder().encode(Input(values: ["dir": dir.path]))
+            while true {
+                // It only ends when something broke, which the log says.
+                _ = try? engine.reply(to: "follow", with: input ?? Data())
+                Thread.sleep(forTimeInterval: 5)
+            }
         }
     }
-    /// Returns after a change at a meeting point, or after 10 minutes.
-    func wait() async throws -> Bool { try await (call("wait") as Changed).hasChanged }
+
+    /// What changed after `count`, where 0 is before everything. It waits for that, for ten minutes at most.
+    func news(after count: Int) async throws -> News { try await call("news", ["count": count]) }
+    /// Has it connect at once, because somebody looks.
+    func wake() async throws { try await run("relay.wake") }
+
     func entries() async throws -> [Entry] { try await (call("entries") as Entries<Entry>).entries }
 
     @discardableResult
@@ -105,11 +113,6 @@ nonisolated struct Core: Sendable {
     /// Decrypts a file into the temporary folder. The caller deletes it.
     func openFile(_ id: String, _ file: String, keys: String) async throws -> URL {
         URL(filePath: try await (call("file.open", ["id": id, "file": file, "keys": keys]) as Opened).path)
-    }
-
-    /// Where the machines that run a server say they answer, by device.
-    func servers() async throws -> [String: String] {
-        Dictionary(try await (call("servers") as Servers).servers.map { ($0.device, $0.url) }) { $1 }
     }
 
     /// The icon of a website, kept in this vault's folder, or nil when it has none.
@@ -186,7 +189,6 @@ nonisolated struct Core: Sendable {
     // MARK: Approvals
 
     func requests() async throws -> Requests { try await call("requests") }
-    func openRequest(_ link: String) async throws -> Request { try await call("request.open", ["link": link]) }
 
     /// What a `write` request would write.
     func values(_ request: String, keys: String) async throws -> [Value] { try await (call("request.values", ["id": request, "keys": keys]) as Values).values }
@@ -213,21 +215,37 @@ nonisolated struct Core: Sendable {
     // MARK: Devices
 
     func devices() async throws -> [Device] { try await (call("devices") as Devices).devices }
-    func openJoin(_ link: String) async throws -> Newcomer { try await call("join.open", ["link": link]) }
+    /// A link for one new device, good for 15 minutes.
+    func invite() async throws -> String { try await (call("join.link") as Link).link }
+    /// Who came with a link and wants to be let in.
+    func guests() async throws -> [Guest] { try await (call("join.waiting") as Guests).devices }
 
-    func approveJoin(_ link: String, canApprove: Bool, keys: String) async throws {
-        try await run("join.approve", ["link": link, "can_approve": canApprove, "keys": keys])
+    func refuse(_ guest: String) async throws { try await run("join.refuse", ["device": guest]) }
+
+    func admit(_ guest: String, canApprove: Bool, keys: String) async throws {
+        try await run("join.approve", ["device": guest, "can_approve": canApprove, "keys": keys])
     }
 
     func removeDevice(_ id: String, keys: String) async throws { try await run("device.remove", ["id": id, "keys": keys]) }
-    /// An empty address ends it.
-    func setPoint(_ id: String, url: String, keys: String) async throws { try await run("point.set", ["id": id, "url": url, "keys": keys]) }
-    func putFirst(_ id: String, keys: String) async throws { try await run("point.first", ["id": id, "keys": keys]) }
-    /// Puts the vault on a new computer, which shows `code`.
-    func setUp(url: String, code: String, keys: String) async throws { try await run("vault.set_up", ["url": url, "code": code, "keys": keys]) }
 
-    /// The computers that are meeting points and do not answer now.
-    func away() async throws -> [String] { try await (call("points.away") as Away).devices }
+    // MARK: Relay
+
+    /// Has all devices reach each other through this relay from now on.
+    func use(_ relay: Room, keys: String) async throws { try await run("relay.use", ["url": relay.url, "room": relay.room, "key": relay.key, "keys": keys]) }
+    /// Begins to sign in to the Inkan relay, whose page answers with a link.
+    func signIn() async throws -> SignIn { try await call("relay.sign_in") }
+    func signedIn(_ begun: SignIn, link: String) async throws -> SignedIn { try await call("relay.signed_in", ["begun": begun, "link": link]) }
+    func look(token: String) async throws -> TokenFound { try await call("relay.look", ["token": token]) }
+
+    /// Puts a relay on the owner's Cloudflare account, and waits until it answers.
+    func makeRelay(token: String, account: CloudAccount) async throws -> Room {
+        let made: Room = try await call("relay.make", ["token": token, "account": account, "path": Bundle.main.path(forResource: "relay", ofType: "js") ?? ""])
+        for _ in 0..<30 {
+            if try await (call("relay.is_there", ["url": made.url]) as IsThere).isThere { break }
+            try await Task.sleep(for: .seconds(2))
+        }
+        return made
+    }
 
     func changePhrase(_ phrase: String, keys: String) async throws -> String {
         try await (call("phrase.change", ["phrase": phrase, "keys": keys]) as Keyed).keys
@@ -249,12 +267,13 @@ nonisolated struct Core: Sendable {
 
     private struct Readings: Decodable { let items: [Reading], hasMore: Bool }
     private struct Health: Decodable { let findings: [Finding] }
-    private struct Synced: Decodable { let hasMore: Bool, progress: Progress }
+    private struct Joining: Decodable { let fingerprint: String }
+    private struct IsThere: Decodable { let isThere: Bool }
+    private struct Link: Decodable { let link: String }
+    private struct Guests: Decodable { let devices: [Guest] }
     private struct LastBackup: Decodable { let at: Date }
     private struct Words: Decodable { let words: [String] }
-    private struct Away: Decodable { let devices: [String] }
     private struct Keyed: Decodable { let keys: String }
-    private struct Changed: Decodable { let hasChanged: Bool }
     private struct Entries<Item: Decodable & Sendable>: Decodable { let entries: [Item] }
     private struct Identified: Decodable { let id: String }
     private struct Values: Decodable { let values: [Value] }
@@ -262,10 +281,6 @@ nonisolated struct Core: Sendable {
     private struct Versions: Decodable { let versions: [Version] }
     private struct Opened: Decodable { let path: String }
     private struct Generated: Decodable { let password: String }
-    private struct Servers: Decodable {
-        struct Server: Decodable { let device: String, url: String }
-        let servers: [Server]
-    }
     private struct IconPath: Decodable { let path: String }
     private struct PastPasswords: Decodable { let items: [PastPassword] }
     private struct Devices: Decodable { let devices: [Device] }

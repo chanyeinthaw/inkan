@@ -2,7 +2,8 @@
 import Foundation
 
 /// A stand-in for the core with made-up data, for the simulator. It forgets changes when the app ends.
-/// `-offline YES`, `-address URL` and `-moving URL` show how it is without its server, or with one whose address changes.
+/// `-offline YES` shows how it is without other devices, `-relay inkan` and `-relay none` with another relay, `-alone YES`
+/// without other devices, `-moving YES` while the relay changes, and `-guest YES` when a device wants to join.
 /// The app counts as set up while its keys are there. `-stage removed` at launch shows that stage, and `-empty YES` a vault without anything.
 nonisolated final class Demo: Engine, @unchecked Sendable {
     private struct Stored {
@@ -19,7 +20,8 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
     private var changes = 0
     private var stage: Stage
     private var made: [(PastPassword, String)] = []
-    private var url = UserDefaults.standard.string(forKey: "address") ?? "https://vault.example.com"
+    private var relay: String?
+    private var guests: [Guest] = []
     private var polls = 0
     /// Who did not get a changed phrase yet.
     private var waiting: [String] = []
@@ -35,33 +37,40 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         self.dir = dir
         stage = FileManager.default.fileExists(atPath: dir.appending(path: "keys").path) ? .ready : .new
         if let forced = UserDefaults.standard.string(forKey: "stage").flatMap(Stage.init) { stage = forced }
+        let chosen = UserDefaults.standard.string(forKey: "relay")
+        relay = stage == .new || chosen == "none" ? nil : chosen == "inkan" ? Relay.inkan : "https://inkan.mika.workers.dev"
+        if UserDefaults.standard.bool(forKey: "guest") { guests = [Self.guest] }
         if !UserDefaults.standard.bool(forKey: "empty") { fill() }
+        if stage == .new || UserDefaults.standard.bool(forKey: "alone") { devices.removeAll { !$0.isThis } }
     }
 
     func reply(to name: String, with input: Data) throws -> Data {
         let input = try JSONSerialization.jsonObject(with: input) as? [String: Any] ?? [:]
-        if name == "wait", UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
-        if name == "wait" { return try wait() }
-        if ["vault.create", "vault.recover", "request.answer", "join.approve", "join.open", "request.open"].contains(name) { Thread.sleep(forTimeInterval: 0.4) }
+        if name == "follow" { while true { Thread.sleep(forTimeInterval: 3600) } }
+        if name == "news" { return try news(after: input["count"] as? Int ?? 0) }
+        if ["vault.create", "vault.recover", "request.answer", "join.approve"].contains(name) { Thread.sleep(forTimeInterval: 0.4) }
+        if ["relay.look", "relay.make"].contains(name) { Thread.sleep(forTimeInterval: 1) }
         changed.lock()
         defer { changed.unlock() }
         do { return try answer(name, input) } catch let error as Refusal { throw CoreError(message: error.message) }
     }
 
-    private func wait() throws -> Data {
+    private func news(after count: Int) throws -> Data {
         changed.lock()
         defer { changed.unlock() }
-        let before = changes
-        let end = Date.now.addingTimeInterval(25)
-        while changes == before, changed.wait(until: end) {}
-        return try json(["has_changed": changes != before])
+        let end = Date.now.addingTimeInterval(600)
+        while changes + 1 == count, changed.wait(until: end) {}
+        let isOffline = UserDefaults.standard.bool(forKey: "offline")
+        let there = isOffline || relay == nil ? [] : devices.filter { !$0.isThis && $0.through == nil && $0.name != "helium" }.map(\.id)
+        let moving = UserDefaults.standard.bool(forKey: "moving") ? Standing.Moving(from: Relay.inkan, done: 3, total: 5) : nil
+        return try json(News(count: changes + 1, now: .init(items: changes, letters: changes, standing: Standing(url: relay ?? "", isConnected: relay != nil, there: there, places: relay == Relay.inkan ? .init(taken: devices.count { $0.through == nil }, most: 5) : nil, moving: moving))))
     }
 
     private func answer(_ name: String, _ input: [String: Any]) throws -> Data {
         func text(_ key: String) -> String { input[key] as? String ?? "" }
         let id = text("id")
         switch name {
-        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", url: stage == .new ? nil : url, moving: UserDefaults.standard.string(forKey: "moving"), waiting: waiting, hasNewer: UserDefaults.standard.bool(forKey: "newer")))
+        case "status": return try json(Status(stage: stage, device: "d1", name: "iPhone", fingerprint: stage == .joining ? "7F2A 91C4" : nil, relay: relay, waiting: waiting, hasNewer: UserDefaults.standard.bool(forKey: "newer")))
         case "forget": stage = .new
         case "keys.renew": return try json(["keys": text("keys")])
         case "phrase.new": return try json(["words": Self.phrase])
@@ -69,26 +78,16 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         case "phrase.check": try check(text("phrase"))
         case "vault.create", "vault.recover":
             try check(text("phrase"))
-            url = text("url")
             stage = .ready
             return try json(["keys": Self.keys])
         case "join.start":
-            if UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
-            url = text("url")
             (stage, polls) = (.joining, 0)
-            return try json(Joining(link: "\(url)/j/9c41d07be2a84f63b1d5c0e7f2a3948b#Zk3u8vQ1mT5xR7yW2nB4cD6eF8gH0jK1lM3pS5tU7vX", fingerprint: "7F2A 91C4"))
+            return try json(["fingerprint": "7F2A 91C4"])
         case "join.poll":
             polls += 1
-            if (4...24).contains(polls) { Thread.sleep(forTimeInterval: 0.4) }
             guard polls > 24 else { return try json(Core.JoinPoll(isDone: false, progress: polls < 4 ? nil : Progress(done: (polls - 3) * 150, total: 3380), keys: nil)) }
-            stage = .ready
+            (stage, relay) = (.ready, Relay.inkan)
             return try json(Core.JoinPoll(isDone: true, keys: Self.keys))
-        case "sync":
-            if UserDefaults.standard.bool(forKey: "offline") { throw CoreError(message: "Cannot reach demo.example.com") }
-            polls += 1
-            let isMore = UserDefaults.standard.bool(forKey: "away") && polls < 30
-            if isMore { Thread.sleep(forTimeInterval: 0.4) }
-            return try json(Synced(hasChanged: false, hasMore: isMore, progress: Progress(done: polls * 70, total: 2100)))
         case "entries": return try json(["entries": stored.map { var entry = $0.entry; entry.isUnsent = UserDefaults.standard.bool(forKey: "offline") && ["AWS", "Cloudflare API token"].contains(entry.title); return entry }])
         case "entry.save":
             let fields = (input["fields"] as? [[String: String]] ?? []).map { Value(name: $0["name"] ?? "", value: $0["value"] ?? "", kind: $0["kind"]) }
@@ -122,7 +121,6 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             stored[try index(id)].entry.files.append(file)
             touch()
             return try json(["file": file.id])
-        case "servers": return try json(["servers": [["device": "d5", "url": "https://helium.example.com"]]])
         case "icon.fetch": return try json(["path": ""])
         case "file.open":
             guard let file = stored[try index(id)].entry.files.first(where: { $0.id == text("file") }) else { throw Refusal(message: "The file is gone") }
@@ -197,9 +195,6 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             func finding(_ title: String, _ kind: Finding.Kind) -> Finding? { stored.first { $0.entry.title == title }.map { Finding(entry: $0.entry.id, kind: kind) } }
             return try json(["findings": [finding("Figma", .weak), finding("Cloudflare", .reused), finding("GitHub", .reused), finding("Visa", .expiring), finding("Figma", .noCode), finding("Cloudflare", .noCode)].compactMap(\.self)])
         case "requests": return try json(requests)
-        case "request.open":
-            guard let request = requests.waiting.first else { throw Refusal(message: "The request is no longer waiting") }
-            return try json(request)
         case "request.values": return try json(["values": [Value(name: "value", value: "postgres://atlas:made-up-2@db.example.com/atlas")]])
         case "request.answer":
             guard let at = requests.waiting.firstIndex(where: { $0.id == id }) else { throw Refusal(message: "The request is no longer waiting") }
@@ -225,26 +220,38 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
                 requests.past.insert(ended, at: 0)
             }
         case "devices": return try json(["devices": devices])
-        case "join.open":
-            guard text("link").contains("/j/") else { throw Refusal(message: "That is not a link to join") }
-            return try json(Newcomer(name: "oxygen", kind: .mac, fingerprint: "7F2A 91C4"))
-        case "join.approve": devices.append(Device(id: Self.id(), name: "oxygen", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false))
-        case "device.remove": devices.removeAll { $0.id == id }
-        case "point.set": for at in devices.indices where devices[at].id == id { devices[at].url = text("url").isEmpty ? nil : text("url") }
-        case "point.first": for at in devices.indices { devices[at].isFirst = devices[at].id == id }
-        case "vault.set_up": devices.append(Device(id: Self.id(), name: "neon", kind: .cli, fingerprint: "7F2A 91C4", isApprover: false, isThis: false, url: text("url")))
+        case "join.link":
+            // Somebody comes with it after a moment.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 6) { [self] in
+                changed.lock()
+                defer { changed.unlock() }
+                guests = [Self.guest]
+                touch()
+            }
+            return try json(["link": "https://inkan.mika.workers.dev/i/9c41d07be2a84f63b1d5c0e7f2a3948b/5d90c2ab7f2a91c4e7a04471b546a4c9#Zk3u8vQ1mT5xR7yW2nB4cD6eF8gH0jK1lM3pS5tU7vX.pY2nB4cD6eF8gH0jK1lM3pS5tU7vXZk3u8vQ1mT5xR7yW"])
+        case "join.waiting": return try json(["devices": guests])
+        case "join.refuse": guests = []
+        case "join.approve":
+            guests = []
+            devices.append(Device(id: Self.guest.device, name: "athena", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false, seenAt: .now))
+        case "device.remove": devices.removeAll { $0.id == id || $0.through == id }
+        case "relay.wake": return try json([String: String]())
+        case "relay.sign_in": return try json(SignIn(page: URL(string: "\(Relay.inkan)/connect")!, state: "s1", secret: "c1"))
+        case "relay.look":
+            let isEnough = text("token").hasPrefix("good")
+            return try json(TokenFound(isReady: isEnough, checks: [.init(name: "Token works", isOk: true), .init(name: "Account Settings: Read", isOk: true), .init(name: "Workers Scripts: Edit", isOk: isEnough)], accounts: isEnough ? [CloudAccount(id: "a1", name: "Mika", place: "mika", address: "inkan.mika.workers.dev")] : []))
+        case "relay.make": return try json(Room(url: "https://inkan.mika.workers.dev", room: "r1", key: "k1"))
+        case "relay.is_there": return try json(["is_there": true])
+        case "relay.use": relay = text("url")
         case "phrase.change":
             try check(text("phrase"))
             waiting = ["neon"]
             return try json(["keys": Self.keys])
-        case "points.away": return try json(["devices": devices.filter { $0.url != nil && $0.isFirst != true }.map(\.id)])
         default: throw Refusal(message: "The demo does not know \(name)")
         }
         touch()
         return try json([String: String]())
     }
-
-    private struct Synced: Encodable { let hasChanged: Bool, hasMore: Bool, progress: Progress }
 
     private func json(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
@@ -286,6 +293,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         return KeyNote(about: "SSH, Ed25519", public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImadeUpKeyForTheDemo000000000000000000", fingerprint: "SHA256:uT4x0made0up0for0the0demo0Jc8Wq1Fh5Pd7S9Qk")
     }
 
+    private static let guest = Guest(device: "d9", name: "athena", kind: .mac, fingerprint: "7F2A 91C4")
     private static let open: Set = ["kind", "title", "key", "username", "hint", "urls", "tags", "brand"]
     private static let keys = Data("made-up keys".utf8).base64EncodedString()
     private static let phrase = "orbit velvet canoe amber ladder frost pigeon mellow anchor tunnel harvest quiz".split(separator: " ").map(String.init)
@@ -390,12 +398,10 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
         requests.sessions[0].usage = [.init(entry: requests.sessions[0].members![0], at: .now.addingTimeInterval(-130))]
         devices = [
             Device(id: "d1", name: "iPhone", kind: .iphone, fingerprint: "3B0D 6E12", isApprover: true, isThis: true),
-            Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, url: url, isFirst: true),
-            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, twin: "d7"),
-            Device(id: "d7", name: "oxygen", kind: .cli, fingerprint: "B546 A4C9", isApprover: false, isThis: false, url: "https://oxygen.example.com", twin: "d4"),
-            Device(id: "d5", name: "helium", kind: .cli, fingerprint: "0C2F 91DE", isApprover: false, isThis: false),
-            Device(id: "d6", name: "neon", kind: .cli, fingerprint: "E7A0 4471", isApprover: false, isThis: false),
-            Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false),
+            Device(id: "d4", name: "oxygen", kind: .mac, fingerprint: "77E1 B0C3", isApprover: true, isThis: false, seenAt: .now.addingTimeInterval(-7200)),
+            Device(id: "d2", name: "silicon", kind: .cli, fingerprint: "A41C 08F7", isApprover: false, isThis: false, seenAt: .now.addingTimeInterval(-90000)),
+            Device(id: "d5", name: "helium", kind: .cli, fingerprint: "0C2F 91DE", isApprover: false, isThis: false, seenAt: .now.addingTimeInterval(-260000)),
+            Device(id: "d3", name: "Chrome", kind: .extension, fingerprint: "5D90 C2AB", isApprover: false, isThis: false, through: "d4"),
         ]
     }
 }

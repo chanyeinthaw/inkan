@@ -13,15 +13,12 @@ nonisolated enum EntryKind: String, Codable, CaseIterable {
 
 nonisolated struct Status: Codable, Equatable {
     var stage: Stage
-    /// While joining: an approver said yes, and the vault is on its way.
-    var isLetIn: Bool? = nil
-    /// When this iPhone had the same as a meeting point last.
-    var syncedAt: Date? = nil
-    var device: String?
-    var name: String?
-    var url: String?
-    /// The new address of that meeting point, while this iPhone still reaches it at the one from before.
-    var moving: String? = nil
+    var device: String? = nil
+    var name: String? = nil
+    /// Of this iPhone while it joins, which the owner compares.
+    var fingerprint: String? = nil
+    /// The address of the relay, once the owner chose one.
+    var relay: String? = nil
     /// The devices that did not get the new phrase yet.
     var waiting: [String]
     /// Whether the vault holds something that only a newer version can read.
@@ -231,31 +228,82 @@ nonisolated struct Device: Codable, Identifiable, Hashable {
     var fingerprint: String
     var isApprover: Bool
     var isThis: Bool
-    /// Where it answers, when it is a meeting point.
-    var url: String?
-    /// Whether the others try it before all other meeting points.
-    var isFirst = false
-    /// The device on the same computer: a Mac app and its server show as one.
-    var twin: String? = nil
+    /// The device on the same computer that connects it.
+    var through: String? = nil
+    /// When this iPhone saw it last.
+    var seenAt = Date(timeIntervalSince1970: 0)
 }
 
-extension [Device] {
-    var points: [Device] { filter { $0.url != nil } }
-    /// As people count them: the server of a Mac belongs to the Mac.
-    var computers: [Device] { filter { $0.kind != .cli || $0.twin == nil } }
-    /// The one that serves: the server of a Mac, or the computer itself.
-    func server(of device: Device) -> Device { device.kind == .mac ? first { $0.id == device.twin } ?? device : device }
+/// How this iPhone stands with the relay.
+nonisolated struct Standing: Codable, Equatable {
+    /// How many devices have a place at a relay that has only so many.
+    struct Places: Codable, Equatable { var taken: Int, most: Int }
+    /// A change of the relay, and how many devices are on the new one.
+    struct Moving: Codable, Equatable { var from: String, done: Int, total: Int }
+
+    var url = ""
+    var isConnected = false
+    /// The devices that are online.
+    var there: [String] = []
+    var places: Places? = nil
+    var moving: Moving? = nil
+}
+
+nonisolated struct News: Codable {
+    /// `items` changes with the vault, and `letters` with requests, activity and who wants to join.
+    struct Now: Codable, Equatable {
+        var items = 0
+        var letters = 0
+        var standing = Standing()
+        /// Why there is no connection.
+        var problem = ""
+    }
+
+    var count: Int
+    var now: Now?
+}
+
+/// The relays that Inkan knows by name.
+nonisolated enum Relay {
+    static let inkan = "https://relay.inkan.satslab.xyz"
+
+    static func name(_ url: String) -> String {
+        url == inkan ? "Inkan relay" : url.hasSuffix(".workers.dev") ? "My Cloudflare" : URL(string: url)?.host() ?? url
+    }
+}
+
+/// A vault's room in a relay, and the key that lets devices into it.
+nonisolated struct Room: Codable { var url: String, room: String, key: String }
+
+/// A sign-in to the Inkan relay, whose `page` a browser opens.
+nonisolated struct SignIn: Codable { let page: URL, state: String, secret: String }
+
+nonisolated struct SignedIn: Codable {
+    let url: String, room: String, key: String, email: String
+    var place: Room { Room(url: url, room: room, key: key) }
+}
+
+/// What a Cloudflare API token may do, and the accounts that it is for.
+nonisolated struct TokenFound: Codable, Equatable {
+    struct Check: Codable, Hashable { var name: String, isOk: Bool }
+    var isReady: Bool
+    var checks: [Check]
+    var accounts: [CloudAccount]
+}
+
+nonisolated struct CloudAccount: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var place: String
+    var address: String
 }
 
 /// A device that wants to join.
-nonisolated struct Newcomer: Codable, Hashable {
+nonisolated struct Guest: Codable, Hashable, Identifiable {
+    var id: String { device }
+    var device: String
     var name: String
     var kind: DeviceKind
-    var fingerprint: String
-}
-
-nonisolated struct Joining: Codable, Hashable {
-    var link: String
     var fingerprint: String
 }
 

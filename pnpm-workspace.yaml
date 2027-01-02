@@ -25,3 +25,6 @@ allowBuilds:
 peerDependencyRules:
   allowAny:
     - vite
+
+minimumReleaseAgeExclude:
+  - jose@6.3.2

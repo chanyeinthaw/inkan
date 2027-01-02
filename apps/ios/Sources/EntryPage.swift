@@ -386,17 +386,6 @@ private struct CodeText: View {
 
 // MARK: Agents
 
-extension Device {
-    func hasAccess(_ ids: Set<String>) -> Bool {
-        ids.contains(id) || (twin.map(ids.contains) ?? false)
-    }
-
-    func accessName(_ ids: Set<String>) -> String {
-        guard let twin, ids.contains(id) != ids.contains(twin) else { return name }
-        return name + (ids.contains(id) ? " · App" : " · Server")
-    }
-}
-
 extension Entry {
     var effectiveAccess: Agents {
         let ids = agents.allowed.union((collections ?? []).flatMap(\.devices))
@@ -410,10 +399,10 @@ extension Agents {
         return []
     }
 
-    func access(_ computers: [Device]) -> [(id: String?, name: String, icon: String?)] {
+    func access(_ devices: [Device]) -> [(id: String?, name: String, icon: String?)] {
         let ids = allowed
-        var names: [(String?, String, String?)] = computers.filter { $0.hasAccess(ids) }.map { ($0.id, $0.accessName(ids), $0.kind.icon) }
-        if ids.contains(where: { id in !computers.contains { $0.id == id || $0.twin == id } }) { names.append((nil, "Removed", nil)) }
+        var names: [(String?, String, String?)] = devices.filter { ids.contains($0.id) }.map { ($0.id, $0.name, $0.kind.icon) }
+        if ids.contains(where: { id in !devices.contains { $0.id == id } }) { names.append((nil, "Removed", nil)) }
         return names
     }
 
@@ -421,7 +410,7 @@ extension Agents {
     func text(_ devices: [Device]) -> String {
         switch self {
         case .ask: "Ask"
-        case .unattended: access(devices.computers).map(\.name).joined(separator: ", ")
+        case .unattended: access(devices).map(\.name).joined(separator: ", ")
         }
     }
 }
@@ -489,7 +478,6 @@ struct UnattendedSheet: View {
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var chosen: Set<String>
-    @State private var expanded: Set<String> = []
     @State private var action = Action()
 
     init(entry: Entry) {
@@ -513,17 +501,7 @@ struct UnattendedSheet: View {
                 }
             }
             Card {
-                ForEach(vault.devices.computers.filter { !$0.isThis }) { device in
-                    if let twin = device.twin {
-                        computer(device, twin)
-                        if expanded.contains(device.id) {
-                            choice(device.id, "Mac app")
-                            choice(twin, "Server")
-                        }
-                    } else {
-                        choice(device.id, device.name, icon: device.kind.icon)
-                    }
-                }
+                ForEach(vault.devices.filter { $0.kind == .cli && !$0.isApprover || entry.agents.allowed.contains($0.id) }) { choice($0) }
             }
             Button(entry.collections?.contains { !$0.devices.isEmpty } == true ? "Clear direct access" : "Ask every time") { chosen.removeAll() }
                 .font(.subheadline.weight(.semibold)).tint(.primary).frame(minHeight: 44)
@@ -533,53 +511,20 @@ struct UnattendedSheet: View {
         .acting(action)
     }
 
-    private func computer(_ device: Device, _ twin: String) -> some View {
-        let app = chosen.contains(device.id), server = chosen.contains(twin)
-        let open = expanded.contains(device.id)
+    private func choice(_ device: Device) -> some View {
+        let isOn = chosen.contains(device.id)
         return Button {
-            withAnimation(.snappy) {
-                if open { expanded.remove(device.id) } else { expanded.insert(device.id) }
-            }
+            if isOn { chosen.remove(device.id) } else { chosen.insert(device.id) }
         } label: {
             HStack(spacing: 12) {
-                Icon(name: device.kind.icon, style: .color, side: 25)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(device.name)
-                    Text(app ? (server ? "Mac app and server" : "Mac app only") : (server ? "Server only" : "No access"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                DeviceLabel(name: device.name, kind: device.kind)
                 Spacer()
-                mark(app || server, partial: app != server)
-                Icon(name: "chev", side: 16).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
+                CheckMark(isOn: isOn)
             }
-            .padding(.horizontal, 16).padding(.vertical, 10).contentShape(.rect)
+            .padding(.horizontal, 16).frame(minHeight: 56).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityValue(open ? "Expanded" : "Collapsed")
-    }
-
-    private func choice(_ id: String, _ name: String, icon: String? = nil) -> some View {
-        let selected = chosen.contains(id)
-        return Button {
-            if selected { chosen.remove(id) } else { chosen.insert(id) }
-        } label: {
-            HStack(spacing: 12) {
-                if let icon { Icon(name: icon, style: .color, side: 25) }
-                Text(name).font(icon == nil ? .subheadline : .body)
-                Spacer()
-                mark(selected)
-            }
-            .padding(.leading, icon == nil ? 53 : 16).padding(.trailing, 16)
-            .frame(minHeight: icon == nil ? 46 : 56).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func mark(_ selected: Bool, partial: Bool = false) -> some View {
-        Image(systemName: partial ? "minus.circle.fill" : selected ? "checkmark.circle.fill" : "circle")
-            .font(.title2).foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.4))
-            .accessibilityHidden(true)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func save() {

@@ -20,8 +20,6 @@
     <key>CFBundleURLName</key><string>app.inkan.ios</string>
     <key>CFBundleURLSchemes</key><array><string>inkan</string></array>
   </dict></array>
-  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSFaceIDUsageDescription</key><string>To open your vault.</string>
   <key>NSCameraUsageDescription</key><string>To scan QR codes.</string>
-  <key>NSLocalNetworkUsageDescription</key><string>To reach a vault on your network.</string>
 </dict></plist>

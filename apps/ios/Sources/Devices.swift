@@ -32,130 +32,183 @@ struct DeviceLabel: View {
     }
 }
 
-/// All devices, or those of one kind.
+/// The devices of the vault, and the relay that connects them.
 struct DevicesPage: View {
-    var kind: DeviceKind?
     @Environment(Vault.self) private var vault
-    @State private var isScanning = false
     @State private var opened: Device?
+    @State private var isFull = false
+
+    private var relay: String? { vault.status?.relay }
+    private var places: Standing.Places? { vault.standing.places }
 
     var body: some View {
-        let devices = vault.devices.computers.filter { kind == nil || $0.kind == kind }
+        let isAlone = relay == nil && vault.devices.count == 1
         CardPage {
-            if !devices.isEmpty {
+            if !vault.guests.isEmpty {
                 Card {
-                    ForEach(devices) { device in
-                        Button { opened = device } label: { DeviceRow(device: device, server: vault.devices.server(of: device)) }.buttonStyle(.plain)
+                    ForEach(vault.guests) { guest in
+                        Button { vault.asked = .guest(guest) } label: {
+                            DeviceRow(name: guest.name, note: "Wants to join", kind: guest.kind) { Circle().fill(Color.seal).frame(width: 9, height: 9) }
+                        }
+                        .buttonStyle(.plain)
                     }
+                }
+            }
+            Card {
+                ForEach(vault.devices.sorted { $0.isThis && !$1.isThis }) { device in
+                    Button { opened = device } label: {
+                        DeviceRow(name: device.isThis ? "\(device.name) · This iPhone" : device.name, note: note(device), kind: device.kind) { if relay != nil, device.through == nil { OnlineMark(device: device) } }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !isAlone {
+                Card(title: "Relay") {
+                    if vault.keys.isHere { Button { vault.asked = .reach } label: { through }.buttonStyle(.plain) } else { through }
+                    if relay == Relay.inkan, let account = Account.email { Line("Account", account) }
+                    if let places { Line("Devices", "\(places.taken) of \(places.most)") }
+                    if let moving = vault.standing.moving { Line("Moving from", "\(Relay.name(moving.from)) · \(moving.done) of \(moving.total)") }
+                }
+                if !vault.now.problem.isEmpty { Text(vault.now.problem).font(.footnote).foregroundStyle(.secondary) }
+                if vault.unsent > 0 { Card { Line("Only on this iPhone", vault.unsent == 1 ? "1 entry" : "\(vault.unsent) entries") } }
+                if vault.keys.isHere, relay != nil {
+                    WideButton("Add Device") { if let places, places.taken >= places.most { isFull = true } else { vault.asked = .invite } }
                 }
             }
         }
         .refreshable { await vault.pull() }
         .overlay {
-            if devices.isEmpty {
-                EmptyPage(title: "No Devices", icon: "devices", style: .color) { if vault.keys.isHere { WideButton("Add Device", icon: "scan", fits: true) { isScanning = true } } }
-            }
+            if isAlone { EmptyPage(title: "No Other Devices", icon: "devices", style: .color) { if vault.keys.isHere { WideButton("Connect", fits: true) { vault.asked = .reach } } } }
         }
         .onPage()
         .navigationTitle("Devices")
-        .toolbar { if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("Add Device", "scan") { isScanning = true } } } }
-        .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
         .sheet(item: $opened) { DeviceSheet(device: $0) }
+        .alert("\(places?.taken ?? 0) of \(places?.most ?? 0) devices", isPresented: $isFull) {
+            Button("Use My Cloudflare") { vault.asked = .reach }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var through: some View {
+        Line(label: "Through") {
+            Text(relay.map(Relay.name) ?? "Not connected")
+            if vault.keys.isHere { Icon(name: "chev", side: 17) }
+        }
+    }
+
+    private func note(_ device: Device) -> String {
+        if let host = vault.devices.first(where: { $0.id == device.through }) { return "Through \(host.name)" }
+        return device.isApprover ? "Approves" : ""
     }
 }
 
-/// A device in a list. Its icon says what it is, and the line below its name what it does for the vault.
-private struct DeviceRow: View {
-    let device: Device
-    let server: Device
-
-    private var roles: String { [device.isApprover ? "Approves" : nil, server.url != nil ? "Meeting point" : nil].compactMap { $0 }.joined(separator: " · ") }
+/// A device in a list. Its icon says what it is.
+private struct DeviceRow<End: View>: View {
+    let name: String
+    let note: String
+    let kind: DeviceKind
+    @ViewBuilder let end: End
 
     var body: some View {
         HStack(spacing: 14) {
-            Icon(name: device.kind.icon, style: .color, side: 30)
+            Icon(name: kind.icon, style: .color, side: 30)
                 .frame(width: 46, height: 46)
                 .background(Color.page, in: .rect(cornerRadius: 13))
                 .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(Color.edge, lineWidth: .hairline) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.name).fontWeight(.medium).lineLimit(1)
-                if !roles.isEmpty { Text(roles).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                Text(name).fontWeight(.medium).lineLimit(1)
+                if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 8)
-            if device.isThis {
-                Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Color.fill, in: .capsule)
-            }
+            end
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.horizontal, 14).padding(.vertical, 11).frame(minHeight: 68)
         .contentShape(.rect)
     }
 }
 
+/// Whether a device is there, or when it was last.
+private struct OnlineMark: View {
+    let device: Device
+    @Environment(Vault.self) private var vault
+
+    var body: some View {
+        let isOnline = vault.isOnline(device)
+        HStack(spacing: 7) {
+            Text(isOnline ? "Online" : device.isThis ? "Offline" : device.seenAt.timeIntervalSince1970 == 0 ? "Waiting" : device.seenAt.formatted(.relative(presentation: .named)))
+                .font(.subheadline).foregroundStyle(.secondary)
+            Circle().fill(isOnline ? Color.green : Color.secondary.opacity(0.4)).frame(width: 7, height: 7).accessibilityHidden(true)
+        }
+        .fixedSize()
+    }
+}
+
+/// Shows the code that a new device scans. Once one came, its sheet takes the place of this one.
+struct InviteSheet: View {
+    @Environment(Vault.self) private var vault
+    @Environment(\.dismiss) private var close
+    @State private var link = ""
+    @State private var copies = 0
+    @State private var action = Action()
+
+    var body: some View {
+        FittedSheet {
+            Text("Scan with Inkan").font(.title3.weight(.semibold))
+            QRCode(text: link).frame(width: 232, height: 232).padding(16)
+                .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge, lineWidth: .hairline) }
+            HStack(spacing: 10) {
+                WideButton("Cancel", look: .quiet) { close() }
+                WideButton("Copy Link", icon: "link") {
+                    // Not only for this iPhone, because the link is for another device.
+                    UIPasteboard.general.string = link
+                    copies += 1
+                }
+                .disabled(link.isEmpty)
+                .sensoryFeedback(.success, trigger: copies)
+            }
+        }
+        .acting(action)
+        .onAppear { action.run { link = try await vault.core.invite() } }
+    }
+}
+
 /// Asks before a device joins.
-struct AddDeviceSheet: View {
-    let link: String
-    let device: Newcomer
+struct GuestSheet: View {
+    let guest: Guest
     @Environment(Vault.self) private var vault
     @Environment(\.dismiss) private var close
     @State private var canApprove: Bool
     @State private var action = Action()
 
-    init(link: String, device: Newcomer) {
-        (self.link, self.device) = (link, device)
-        canApprove = device.kind == .mac || device.kind == .iphone
+    init(guest: Guest) {
+        self.guest = guest
+        canApprove = guest.kind == .mac || guest.kind == .iphone
     }
 
     var body: some View {
         FittedSheet {
             VStack(spacing: 12) {
-                Icon(name: device.kind.icon, style: .color, side: 60)
-                Text("Add \(device.name)?").font(.title3.weight(.semibold))
+                Icon(name: guest.kind.icon, style: .color, side: 60)
+                Text("Add \(guest.name)?").font(.title3.weight(.semibold))
             }
             Card {
-                Line("Kind", device.kind.name)
-                Line(label: "Key") { Text(device.fingerprint).font(.callout.monospaced()) }
+                Line("Kind", guest.kind.name)
+                Line(label: "Fingerprint") { Text(guest.fingerprint).font(.callout.monospaced()) }
                 Toggle("Can approve", isOn: $canApprove).tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
             }
             HStack(spacing: 10) {
-                WideButton("Cancel", look: .quiet) { close() }
-                WideButton("Add", icon: "face") {
+                WideButton("Don't Add", look: .quiet) {
                     action.run {
-                        let new = Device(id: link, name: device.name, kind: device.kind, fingerprint: device.fingerprint, isApprover: canApprove, isThis: false)
-                        try await vault.act("Add \(device.name)") { shown in
-                            if !shown.devices.contains(where: { $0.fingerprint == new.fingerprint }) { shown.devices.append(new) }
-                        } _: { try await $0.approveJoin(link, canApprove: canApprove, keys: $1) }
+                        try await vault.refuse(guest)
                         close()
                     }
                 }
-            }
-        }
-        .acting(action)
-    }
-}
-
-/// Asks before a new computer gets the vault and becomes a meeting point.
-struct SetUpSheet: View {
-    let url: String
-    let code: String
-    @Environment(Vault.self) private var vault
-    @Environment(\.dismiss) private var close
-    @State private var action = Action()
-
-    private var host: String { url.replacing("https://", with: "") }
-
-    var body: some View {
-        FittedSheet {
-            VStack(spacing: 12) {
-                Icon(name: DeviceKind.cli.icon, style: .color, side: 60)
-                Text("Set Up \(host)?").font(.title3.weight(.semibold))
-            }
-            HStack(spacing: 10) {
-                WideButton("Cancel", look: .quiet) { close() }
-                WideButton("Set Up", icon: "face") {
+                WideButton("Add", icon: "face") {
                     action.run {
-                        try await vault.act("Set up \(host)") { _ in } _: { try await $0.setUp(url: url, code: code, keys: $1) }
+                        let new = Device(id: guest.device, name: guest.name, kind: guest.kind, fingerprint: guest.fingerprint, isApprover: canApprove, isThis: false)
+                        try await vault.act("Add \(guest.name)") { shown in
+                            if !shown.devices.contains(where: { $0.id == new.id }) { shown.devices.append(new) }
+                        } _: { try await $0.admit(guest.device, canApprove: canApprove, keys: $1) }
                         close()
                     }
                 }
@@ -171,18 +224,6 @@ private struct DeviceSheet: View {
     @Environment(\.dismiss) private var close
     @State private var action = Action()
     @State private var isRemoving = false
-    @State private var isTyping = false
-    /// Where it says it answers, if it runs a server.
-    @State private var server: String?
-    /// Nobody says where a machine answers without a meeting point, and then the owner has to.
-    @State private var isOffline = false
-    @State private var url = ""
-
-    /// The one that serves, which on a Mac is beside the app.
-    private var host: Device { vault.devices.server(of: device) }
-    /// The last meeting point cannot go.
-    private var isOnly: Bool { host.url != nil && vault.devices.points.count == 1 }
-    private var known: String? { host.url ?? server }
 
     var body: some View {
         FittedSheet {
@@ -191,55 +232,21 @@ private struct DeviceSheet: View {
                 Text(device.name).font(.title3.weight(.semibold))
             }
             Card {
-                Line("Kind", host.id == device.id ? device.kind.name : "Mac app and server")
-                Line(label: "Key") { Text(device.fingerprint).font(.callout.monospaced()) }
-                if host.id != device.id { Line(label: "Server's key") { Text(host.fingerprint).font(.callout.monospaced()) } }
+                Line("Kind", device.kind.name)
+                Line(label: "Fingerprint") { Text(device.fingerprint).font(.callout.monospaced()) }
                 Line("Can approve", device.isApprover ? "Yes" : "No")
-                if host.kind == .cli {
-                    Line("Server", known.map { $0.replacing("https://", with: "") } ?? "Not reachable")
-                    if let known, vault.keys.isHere, !isOnly {
-                        Toggle("Meeting point", isOn: .init { host.url != nil } set: { isOn in
-                            run(isOn ? "Make \(device.name) a meeting point" : "End \(device.name) as a meeting point") { $0.device(host.id) { $0.url = isOn ? known : nil } } _: { try await $0.setPoint(host.id, url: isOn ? known : "", keys: $1) }
-                        })
-                        .tint(.green).padding(.horizontal, 16).frame(minHeight: 50)
-                    }
-                    if host.url != nil, !isOnly { Line("Used first", host.isFirst ? "Yes" : "No") }
-                }
             }
-            if vault.keys.isHere {
-                HStack(spacing: 10) {
-                    if !isOnly, !device.isThis { WideButton("Remove", look: .quiet) { isRemoving = true } }
-                    if host.url != nil, !host.isFirst { WideButton("Use First") { run("Use \(device.name) first") { $0.putFirst(host.id) } _: { try await $0.putFirst(host.id, keys: $1) } } }
-                    if host.kind == .cli, known == nil, isOffline { WideButton("Make Meeting Point") { isTyping = true } }
-                }
-            }
+            if vault.keys.isHere, !device.isThis { WideButton("Remove", look: .quiet) { isRemoving = true } }
         }
         .acting(action)
         .alert("Remove \(device.name)?", isPresented: $isRemoving) {
             Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) { run("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) } }
-        }
-        .alert("Where does \(device.name) answer?", isPresented: $isTyping) {
-            TextField("vault.example.com", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("Cancel", role: .cancel) {}
-            Button("Make Meeting Point") { run("Make \(device.name) a meeting point") { $0.device(host.id) { $0.url = address(url) } } _: { try await $0.setPoint(host.id, url: address(url), keys: $1) } }
-        }
-        .task {
-            guard host.kind == .cli, host.url == nil else { return }
-            do { server = try await vault.core.servers()[host.id] } catch { isOffline = true }
+            Button("Remove", role: .destructive) {
+                action.run {
+                    try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
+                    close()
+                }
+            }
         }
     }
-
-    private func run(_ reason: String, _ change: @escaping (inout Shown) -> Void, _ work: @escaping (Core, String) async throws -> Void) {
-        action.run {
-            try await vault.act(reason, change, work)
-            close()
-        }
-    }
-}
-
-/// A server's address as typed, in full.
-func address(_ typed: String) -> String {
-    let text = typed.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/\/+$/, with: "")
-    return text.contains("://") ? text : "https://\(text)"
 }

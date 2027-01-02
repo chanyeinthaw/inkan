@@ -51,9 +51,12 @@ private struct Home: View {
             case nil: if vault.problem.isEmpty { Color.page.ignoresSafeArea() } else { ContentUnavailableView(vault.problem, systemImage: "exclamationmark.triangle") }
             }
         }
-        .task { await vault.refresh() }
-        .task(id: scene == .background) { if scene != .background { await vault.follow() } }
-        .onOpenURL { url in vault.linkAction.run { try await vault.open(link: url.absoluteString) } }
+        .task {
+            await vault.refresh()
+            await vault.run()
+        }
+        .onChange(of: scene) { _, now in if now == .active { Task { await vault.pull() } } }
+        .onOpenURL { url in vault.linkAction.run { try vault.open(link: url.absoluteString) } }
     }
 }
 

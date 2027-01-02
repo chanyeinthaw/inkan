@@ -53,6 +53,9 @@ priv fn guests() -> Guests needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.
 }
 
 @derive(std.Json)
+priv struct Refuse { priv device: str }
+
+@derive(std.Json)
 priv struct ApproveJoin { priv device: str, priv can_approve: bool, priv keys: str }
 
 priv fn approve_join(q: ApproveJoin) -> Nothing needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
@@ -68,6 +71,19 @@ priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, vault.Log }
     let (s, me) = (vault.load()?, need_me()?)
     s.remove_device(keys_of(mut s, me, q.keys)?, q.id)?
     Nothing {}
+}
+
+/// `begun` is what `relay.sign_in` answered.
+@derive(std.Json)
+priv struct SignedInWith { priv begun: peers.SignIn, priv link: str }
+
+@derive(std.Json)
+priv struct SignedIn { priv url: str, priv room: str, priv key: str, priv email: str }
+
+/// The room that the relay's page gave, for `relay.use`.
+priv fn signed_in(q: SignedInWith) -> SignedIn fails { vault.Problem } {
+    let got = q.begun.read(q.link)?
+    SignedIn { url: got.room.url.clone(), room: got.room.room.clone(), key: got.room.key.clone(), email: got.email.clone() }
 }
 
 @derive(std.Json)

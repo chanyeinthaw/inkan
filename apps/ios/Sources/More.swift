@@ -53,9 +53,9 @@ struct UnattendedPage: View {
     var body: some View {
         let entries = vault.entries.filter { !$0.isTrashed && !$0.effectiveAccess.allowed.isEmpty }
         let allowed = Set(entries.flatMap { $0.effectiveAccess.allowed })
-        let devices = vault.devices.computers.filter { $0.hasAccess(allowed) }
+        let devices = vault.devices.filter { allowed.contains($0.id) }
         let filter = devices.first { $0.id == selected }
-        let results = entries.found(search).filter { filter?.hasAccess($0.effectiveAccess.allowed) ?? true }
+        let results = entries.found(search).filter { filter == nil || $0.effectiveAccess.allowed.contains(filter!.id) }
 
         List(results) { entry in
             Button { opened = entry } label: {
@@ -104,21 +104,15 @@ struct UnattendedPage: View {
 struct SettingsPage: View {
     @Environment(Vault.self) private var vault
     @State private var isChanging = false
-    /// Computers that do not answer. A stolen one has to go before the phrase changes.
-    @State private var away: [Device] = []
-    @State private var isAsking = false
-    @State private var action = Action()
 
     var body: some View {
         CardPage {
             Card {
                 Line("Name", vault.status?.name ?? "")
-                Line("Server", vault.status?.url.flatMap { URL(string: $0)?.host() } ?? "")
-                Line("Last synced", !vault.isOffline ? "Now" : vault.status?.syncedAt.flatMap { $0.timeIntervalSince1970 > 0 ? $0.formatted(.relative(presentation: .named)) : nil } ?? "Never")
             }
             if vault.keys.isHere {
                 Card {
-                    Button { action.run { try await start() } } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
+                    Button { isChanging = true } label: { Line(label: "Change Phrase") { Icon(name: "chev", side: 17) } }.buttonStyle(.plain)
                     if let waiting = vault.status?.waiting, !waiting.isEmpty { Line("Waiting for", waiting.formatted(.list(type: .and))) }
                 }
             }
@@ -136,17 +130,6 @@ struct SettingsPage: View {
         }
         .onPage()
         .navigationTitle("Settings")
-        .acting(action)
-        .alert("Cannot reach \(away.first?.name ?? ""). Is it still yours?", isPresented: $isAsking, presenting: away.first) { device in
-            // Afterwards, because an alert that closes would take the next question with it.
-            Button("Yes") { Task { next() } }
-            Button("Remove", role: .destructive) {
-                action.run {
-                    try await vault.act("Remove \(device.name)") { $0.remove(device: device.id) } _: { try await $0.removeDevice(device.id, keys: $1) }
-                    next()
-                }
-            }
-        }
         .sheet(isPresented: $isChanging) {
             NavigationStack {
                 PhrasePage { phrase in
@@ -158,17 +141,4 @@ struct SettingsPage: View {
             .interactiveDismissDisabled()
         }
     }
-
-    private func start() async throws {
-        let ids = try await vault.core.away()
-        away = vault.devices.filter { ids.contains($0.id) }
-        ask()
-    }
-
-    private func next() {
-        away.removeFirst()
-        ask()
-    }
-
-    private func ask() { if away.isEmpty { isChanging = true } else { isAsking = true } }
 }

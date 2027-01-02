@@ -13,10 +13,6 @@ struct Shown {
         entries[at].isUnsent = true
     }
 
-    mutating func device(_ id: String, _ change: (inout Device) -> Void) {
-        if let at = devices.firstIndex(where: { $0.id == id }) { change(&devices[at]) }
-    }
-
     /// Moves a request from those that wait to where it belongs once it is answered.
     mutating func answer(_ id: String, _ state: Request.State, hours: Int = 0, members: [String]? = nil) {
         guard let at = requests.waiting.firstIndex(where: { $0.id == id }) else { return }
@@ -39,11 +35,6 @@ struct Shown {
         requests.past.insert(request, at: 0)
     }
 
-    mutating func remove(device id: String) {
-        // The server of a Mac goes with it.
-        let twin = devices.first { $0.id == id && $0.kind == .mac }?.twin
-        devices.removeAll { $0.id == id || $0.id == twin }
-    }
-
-    mutating func putFirst(_ id: String) { for at in devices.indices { devices[at].isFirst = devices[at].id == id } }
+    /// What connects through a device goes with it.
+    mutating func remove(device id: String) { devices.removeAll { $0.id == id || $0.through == id } }
 }

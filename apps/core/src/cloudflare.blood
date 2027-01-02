@@ -1,0 +1,37 @@
+/// A relay on the owner's own Cloudflare account.
+namespace core
+
+@derive(std.Json)
+priv struct AskToken { priv token: str }
+
+@derive(std.Json)
+priv struct PlacedAccount { priv id: str, priv name: str, priv place: str, priv address: str }
+
+@derive(std.Json)
+priv struct TokenFound { priv is_ready: bool, priv checks: Vec<cloudflare.Check>, priv accounts: Vec<PlacedAccount> }
+
+/// What an API token may do, and the accounts that it is for.
+priv fn look_at_token(q: AskToken) -> TokenFound needs { fetch.Http } fails { vault.Problem } {
+    let f = cloudflare.look(q.token) catch { e => fail vault.problem(e.message) }
+    TokenFound { is_ready: f.is_ready(), checks: f.checks.clone(), accounts: [PlacedAccount { id: a.id.clone(), name: a.name.clone(), place: a.place.clone(), address: a.address() } for a in f.accounts] }
+}
+
+/// `path` is the relay's program, which the app has.
+@derive(std.Json)
+priv struct MakeRelay { priv token: str, priv account: cloudflare.Account, priv path: str }
+
+@derive(std.Json)
+priv struct MadeRelay { priv url: str, priv room: str, priv key: str }
+
+/// Puts a relay there. It answers within a minute, and `relay.use` has the devices use it.
+priv fn make_relay(q: MakeRelay) -> MadeRelay needs { crypto.Crypto, fetch.Http, std.sys.Fs } fails { vault.Problem } {
+    let code = std.sys.Fs.read(q.path) catch { std.sys.IoError { .. } => fail vault.problem("The relay's program is missing. Install Inkan again") }
+    let made = cloudflare.make(q.token, q.account, code) catch { e => fail vault.problem(e.message) }
+    MadeRelay { url: made.url, room: made.room, key: made.key }
+}
+
+@derive(std.Json)
+priv struct RelayAt { priv url: str }
+
+@derive(Copy, std.Json)
+priv struct IsThere { priv is_there: bool }

@@ -39,7 +39,7 @@ struct ActivityPage: View {
         .onPage()
         .navigationTitle("Activity")
         .refreshable { await reload() }
-        .task { await reload() }
+        .task(id: vault.now.letters) { await reload() }
     }
 
     private func row(_ item: Reading) -> some View {
@@ -61,8 +61,6 @@ struct ActivityPage: View {
 
     private func reload() async {
         do {
-            // What this iPhone opened itself is sent by a sync.
-            await vault.send()
             let found = try await vault.core.activity(of: entry, before: nil)
             (items, hasMore, problem) = (found.items, found.hasMore, "")
         } catch { if items.isEmpty { problem = error.localizedDescription } }

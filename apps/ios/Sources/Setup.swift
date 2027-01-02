@@ -3,10 +3,13 @@ import SwiftUI
 
 /// The app before it has a vault.
 struct Setup: View {
-    private enum Way: Hashable { case create, recover, join, invited(String), goOn }
+    private enum Way: Hashable { case create, recover(URL), join(String), goOn }
 
     @Environment(Vault.self) private var vault
     @State private var path: [Way] = []
+    @State private var isScanning = false
+    @State private var isChoosing = false
+    @State private var action = Action()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -16,79 +19,39 @@ struct Setup: View {
             }
             .padding(.bottom, 60)
             .footer {
-                WideButton("Create Vault") { path = [.create] }
-                WideButton("Join a Vault", look: .quiet) { path = [.join] }
-                WideButton("Recover", look: .link) { path = [.recover] }
+                WideButton("New Vault") { path = [.create] }
+                WideButton("Join a Vault", look: .quiet) { isScanning = true }
+                WideButton("Recover", look: .link) { isChoosing = true }
             }
             .navigationDestination(for: Way.self) { way in
                 switch way {
-                case .create: ServerPage(needsCode: true) { url, code in
-                    PhrasePage { phrase in try await start { try await vault.core.create(url: url, code: code, phrase: phrase, name: UIDevice.current.name) } }
-                }
-                case .recover: ServerPage { url, _ in
-                    TypePhrasePage(title: "Recover") { phrase in try await start { try await vault.core.recover(url: url, phrase: phrase, name: UIDevice.current.name) } }
-                }
-                case .join: ServerPage(takesInvite: true) { url, _ in JoinPage(url: url) }
-                case .invited(let link): JoinPage(url: link)
-                case .goOn: JoinPage(url: nil)
+                case .create: PhrasePage(note: "Your vault is only on your devices") { phrase in try await start { try await vault.core.create(phrase: phrase, name: UIDevice.current.name) } }
+                case .recover(let backup): TypePhrasePage(title: "Recover") { phrase in try await start { try await vault.core.recover(backup, phrase: phrase, name: UIDevice.current.name) } }
+                case .join(let link): JoinPage(link: link)
+                case .goOn: JoinPage(link: nil)
                 }
             }
         }
+        .acting(action)
+        .sheet(isPresented: $isScanning) { ScanSheet { try vault.open(link: $0) } }
+        .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.item]) { result in action.run { path = [.recover(try result.get().imported())] } }
         .onChange(of: vault.invite, initial: true) {
             guard let link = vault.invite else { return }
             vault.invite = nil
-            path = [.invited(link)]
+            path = [.join(link)]
         }
-        .onAppear { if path.isEmpty, vault.status?.stage == .joining { path = [vault.status?.isLetIn == true ? .goOn : .join] } }
+        .onAppear { if path.isEmpty, vault.status?.stage == .joining { path = [.goOn] } }
     }
 
     /// Asks for Face ID first, so that a vault is only made when its keys can be kept.
     private func start(_ make: () async throws -> String) async throws {
         try await Keys.turnOn()
+        vault.isSettling = true
+        defer { vault.isSettling = false }
         try await vault.keys.keep(make())
+        vault.isSettling = false
         await vault.refresh()
-    }
-}
-
-private struct ServerPage<Next: View>: View {
-    var needsCode = false
-    /// Scanning another device's code takes the place of an address.
-    var takesInvite = false
-    @ViewBuilder let next: (_ url: String, _ code: String) -> Next
-    @Environment(Vault.self) private var vault
-    @State private var url = ""
-    @State private var code = ""
-    @State private var isScanning = false
-    @State private var hasScanned = false
-    @State private var goesOn = false
-
-    var body: some View {
-        CardPage {
-            Card {
-                FieldLine(label: "Address", text: $url, prompt: "vault.example.com", keyboard: .URL)
-                if needsCode { FieldLine(label: "Setup code", text: $code, prompt: "K7QX-M2PD", keyboard: .asciiCapable, caps: .characters, isMono: true) }
-            }
-        }
-        .footer { WideButton("Continue") { goesOn = true }.disabled(url.isEmpty || needsCode && code.isEmpty) }
-        .navigationTitle("Server").navigationBarTitleDisplayMode(.inline)
-        .toolbar { if needsCode || takesInvite { ToolbarItem(placement: .primaryAction) { IconButton("Scan", "scan") { isScanning = true } } } }
-        .sheet(isPresented: $isScanning) {
-            ScanSheet { text in
-                if takesInvite {
-                    guard isInvite(text) else { throw CoreError(message: "That is not a code to join a vault") }
-                    return vault.invite = text
-                }
-                guard var parts = URLComponents(string: text), parts.host != nil, let found = parts.fragment else { throw CoreError(message: "That is not a setup code") }
-                parts.fragment = nil
-                (url, code) = (parts.string ?? "", found)
-            }
-        }
-        .navigationDestination(isPresented: $goesOn) { next(address(url), code.trimmingCharacters(in: .whitespaces)) }
-        .onAppear {
-            if url.isEmpty { url = vault.status?.url ?? "" }
-            // The code is the way that needs no typing.
-            if takesInvite, !hasScanned { (isScanning, hasScanned) = (true, true) }
-        }
+        if vault.status?.relay == nil { vault.asked = .reach }
     }
 }
 
@@ -96,6 +59,7 @@ private struct ServerPage<Next: View>: View {
 
 /// Shows a new phrase, then checks that it was written down. `done` gets the phrase.
 struct PhrasePage: View {
+    var note = ""
     let done: (String) async throws -> Void
     @Environment(Vault.self) private var vault
     @State private var words: [String] = []
@@ -106,6 +70,7 @@ struct PhrasePage: View {
     var body: some View {
         ScrollView { WordGrid(count: words.count) { Text(words[$0]).fontWeight(.medium) } }
             .footer {
+                if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
                 WideButton("I Wrote It Down") { isChecking = true }.disabled(words.isEmpty)
                 WideButton("Use My Own", look: .link) { isTyping = true }
             }
@@ -270,108 +235,70 @@ struct TypePhrasePage: View {
 
 // MARK: Join
 
-/// Waits to be let in. Without an invite it shows the link that a device in the vault scans.
+/// Waits to be let in.
 private struct JoinPage: View {
-    /// An address or an invite. Nil to go on with a vault that was on its way when the app closed.
-    let url: String?
+    /// Nil to go on with what was not done when the app closed.
+    let link: String?
     @Environment(Vault.self) private var vault
-    @State private var joining: Joining?
+    @State private var fingerprint = ""
     @State private var progress: Progress?
-    @State private var isStuck = false
     @State private var problem = ""
-    @State private var copies = 0
     /// Got from the vault, and kept once Face ID is on.
     @State private var keys: String?
     @State private var action = Action()
-    /// Counts how often the owner had it try again.
-    @State private var turn = 0
 
     var body: some View {
         VStack(spacing: 24) {
+            if problem.isEmpty { Seal(side: 62) }
             if let progress {
-                Seal(side: 62)
-                Text(isStuck ? "Connection Lost" : "Getting Your Vault").font(.title3.weight(.semibold))
+                Text("Getting Your Vault").font(.title3.weight(.semibold))
                 ProgressBar(share: progress.share).frame(width: 200)
                 Text(progress.text).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-            } else if let joining, let url, isInvite(url) {
-                Seal(side: 62)
+            } else if !problem.isEmpty { Text(problem).foregroundStyle(.secondary).multilineTextAlignment(.center) } else if !fingerprint.isEmpty {
                 Text(keys == nil ? "Approve on Your Mac" : "Approved").font(.title3.weight(.semibold))
-                Text(joining.fingerprint).font(.body.monospaced()).foregroundStyle(.secondary).accessibilityLabel("Key \(joining.fingerprint)")
-            } else if let joining {
-                QRCode(text: joining.link).frame(width: 232, height: 232).padding(16)
-                    .background(.white, in: .rect(cornerRadius: 20)).overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color.edge, lineWidth: .hairline) }
-                Text("Scan with Inkan").font(.title3.weight(.semibold))
-                Text(joining.fingerprint).font(.body.monospaced()).foregroundStyle(.secondary).accessibilityLabel("Key \(joining.fingerprint)")
-            } else if joining == nil, !problem.isEmpty, let host = tailnetHost(url) {
-                Text("Cannot Reach Your Mac").font(.title3.weight(.semibold))
-                Card {
-                    Line("Address", host)
-                    Line("Needs", "Tailscale")
-                }
-            } else if !problem.isEmpty { Text(problem).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+                Text(fingerprint).font(.body.monospaced()).foregroundStyle(.secondary).accessibilityLabel("Fingerprint \(fingerprint)")
+            }
+            if keys == nil, !vault.now.problem.isEmpty { Text(vault.now.problem).font(.footnote).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 24)
         .footer {
-            if keys != nil { WideButton("Turn On Face ID", icon: "face") { action.run(finish) } } else if progress != nil {
-                if isStuck { WideButton("Try Again") { isStuck = false; turn += 1 } }
-            } else if let joining, !isInvite(url ?? "") {
-                WideButton("Copy Link", icon: "link", look: .quiet) {
-                    // Not only for this iPhone, because the link is for another device.
-                    UIPasteboard.general.string = joining.link
-                    copies += 1
-                }
-                .sensoryFeedback(.success, trigger: copies)
-            } else if joining == nil, !problem.isEmpty {
-                if tailnetHost(url) != nil { WideButton("Open Tailscale", action: openTailscale) }
-                WideButton("Try Again", look: tailnetHost(url) == nil ? .main : .link) { Task { await start() } }
-            }
+            if keys != nil { WideButton("Turn On Face ID", icon: "face") { action.run(finish) } } else if !problem.isEmpty { WideButton("Try Again") { Task { await join() } } }
         }
         .acting(action)
         .navigationTitle(progress == nil ? "Join a Vault" : "").navigationBarTitleDisplayMode(.inline)
         // SwiftUI may build the page once more while the vault takes its place.
-        .task { if vault.status?.stage != .ready { await start() } }
-        .task(id: Turn(joining: joining, turn: turn)) { await poll() }
+        .task { if vault.status?.stage != .ready { await join() } }
+        .onDisappear { vault.isSettling = false }
     }
 
-    private struct Turn: Equatable { let joining: Joining?, turn: Int }
-
-    private func start() async {
+    private func join() async {
         problem = ""
-        guard let url else { return progress = Progress(done: 0, total: 0) }
-        do { joining = try await vault.core.startJoining(url: url, name: UIDevice.current.name) } catch { problem = error.localizedDescription }
-    }
-
-    private func poll() async {
-        guard joining != nil || url == nil else { return }
+        vault.isSettling = true
+        do { fingerprint = if let link { try await vault.core.startJoining(link: link, name: UIDevice.current.name) } else { vault.status?.fingerprint ?? "" } } catch { return problem = error.localizedDescription }
         while !Task.isCancelled {
             do {
                 let reply = try await vault.core.pollJoining()
+                progress = reply.progress
                 if reply.isDone {
-                    progress = nil
                     keys = reply.keys
-                    if keys == nil { await vault.refresh() } else { action.run(finish) }
-                    return
+                    return action.run(finish)
                 }
-                isStuck = false
-                if let now = reply.progress {
-                    progress = now
-                    continue
-                }
-            } catch { isStuck = progress != nil }
-            // Offline for a moment is no reason to stop.
-            try? await Task.sleep(for: .seconds(1))
+            } catch { return problem = error.localizedDescription }
+            try? await Task.sleep(for: .seconds(progress == nil ? 1 : 0.3))
         }
     }
 
     private func finish() async throws {
-        guard let keys else { return }
-        try await Keys.turnOn()
-        try await vault.keys.keep(keys)
+        if let keys {
+            try await Keys.turnOn()
+            try await vault.keys.keep(keys)
+        }
+        vault.isSettling = false
         await vault.refresh()
     }
 }
 
-private struct QRCode: View {
+struct QRCode: View {
     let text: String
 
     var body: some View {

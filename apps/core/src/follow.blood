@@ -8,9 +8,9 @@ pub shareable service News {
     fn next(count: u64, ms: u64) -> (u64, str)
 }
 
-/// How things are now. `items` and `letters` change whenever the vault did, or requests, activity and who wants to join.
+/// How things are now. `problem` says why there is no connection, once one was tried. `items` and `letters` change whenever the vault did, or requests, activity and who wants to join.
 @derive(std.Json)
-priv struct Now { priv items: i64, priv letters: i64, priv standing: peers.Standing }
+priv struct Now { priv items: i64, priv letters: i64, priv standing: peers.Standing, priv problem: str = "" }
 
 /// With a `port`, others on this computer reach the vault through this app.
 @derive(Copy, std.Json)
@@ -29,13 +29,16 @@ pub fn follow(keeps_files: bool, port: Option<u32>) -> str needs { crypto.Crypto
             let (items, letters, standing) = live.take_news()?
             if items { now.items += 1 }
             if letters { now.letters += 1 }
-            if standing is .Some(x) { now.standing = x.clone() }
+            if standing is .Some(x) {
+                now.standing = x.clone()
+                now.problem = if x.is_connected || x.why == 0 { "" } else { x.problem() }
+            }
             if items || letters || standing.is_some() { News.tell(std.json.encode(now)) }
             event = relay.Lines.next(live.wait_ms())
         }
         live.close()
         now.items += 1
-        News.tell(std.json.encode(Now { standing: peers.Standing {}, ..now }))
+        News.tell(std.json.encode(Now { standing: peers.Standing {}, problem: "", ..now }))
     }
 }
 

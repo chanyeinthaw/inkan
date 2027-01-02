@@ -4,15 +4,16 @@ import UniformTypeIdentifiers
 /// The vault as the app shows it.
 @Observable
 final class Vault {
-    /// What a scanned or opened link asks for.
+    /// What lies over the tabs.
     enum Asked: Identifiable {
-        case request(Request), join(link: String, Newcomer), setUp(url: String, code: String)
+        case request(Request), guest(Guest), reach, invite
 
         var id: String {
             switch self {
             case .request(let request): request.id
-            case .join(let link, _): link
-            case .setUp(let url, _): url
+            case .guest(let guest): guest.id
+            case .reach: "reach"
+            case .invite: "invite"
             }
         }
     }
@@ -33,23 +34,38 @@ final class Vault {
     var failure = ""
     /// Why the vault could not be read.
     private(set) var problem = ""
-    /// How far it is with many changes, after this iPhone was away for a while.
-    private(set) var progress: Progress?
-    private(set) var isOffline = false
+    private(set) var now = News.Now()
+    var standing: Standing { now.standing }
+    /// Devices that want to join and were not turned down.
+    private(set) var guests: [Guest] = []
     var unsent: Int { entries.count { $0.isUnsent } }
     var asked: Asked?
-    /// The code of another device that this iPhone scanned to join its vault.
+    /// The link that this iPhone joins a vault with.
     var invite: String?
-    private var waiting: Task<Void, any Error>?
+    /// While the setup still has to keep the keys, the vault does not take its place.
+    var isSettling = false
     /// Opening a link.
     let linkAction = Action()
+    private var isRunning = false
 
     init(core: Core) {
         self.core = core
         keys = Keys(core)
     }
 
+    func isOnline(_ device: Device) -> Bool { device.isThis ? standing.isConnected : standing.there.contains(device.id) }
+    /// Why nothing gets to the other devices now.
+    var note: String? {
+        guard status?.relay != nil, relayed > 1 else { return nil }
+        if !now.problem.isEmpty { return now.problem }
+        return standing.isConnected && standing.there.isEmpty ? "No devices online" : nil
+    }
+
+    /// The devices that use the relay themselves.
+    var relayed: Int { devices.count { $0.through == nil } }
+
     func refresh() async {
+        guard !isSettling else { return }
         do {
             let status = try await core.status()
             if status.stage == .ready {
@@ -67,10 +83,15 @@ final class Vault {
     }
 
     private func refreshRequests() async {
-        // Offline, what is known stays.
-        guard let fresh = try? await core.requests(), fresh != known.requests else { return }
-        known.requests = fresh
-        show()
+        guard status?.stage == .ready else { return }
+        if let fresh = try? await core.requests(), fresh != known.requests {
+            known.requests = fresh
+            show()
+        }
+        guard keys.isHere, let all = try? await core.guests() else { return }
+        withAnimation(.snappy) { guests = all }
+        // Whoever shows a link waits for this. Anyone else finds the guest in the vault and among the devices.
+        if case .invite = asked, let first = all.first { asked = .guest(first) }
     }
 
     /// Draws what the vault holds, and over it what is still being done.
@@ -95,10 +116,12 @@ final class Vault {
             } catch { failure = error.localizedDescription }
             ahead.removeAll { $0.id == id }
             await refresh()
-            await send()
-            await refresh()
             await refreshRequests()
-            UIApplication.shared.endBackgroundTask(stay)
+            Task {
+                // The others get it meanwhile.
+                try? await Task.sleep(for: .seconds(5))
+                UIApplication.shared.endBackgroundTask(stay)
+            }
         }
     }
 
@@ -108,68 +131,37 @@ final class Vault {
         act(change) { try await work($0, keys) }
     }
 
-    /// Looks for news now, because someone pulled.
+    /// Looks for news now, because someone pulled or opened the app.
     func pull() async {
-        await send()
+        try? await core.wake()
         await refresh()
         await refreshRequests()
     }
 
-    /// Waits for a meeting point to tell of a change. A wait goes on while the app is away, so there is only ever one.
-    private func hear() async throws {
-        let wait = waiting ?? Task { [core] in _ = try await core.wait() }
-        waiting = wait
-        defer { waiting = nil }
-        try await wait.value
-    }
-
-    /// Sends and takes what there is, and learns whether a meeting point is there.
-    func send(_ report: @MainActor (Progress?) -> Void = { _ in }) async {
-        do {
-            try await core.sync(report)
-            isOffline = false
-        } catch { isOffline = true }
-    }
-
-    /// Keeps up with the meeting points until the task ends.
-    func follow() async {
-        defer { progress = nil }
-        var hasCaughtUp = false
-        /// A connection also ends when the iPhone sleeps or changes its network, so the first try after that comes at once.
-        var hasFailed = false
-        while !Task.isCancelled {
-            if status?.stage == .ready {
-                if !hasCaughtUp {
-                    hasCaughtUp = true
-                    await send { self.progress = $0 }
-                    progress = nil
-                    await refresh()
-                    Task { [core] in try? await WeeklyFolder.save(core) }
-                }
-                await refreshRequests()
-                do {
-                    try await hear()
-                    (isOffline, hasFailed) = (false, false)
-                } catch {
-                    // What was written while the connection was gone goes first.
-                    hasCaughtUp = false
-                    try? await Task.sleep(for: .seconds(hasFailed ? 5 : 1))
-                    hasFailed = true
-                }
-                await refresh()
-            } else { try? await Task.sleep(for: .seconds(1)) }
+    /// Keeps the vault alike with the other devices, and shows what changed, until the app ends.
+    func run() async {
+        guard !isRunning else { return }
+        isRunning = true
+        core.follow()
+        Task { [core] in try? await WeeklyFolder.save(core) }
+        var count = 0
+        while true {
+            do {
+                let news = try await core.news(after: count)
+                count = news.count
+                guard let next = news.now else { continue }
+                let before = now
+                now = next
+                if next.items != before.items || next.standing != before.standing { await refresh() }
+                if next.items != before.items || next.letters != before.letters { await refreshRequests() }
+            } catch { try? await Task.sleep(for: .seconds(5)) }
         }
     }
 
-    /// Makes a change on this iPhone and shows it. The server gets it after that, or later when it cannot be reached.
+    /// Makes a change on this iPhone and shows it.
     func change(_ work: (Core) async throws -> Void) async throws {
         try await work(core)
         await refresh()
-        Task {
-            await send()
-            await refresh()
-            await refreshRequests()
-        }
     }
 
     /// Makes a change that needs Face ID.
@@ -185,37 +177,32 @@ final class Vault {
 
     func entry(_ id: String) -> Entry? { entries.first { $0.id == id } }
 
-    /// Opens a link to a request or to join, `https` as the server makes them or `inkan` for this app, or a new computer's
-    /// setup code, which is an address with the code behind it.
-    func open(link: String) async throws {
+    /// Does not let a device in.
+    func refuse(_ guest: Guest) async throws {
+        try await core.refuse(guest.device)
+        await refreshRequests()
+    }
+
+    /// Opens a link to join a vault, `https` as another device shows it or `inkan` for this app.
+    func open(link: String) throws {
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/^inkan:/, with: "https:")
-        guard status?.stage == .ready else {
-            if isInvite(link) { invite = link }
-            return
-        }
-        if let parts = URLComponents(string: link), let host = parts.host, let code = parts.fragment, ["", "/"].contains(parts.path) {
-            asked = .setUp(url: address(host + (parts.port.map { ":\($0)" } ?? "")), code: code)
-            return
-        }
-        switch URL(string: link)?.pathComponents.dropLast().last {
-        case "i": throw CoreError(message: "This iPhone has a vault already")
-        case "r": asked = .request(try await core.openRequest(link))
-        case "j": asked = .join(link: link, try await core.openJoin(link))
-        default: throw CoreError(message: "That is not an Inkan link")
-        }
+        guard isInvite(link) else { throw CoreError(message: "That is not an Inkan link") }
+        guard status?.stage != .ready else { throw CoreError(message: "This iPhone has a vault already") }
+        invite = link
     }
 
     /// Clears what a removed device still holds.
     func startAgain() async throws {
         try await core.forget()
         try keys.forget()
-        (known, ahead) = (Shown(), [])
+        (known, ahead, guests, asked) = (Shown(), [], [], nil)
         show()
         await refresh()
     }
 }
 
-func isInvite(_ link: String) -> Bool { URL(string: link)?.pathComponents.dropLast().last == "i" }
+/// `https://<relay>/i/<room>/<device>#<secrets>`
+func isInvite(_ link: String) -> Bool { URL(string: link)?.pathComponents.dropLast(2).last == "i" }
 
 /// Copies a value for this iPhone only, and for a minute.
 func copyText(_ text: String) {

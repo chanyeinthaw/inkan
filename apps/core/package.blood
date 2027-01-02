@@ -5,6 +5,7 @@ Package {
     src: "src"
     deps: [
         Dep { name: "approval" }
+        Dep { name: "cloudflare", caps: [.Clock] }
         Dep { name: "codes" }
         Dep { name: "crypto" }
         Dep { name: "db", caps: [.Clock] }

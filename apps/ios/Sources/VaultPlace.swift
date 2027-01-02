@@ -48,26 +48,18 @@ struct VaultPlace: View {
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, isUnder in isScrolled = isUnder }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
-                        if let progress = vault.progress {
-                            VStack(spacing: 8) {
-                                HStack { Text("Updating"); Spacer(); Text(progress.text).monospacedDigit() }.font(.footnote).foregroundStyle(.secondary)
-                                ProgressBar(share: progress.share, height: 3)
-                            }
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                        }
-                        if vault.isOffline, vault.progress == nil {
+                        if let note = vault.note {
                             Button { Task { await vault.pull() } } label: {
                                 HStack(spacing: 8) {
                                     Circle().fill(.orange).frame(width: 7, height: 7)
-                                    Text("Server unreachable")
+                                    Text(note)
                                     Spacer()
-                                    if vault.unsent > 0 { Text("\(vault.unsent) to send").monospacedDigit() }
+                                    if vault.unsent > 0 { Text("\(vault.unsent) only here").monospacedDigit() }
                                 }
                                 .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 8).contentShape(.rect)
                             }
                             .buttonStyle(.plain).accessibilityHint("Tries again")
                         }
-                        if let host = tailnetHost(vault.status?.moving) { TailscaleCard(title: "New Address", host: host) } else if vault.isOffline, let host = tailnetHost(vault.status?.url) { TailscaleCard(title: "Needs Tailscale", host: host) }
                     }
                         .background { Color.page.ignoresSafeArea(edges: .top) }
                         .overlay(alignment: .bottom) { Rectangle().fill(Color.edge).frame(height: 1 / scale).opacity(isScrolled ? 1 : 0) }
@@ -108,8 +100,7 @@ struct VaultPlace: View {
     }
 
     @ViewBuilder private var empty: some View {
-        // The entries may still be on their way.
-        if vault.progress != nil {} else if filter == .collections {
+        if filter == .collections {
             if !search.isEmpty { EmptyPage("No “\(search)”", "search") } else {
                 EmptyPage(title: "No Collections", icon: "files", style: .color) { if vault.keys.isHere { WideButton("New Collection", icon: "plus", fits: true) { isCollecting = true } } }
             }
@@ -297,12 +288,19 @@ struct PillTabs<Value: Hashable>: View {
     }
 }
 
-/// The first request that waits for the owner.
+/// The first device or request that waits for the owner.
 private struct WaitingCard: View {
     @Environment(Vault.self) private var vault
 
     var body: some View {
-        if let request = vault.requests.waiting.first {
+        if let guest = vault.guests.first {
+            Button { vault.asked = .guest(guest) } label: {
+                RequestRow(title: "Add \(guest.name)?", note: guest.fingerprint) { Icon(name: guest.kind.icon, style: .color, side: 30).frame(width: 38, height: 38) }.outlined(22)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16).padding(.bottom, 10)
+            .transition(.opacity)
+        } else if let request = vault.requests.waiting.first {
             Button { vault.asked = .request(request) } label: {
                 RequestRow(title: request.title, note: "\(request.device) · \(request.at.formatted(.relative(presentation: .named)))") { Seal(side: 38) }.outlined(22)
             }

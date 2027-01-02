@@ -6,6 +6,8 @@ priv struct Status {
     priv stage: str
     @std.Json(omit_empty) priv device: Option<str> = .None
     @std.Json(omit_empty) priv name: Option<str> = .None
+    /// Of this device while it joins, which the owner compares.
+    @std.Json(omit_empty) priv fingerprint: Option<str> = .None
     /// The relay that this device uses, once the owner chose one.
     @std.Json(omit_empty) priv relay: Option<str> = .None
     /// The devices that did not get the new phrase yet.
@@ -14,9 +16,9 @@ priv struct Status {
     priv has_newer: bool = false
 }
 
-priv fn status() -> Status needs { vault.Log } fails { vault.Problem } {
+priv fn status() -> Status needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let .Some(me) = sync.me()? else { return Status { stage: "new" } }
-    if peers.is_joining()? { return Status { stage: "joining", device: .Some(me.device.clone()) } }
+    if peers.joining_as()? is .Some(who) { return Status { stage: "joining", device: .Some(me.device.clone()), fingerprint: .Some(who.mark()?) } }
     let s = vault.load()?
     let .Some(d) = s.devices.get_view(me.device) else { return Status { stage: "new" } }
     Status {
@@ -32,7 +34,7 @@ priv fn forget() -> Nothing needs { vault.Log } fails { vault.Problem } {
 }
 
 /// Clears what an earlier try or a vault that removed this device left here.
-priv fn start_over() needs { vault.Log } fails { vault.Problem } {
+priv fn start_over() needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     if status()?.stage == "ready" { fail vault.problem("This device is in a vault already") }
     sync.forget()?
 }

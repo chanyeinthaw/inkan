@@ -182,7 +182,6 @@ struct ApprovalsPlace: View {
     @Environment(Vault.self) private var vault
     @Environment(Navigator.self) private var navigator
     @State private var part: Part?
-    @State private var isScanning = false
     @State private var isCreating = false
 
     var body: some View {
@@ -195,7 +194,7 @@ struct ApprovalsPlace: View {
                     switch part {
                     case .requests:
                         CardPage { ForEach(waiting) { request in RequestCard(request: request) { vault.asked = .request(request) } } }
-                            .overlay { if waiting.isEmpty { EmptyPage(title: "No Requests", icon: "stamp") { WideButton("Scan", icon: "scan", look: .quiet, fits: true) { isScanning = true } } } }
+                            .overlay { if waiting.isEmpty { EmptyPage("No Requests", "stamp") } }
                     case .sessions:
                         CardPage { if !active.isEmpty { Card { ForEach(active) { row($0, clock.date) } } } }
                             .overlay { if active.isEmpty { EmptyPage(title: "No Sessions", icon: "terminal", style: .color) { if vault.keys.isHere { WideButton("New Session", icon: "plus", fits: true) { isCreating = true } } } } }
@@ -208,10 +207,8 @@ struct ApprovalsPlace: View {
             .onPage()
             .navigationTitle("Approvals")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { IconButton("Scan", "scan") { isScanning = true } }
                 if vault.keys.isHere { ToolbarItem(placement: .primaryAction) { IconButton("New Session", "plus") { isCreating = true } } }
             }
-            .sheet(isPresented: $isScanning) { ScanSheet { try await vault.open(link: $0) } }
             .sheet(isPresented: $isCreating) { SecretPicker(.newSession(name: "", members: [])) }
         }
         // It opens where there is something to see, and then only a tap changes that.
