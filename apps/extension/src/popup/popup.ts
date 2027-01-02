@@ -216,8 +216,9 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
     Remembered: ($, { view }) =>
       $.model.view === null && view !== null ? $.evolve({ view }) : $.model,
     Asked: ($, { what }) => $.evolve({ error: null }).run(Ask.make({ what })),
-    Answered: ($, { ask, view }) => {
+    Answered: ($, { what, view }) => {
       if (view === null) return $.model
+      const { ask } = what
       const before = $.model.view?.asking
       const next = { ...$.model, view, error: ask === 'look' ? $.model.error : view.error }
       const { pending } = next
@@ -230,21 +231,28 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
           : $.set({ ...next, generated: view.value, copied: '' })
       }
       if (ask === 'code') return $.set({ ...next, code: view.value ?? '' })
-      if (ask === 'file' && view.error !== null) return $.set({ ...next, pending: null })
-      if (ask === 'file' && view.value !== null && pending !== null) {
-        const about = entryOf(next, pending.id)?.files.find(({ id }) => FILE + id === pending.name)
-        return $.set({ ...next, pending: null }).run(
-          Save.make({ name: pending.name, title: about?.name ?? '', text: view.value }),
-        )
+      if (what.ask === 'file' && (view.error !== null || view.value !== null)) {
+        const name = FILE + what.file
+        // Another one may have been chosen meanwhile.
+        const isLast = pending?.id === what.id && pending.name === name
+        const then = $.set(isLast ? { ...next, pending: null } : next)
+        if (view.value === null) return then
+        const about = entryOf(next, what.id)?.files.find(({ id }) => id === what.file)
+        return then.run(Save.make({ name, title: about?.name ?? '', text: view.value }))
       }
-      if (ask === 'read' && view.value !== null && pending?.is_show === true) {
+      const isWanted =
+        what.ask === 'read' &&
+        pending?.id === what.id &&
+        pending.name === what.name &&
+        pending.is_show === what.is_raw
+      if (isWanted && view.value !== null && pending.is_show) {
         const values = { ...next.values, [pending.name]: view.value }
         const shown = { ...next, pending: null, values, seconds: 30 }
         return pending.name === 'otp'
           ? $.set(shown).run(Ask.make({ what: { ask: 'code', page: '', address: view.value } }))
           : $.set(shown)
       }
-      if (ask === 'read' && view.value !== null && pending !== null) {
+      if (isWanted && view.value !== null) {
         return $.set({ ...next, pending: null }).run(
           Copy.make({ name: pending.name, text: view.value }),
         )
@@ -412,8 +420,8 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
       return state === 'failed' ? $.evolve({ error: message, pending: null }) : $.run(look)
     },
     Copied: ($, { name }) => {
-      const next = $.evolve({ copied: name, pending: null })
-      const { generated: password, kept } = $.model
+      const { generated: password, kept, pending } = $.model
+      const next = $.evolve({ copied: name, pending: pending?.name === name ? null : pending })
       // Copying is using, and what was used is kept.
       return name === 'generated' && password !== kept
         ? next

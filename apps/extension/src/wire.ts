@@ -33,7 +33,9 @@ export const PageAsk = Schema.Union([
     wants: Wants,
     is_approval: Schema.Boolean,
   }),
-  Schema.Struct({ page: Schema.Literals(['cancel', 'open', 'save', 'dismiss']) }),
+  Schema.Struct({ page: Schema.Literals(['cancel', 'open']) }),
+  /** What the owner said to an offer. */
+  Schema.Struct({ page: Schema.Literals(['save', 'dismiss']), id: Schema.String }),
   /** A new password for a form that asks for one. */
   Schema.Struct({ page: Schema.Literal('generate') }),
   Schema.Struct({
@@ -152,7 +154,7 @@ export type PageOrder =
       own: ReadonlyArray<Value>
     }>
   | Readonly<{ order: 'refused'; message: string }>
-  | Readonly<{ order: 'offer'; host: string; username: string; is_change: boolean }>
+  | Readonly<{ order: 'offer'; id: string; host: string; username: string; is_change: boolean }>
 
 // ---- From the popup to the background, which answers with a `View` ----
 

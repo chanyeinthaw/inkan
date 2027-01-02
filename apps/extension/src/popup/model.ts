@@ -101,7 +101,8 @@ export type Model = typeof Model.Type
 export const Message = UiSchema.TaggedEnum({
   Ticked: {},
   Asked: { what: PopupAsk },
-  Answered: { ask: Schema.String, view: Schema.NullOr(View) },
+  /** The background's answer to `what`. */
+  Answered: { what: PopupAsk, view: Schema.NullOr(View) },
   Opened: { page: Page, id: Schema.String },
   Searched: { value: Schema.String },
   Picked: { kind: Schema.String },

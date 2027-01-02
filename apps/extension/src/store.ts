@@ -40,6 +40,7 @@ export type Asking = typeof Asking.Type
 
 /** A login that someone typed into a page, which may be saved. */
 const Offer = Schema.Struct({
+  id: Schema.String,
   tab: Schema.Finite,
   origin: Schema.String,
   username: Schema.String,

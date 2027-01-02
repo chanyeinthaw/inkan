@@ -17,10 +17,15 @@ const card = new Floating()
 const AT = { right: 14, top: 14 }
 /** The one that the card is for. A page that asks again ends it. */
 let current = ''
+/** Those that the page still waits for. */
+const live = new Set<string>()
+/** Which `follow` goes on. Another one takes the place of the one before. */
+let turn = 0
 
 type Done = PasskeyAnswer extends infer A ? (A extends unknown ? Omit<A, 'id'> : never) : never
 
 function answer(id: string, done: Done) {
+  live.delete(id)
   if (current === id) {
     card.hide()
     current = ''
@@ -40,8 +45,11 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1000))
 /* oxlint-disable no-await-in-loop -- Each look waits for the one before. */
 /** Does a step until the owner answered, and shows what it waits for. */
 async function follow(id: string, title: string, first: PageAsk & { page: 'passkey' }) {
+  const mine = (turn += 1)
+  const goesOn = () => current === id && turn === mine
   let step = await send<PasskeyStep>(first)
-  while (current === id) {
+  let shown = ''
+  while (goesOn()) {
     if (step === undefined) return answer(id, refusal('Inkan was updated. Load the page again'))
     if (step.state === 'done') return answer(id, step.done)
     if (step.state === 'failed') {
@@ -58,7 +66,9 @@ async function follow(id: string, title: string, first: PageAsk & { page: 'passk
       )
       return undefined
     }
-    if (step.state === 'locked') {
+    const isNew = step.state !== shown
+    shown = step.state
+    if (isNew && step.state === 'locked') {
       card.show(
         box(
           'box',
@@ -75,34 +85,36 @@ async function follow(id: string, title: string, first: PageAsk & { page: 'passk
         ),
         AT,
       )
-      return undefined
-    }
-    card.show(
-      box(
-        'box',
-        head('Approve on iPhone or Mac', title),
+    } else if (isNew) {
+      card.show(
         box(
-          'acts',
-          card.button(
-            '',
-            () => {
-              void send({ page: 'cancel' })
-              answer(id, refusal('Cancelled'))
-            },
-            'Cancel',
+          'box',
+          head('Approve on iPhone or Mac', title),
+          box(
+            'acts',
+            card.button(
+              '',
+              () => {
+                void send({ page: 'cancel' })
+                answer(id, refusal('Cancelled'))
+              },
+              'Cancel',
+            ),
           ),
         ),
-      ),
-      AT,
-    )
+        AT,
+      )
+    }
     await pause()
-    step = await send<PasskeyStep>({ ...first, is_waiting: true })
+    // Entering the PIN lets it go on too.
+    step = await send<PasskeyStep>({ ...first, is_waiting: step.state === 'asking' })
   }
   return undefined
 }
 /* oxlint-enable no-await-in-loop */
 
-const use = (id: string, want: GetPasskey, passkey: Passkey) => {
+function use(id: string, want: GetPasskey, passkey: Passkey) {
+  if (!live.has(id)) return undefined
   current = id
   const { entry, credential } = passkey
   return follow(id, passkey.title, {
@@ -121,12 +133,15 @@ async function get(id: string, want: GetPasskey) {
   const passkeys = (found?.passkeys ?? []).filter(
     ({ credential }) => want.allow.length === 0 || want.allow.includes(credential),
   )
-  if (passkeys.length === 0) return answer(id, browser)
+  if (!live.has(id)) return undefined
   if (want.is_conditional) {
+    // Nobody chose anything yet, so the page does not hear that there is none.
+    if (passkeys.length === 0) return undefined
     waiting = id
     globalThis.inkanPasskeys = { passkeys, choose: passkey => void use(id, want, passkey) }
     return undefined
   }
+  if (passkeys.length === 0) return answer(id, browser)
   current = id
   card.show(
     box(
@@ -153,6 +168,7 @@ async function get(id: string, want: GetPasskey) {
 
 async function create(id: string, want: CreatePasskey) {
   const found = await send<Passkeys>({ page: 'passkeys', rp: want.rp })
+  if (!live.has(id)) return undefined
   if (found?.is_allowed !== true) return answer(id, browser)
   if (found.passkeys.some(({ credential }) => want.exclude.includes(credential))) {
     return answer(id, refusal('Inkan has a passkey for this already', 'InvalidStateError'))
@@ -207,11 +223,14 @@ document.addEventListener(ASK, event => {
   if (!(event instanceof CustomEvent)) return
   const { id, what }: PasskeyAsk = JSON.parse(event.detail)
   if (what.kind === 'cancel') {
+    live.delete(id)
     if (current === id) {
       card.hide()
       current = ''
     }
     if (waiting === id) globalThis.inkanPasskeys = undefined
-  } else if (what.kind === 'create') void create(id, what)
-  else void get(id, what)
+    return
+  }
+  live.add(id)
+  void (what.kind === 'create' ? create(id, what) : get(id, what))
 })

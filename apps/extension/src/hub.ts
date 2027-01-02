@@ -451,9 +451,8 @@ export const makeHub = Effect.gen(function* () {
     return { state: 'filled' } satisfies Filling
   })
 
-  const offerOf = (sender: Sender) => session.offers.find(offer => offer.tab === sender.tab)
-  const dropOffer = (tab: number) =>
-    keep({ offers: session.offers.filter(offer => offer.tab !== tab) })
+  const dropOffers = (isGone: (offer: Offer) => boolean) =>
+    keep({ offers: session.offers.filter(offer => !isGone(offer)) })
 
   /** Offers to save what was typed, once the page had time to go on, and again on the page that follows. */
   const showOffer = (offer: Offer) =>
@@ -466,6 +465,7 @@ export const makeHub = Effect.gen(function* () {
             offer.tab,
             {
               order: 'offer',
+              id: offer.id,
               host: hostOf(offer.origin),
               username: offer.username,
               is_change: offer.entry !== '',
@@ -501,6 +501,7 @@ export const makeHub = Effect.gen(function* () {
       }
     }
     const offer: Offer = {
+      id: crypto.randomUUID(),
       tab: sender.tab,
       origin: sender.origin,
       username: typed.username,
@@ -534,10 +535,10 @@ export const makeHub = Effect.gen(function* () {
     yield* refresh
   })
 
-  const saveOffer = Effect.fn('Hub.saveOffer')(function* (sender: Sender) {
-    const offer = offerOf(sender)
+  const saveOffer = Effect.fn('Hub.saveOffer')(function* (sender: Sender, id: string) {
+    const offer = session.offers.find(one => one.id === id && one.tab === sender.tab)
     if (offer === undefined) return
-    yield* dropOffer(sender.tab)
+    yield* dropOffers(one => one === offer)
     const entry = find(offer.entry)
     const host = hostOf(offer.origin)
     if (entry !== undefined) {
@@ -553,6 +554,9 @@ export const makeHub = Effect.gen(function* () {
   })
 
   const cancel = keep({ asking: null })
+
+  /** Forgets what would open something without asking. */
+  const lock = keep({ keys: null, grants: [] })
 
   // ---- Passkeys ----
 
@@ -668,9 +672,9 @@ export const makeHub = Effect.gen(function* () {
       case 'submitted':
         return yield* submitted(sender, ask)
       case 'save':
-        return yield* saveOffer(sender)
+        return yield* saveOffer(sender, ask.id)
       case 'dismiss':
-        return yield* dropOffer(sender.tab)
+        return yield* dropOffers(offer => offer.id === ask.id && offer.tab === sender.tab)
       case 'passkeys':
         return yield* passkeysOf(sender.origin, ask.rp)
       case 'passkey.make':
@@ -802,11 +806,11 @@ export const makeHub = Effect.gen(function* () {
         yield* cancel
         return null
       case 'lock':
-        yield* keep({ keys: null })
+        yield* lock
         return null
       case 'unpin':
         yield* store.setPin(null)
-        yield* keep({ keys: null })
+        yield* lock
         return null
       case 'unlock':
         yield* unlock(ask.pin)
@@ -956,8 +960,8 @@ export const makeHub = Effect.gen(function* () {
     page,
     popup,
     tick,
-    lock: keep({ keys: null }),
-    closed: dropOffer,
+    lock,
+    closed: (tab: number) => dropOffers(offer => offer.tab === tab),
     shortcut,
     count,
   }

@@ -262,7 +262,7 @@ document.addEventListener(
 function offer(order: Extract<PageOrder, { order: 'offer' }>) {
   const answer = (page: 'save' | 'dismiss') => {
     card.hide()
-    void send({ page })
+    void send({ page, id: order.id })
   }
   card.show(
     box(
@@ -284,7 +284,8 @@ function offer(order: Extract<PageOrder, { order: 'offer' }>) {
   )
 }
 
-let isOffered = false
+/** The offer that was shown last. Each comes more than once. */
+let offered = ''
 
 // Only the extension's own parts can send these.
 chrome.runtime.onMessage.addListener((order: PageOrder, _sender, respond) => {
@@ -309,8 +310,8 @@ chrome.runtime.onMessage.addListener((order: PageOrder, _sender, respond) => {
       if (isOpen) show(box('row', line(order.message)))
       return false
     case 'offer':
-      if (!isOffered) offer(order)
-      isOffered = true
+      if (offered !== order.id) offer(order)
+      offered = order.id
       return false
   }
 })

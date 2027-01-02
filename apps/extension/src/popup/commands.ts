@@ -19,7 +19,7 @@ export const Ask = Command.make('popup/Ask', { args: { what: PopupAsk } }, ({ wh
     Effect.option,
     Effect.map(reply =>
       Message.Answered({
-        ask: what.ask,
+        what,
         view: Option.getOrNull(Option.flatMap(reply, answer => decode(answer))),
       }),
     ),
