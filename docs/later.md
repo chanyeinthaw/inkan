@@ -1,0 +1,25 @@
+# Later
+
+What is worth doing, but not yet, and when it is.
+
+## Keep the state between actions
+
+**When:** someone has a vault with thousands of entries.
+
+Nothing but the log is stored. Every command and every call of an app reads all of it and folds it into the state again (`vault.load`). That takes longer with each item, also with changes to old entries. Measured on silicon in January 2027, each entry with a login's fields:
+
+| Entries | One action | `inkan find` | Database |
+| --- | --- | --- | --- |
+| 100 | 1 to 3 ms | 22 ms | 1 MB |
+| 1,000 | 13 ms | 146 ms | 8 MB |
+| 4,000 | 80 to 100 ms | 558 ms | 33 MB |
+
+An app's refresh is several actions: `status`, `entries` and `devices`. `inkan find` here includes a sync with a server on the same computer.
+
+**How:** store the folded state beside the log with the place of the last item in it, and apply only the items after that. Apps could also keep it in memory between calls.
+
+**Careful:**
+
+- A wrong state shows wrong data, and nobody would notice. It has to be made again from the log when it does not fit, such as after a new version of Inkan, a changed `log id`, or items that were removed.
+- The state is the same in whichever order items came, and the simulation checks that. It should then also compare the stored state with a fold of the whole log after every move.
+- It holds what the log holds, so it is encrypted to the same degree and needs no other protection.
