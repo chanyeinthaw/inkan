@@ -14,7 +14,7 @@ uint64_t inkan_buf_take(uint64_t handle, uint8_t *out, size_t cap);
 
 `follow` connects the vault to the other devices. The app calls it once, on a thread of its own, and it ends only with the app. Every other call reads and writes on this device alone, and `follow` sends what is new.
 
-Other calls keep nothing between them. Every input has `dir`, a folder for `inkan.db` and files, which the app creates. Calls on one folder may run at the same time.
+Other calls keep nothing between them. Every input has `dir`, a folder for `inkan.db` and files, which the app creates. Calls on one folder may run at the same time, except `vault.create`, `vault.recover`, `join.start` and `forget`, which the app makes one after the other.
 
 `keys` is what Touch ID or Face ID protects: the secrets of this device's own keys, in base64, which no change of the phrase changes. The app gets them from `vault.create`, `vault.recover` or `join.poll`, keeps them only in the Secure Enclave's file (`apple/Enclave.swift`), and passes them to calls that need them. Nothing else in a reply is worth protecting, except `values` and phrases.
 
@@ -46,7 +46,7 @@ The extension has the same calls as WebAssembly, except `file.add`, `file.open` 
 | `vault.create` | `phrase`, `name`, `kind` | `{ keys }`. The vault is on this device alone until `relay.use` |
 | `vault.recover` | `path`, `phrase`, `name`, `kind` | `{ keys }`, from a backup. What is newer comes from the other devices |
 | `join.start` | `link`, `name`, `kind` | `{ fingerprint }`. `link` is the one that an approver shows |
-| `join.poll` | | `{ is_done, progress?, keys? }`. Call it again with the news, until `is_done`. `progress` is `{ done, total }` once an approver let the device in. `keys` are there when this device may approve |
+| `join.poll` | | `{ is_done, progress?, keys? }`. Call it again with the news, until `is_done`. `progress` is `{ done, total }` once an approver let the device in. `keys` are there when this device may approve. They come once, so the app makes sure that it can keep them before it joins |
 
 ### Connection
 

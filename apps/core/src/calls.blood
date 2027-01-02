@@ -98,8 +98,10 @@ pub fn download(input: str) -> Option<Vec<u8>> needs { crypto.Crypto, sync.Blobs
     if is_here { .Some(sync.read_file_with(s, q.id, q.file, vault.unbase64(q.key)?)?) } else { .None }
 }
 
+/// Who this device is in its vault. One that still joins has no vault to work with.
 priv fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
     let .Some(me) = sync.me()? else { fail vault.problem("This device is not in a vault") }
+    if peers.is_joining()? { fail vault.problem("This device does not have the vault yet") }
     me
 }
 

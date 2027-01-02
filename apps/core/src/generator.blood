@@ -32,6 +32,7 @@ priv fn passphrase(q: Passphrase) -> Generated needs { crypto.Crypto, std.sys.Ra
 priv struct Keep { priv password: str }
 
 priv fn keep_generated(q: Keep) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let _ = need_me()?
     vault.keep_made(vault.load()?, q.password)?
     Nothing {}
 }

@@ -90,6 +90,7 @@ interface Replies {
   'session.edit': object
   'session.create': { id: string }
   ask: { request: string }
+  'generator.keep': object
   'otp.code': { code: string }
   'ask.poll': { state: string; values?: ReadonlyArray<Value> }
   activity: {
@@ -362,6 +363,10 @@ try {
     assert(link.startsWith(`http://127.0.0.1:${door}/`))
     await chrome.call('join.start', { link, name: 'Chrome', kind: 'extension' })
     const { device } = await guest(mac)
+    // It has no vault yet, and says so.
+    const secret = Buffer.alloc(96).toString('base64')
+    await refused(chrome.call('entry.read', { id: 'x', names: [], keys: secret }), /vault yet/)
+    await refused(chrome.call('generator.keep', { password: 'x' }), /vault yet/)
     await mac.call('join.approve', { device, can_approve: false, keys: macKeys })
     await until('The browser', async () => (await chrome.call('join.poll')).is_done || undefined)
     browsers = [chrome]

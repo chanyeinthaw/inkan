@@ -243,7 +243,7 @@ private struct JoinPage: View {
     @State private var fingerprint = ""
     @State private var progress: Progress?
     @State private var problem = ""
-    /// Got from the vault, and kept once Face ID is on.
+    /// Got from the vault, until they are kept.
     @State private var keys: String?
     @State private var action = Action()
 
@@ -262,7 +262,7 @@ private struct JoinPage: View {
         }
         .padding(.horizontal, 24)
         .footer {
-            if keys != nil { WideButton("Turn On Face ID", icon: "face") { action.run(finish) } } else if !problem.isEmpty { WideButton("Try Again") { Task { await join() } } }
+            if keys != nil { WideButton("Try Again") { action.run(finish) } } else if !problem.isEmpty { WideButton("Try Again") { Task { await join() } } }
         }
         .acting(action)
         .navigationTitle(progress == nil ? "Join a Vault" : "").navigationBarTitleDisplayMode(.inline)
@@ -274,7 +274,11 @@ private struct JoinPage: View {
     private func join() async {
         problem = ""
         vault.isSettling = true
-        do { fingerprint = if let link { try await vault.core.startJoining(link: link, name: UIDevice.current.name) } else { vault.status?.fingerprint ?? "" } } catch { return problem = error.localizedDescription }
+        do {
+            // First, because the vault gives its keys only once.
+            try await Keys.turnOn()
+            fingerprint = if let link { try await vault.core.startJoining(link: link, name: UIDevice.current.name) } else { vault.status?.fingerprint ?? "" }
+        } catch { return problem = error.localizedDescription }
         while !Task.isCancelled {
             do {
                 let reply = try await vault.core.pollJoining()
@@ -289,10 +293,7 @@ private struct JoinPage: View {
     }
 
     private func finish() async throws {
-        if let keys {
-            try await Keys.turnOn()
-            try await vault.keys.keep(keys)
-        }
+        if let keys { try await vault.keys.keep(keys) }
         vault.isSettling = false
         await vault.refresh()
     }
