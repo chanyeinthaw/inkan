@@ -18,6 +18,8 @@ jobs:
   build:
     name: ${{ matrix.part }}
     strategy:
+      # What the others compiled is in the caches then, for the next try.
+      fail-fast: false
       matrix:
         include:
           - part: cli-linux
