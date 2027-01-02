@@ -36,19 +36,22 @@ priv fn Answer.is_ok(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
 /// Whether the token may not do it.
 priv fn Answer.is_denied(a: Answer) -> bool { a.status == 400 || a.status == 401 || a.status == 403 }
 
-priv fn call(token: str, method: str, path: str, type: str, body: [u8]) -> Answer needs { fetch.Http } fails { Failure } {
+/// One call of Cloudflare's API.
+priv struct Call { priv method: str = "GET", priv path: str, priv type: str = JSON, priv body: Vec<u8> = [] }
+
+priv fn call(token: str, c: Call) -> Answer needs { fetch.Http } fails { Failure } {
     let r = fetch.Http.send(fetch.Request {
-        method: method.clone(), url: "$API/$path", follow: false, timeout_ms: 30_000,
-        headers: [("Authorization", "Bearer $token"), ("Content-Type", type.clone())], body: body.to_vec()
+        method: c.method.clone(), url: "$API/${c.path}", follow: false, timeout_ms: 30_000,
+        headers: [("Authorization", "Bearer $token"), ("Content-Type", c.type.clone())], body: c.body.clone()
     }) catch { _ => fail problem("Cannot reach Cloudflare") }
     Answer { status: r.status, body: r.body }
 }
 
-priv fn get(token: str, path: str) -> Answer needs { fetch.Http } fails { Failure } { call(token, "GET", path, JSON, std.bytes.of_str(""))? }
+priv fn get(token: str, path: str) -> Answer needs { fetch.Http } fails { Failure } { call(token, Call { path: path.clone() })? }
 
 priv const JSON: str = "application/json"
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Reply<T> { priv result: T }
 
 priv fn result<T: std.Json>(a: Answer) -> T fails { Failure } {
@@ -71,7 +74,7 @@ pub fn look(token: str) -> Found needs { fetch.Http } fails { Failure } {
         for a in result<Vec<Named>>(all)? {
             let at = get(token, "accounts/${a.id}/workers/subdomain")?
             // Nothing says what a token may write. A script that does not exist tells it: only who may write hears that.
-            let tried = call(token, "POST", "accounts/${a.id}/workers/scripts/$NAME-no-such-script/subdomain", JSON, std.bytes.of_str("{\"enabled\":false}"))?
+            let tried = call(token, Call { method: "POST", path: "accounts/${a.id}/workers/scripts/$NAME-no-such-script/subdomain", body: std.bytes.of_str("{\"enabled\":false}") })?
             if tried.is_denied() { continue }
             can_edit = true
             accounts.push(Account { id: a.id.clone(), name: a.name.clone(), place: if at.is_ok() { result<Place>(at)?.subdomain } else { "" } })
@@ -102,7 +105,7 @@ pub fn make(token: str, account: Account, code: [u8]) -> Made needs { crypto.Cry
     if place.is_empty() {
         // It is the account's own name for all of its workers, and is free because nobody else would take it.
         place = "$NAME-${std.enc.hex_str(random(5)?)}"
-        if !call(token, "PUT", "accounts/${account.id}/workers/subdomain", JSON, std.bytes.of_str("{\"subdomain\":\"$place\"}"))?.is_ok() { fail problem("Open Workers in your Cloudflare dashboard once, and try again") }
+        if !call(token, Call { method: "PUT", path: "accounts/${account.id}/workers/subdomain", body: std.bytes.of_str("{\"subdomain\":\"$place\"}") })?.is_ok() { fail problem("Open Workers in your Cloudflare dashboard once, and try again") }
     }
     // What is there already may be the relay of another vault.
     let scripts = result<Vec<Named>>(get(token, "accounts/${account.id}/workers/scripts")?)?
@@ -124,9 +127,9 @@ pub fn make(token: str, account: Account, code: [u8]) -> Made needs { crypto.Cry
     body.push_bytes(code)
     body.push_str("\r\n--$line--\r\n")
     let script = "accounts/${account.id}/workers/scripts/$name"
-    let sent = call(token, "PUT", script, "multipart/form-data; boundary=$line", body.view_of())?
+    let sent = call(token, Call { method: "PUT", path: script.clone(), type: "multipart/form-data; boundary=$line", body: body.view_of().to_vec() })?
     if !sent.is_ok() { fail problem("Cloudflare did not take the relay (${sent.status})") }
-    if !call(token, "POST", "$script/subdomain", JSON, std.bytes.of_str("{\"enabled\":true,\"previews_enabled\":false}"))?.is_ok() { fail problem("Cloudflare did not give the relay an address") }
+    if !call(token, Call { method: "POST", path: "$script/subdomain", body: std.bytes.of_str("{\"enabled\":true,\"previews_enabled\":false}") })?.is_ok() { fail problem("Cloudflare did not give the relay an address") }
 
     let room = std.enc.hex_str(random(16)?)
     Made { url: "https://$name.$place.workers.dev", key: std.enc.base64_str(relay.key_of(secret, room), .Standard), room }
@@ -134,6 +137,6 @@ pub fn make(token: str, account: Account, code: [u8]) -> Made needs { crypto.Cry
 
 /// Whether the relay answers at its address, which takes up to a minute after it was made.
 pub fn is_there(url: str) -> bool needs { fetch.Http } {
-    let r = fetch.Http.send(fetch.Request { url: "$url/", timeout_ms: 5_000 }) catch { _ => return false }
+    let r = fetch.Http.send(fetch.Request { url: "$url/", timeout_ms: 5_000 }) catch { fetch.Failure { .. } => return false }
     r.status == 200
 }
