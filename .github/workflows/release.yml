@@ -37,12 +37,16 @@ jobs:
           - part: app-mac
             runner: macos-26
             run: |
+              pnpm install --frozen-lockfile
+              pnpm --filter @inkan/relay build
               scripts/mac-app.sh zip
               cp "apps/mac/bin/Inkan-$INKAN_VERSION-mac-arm64.zip" dist/
           - part: app-iphone
             runner: macos-26
             target: aarch64-apple-ios
             run: |
+              pnpm install --frozen-lockfile
+              pnpm --filter @inkan/relay build
               scripts/ios-app.sh
               cp apps/ios/bin/Inkan.ipa "dist/Inkan-$INKAN_VERSION.ipa"
           # With real devices in one vault, which use the extension's module too.
@@ -99,9 +103,9 @@ jobs:
           shared-key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@v4
-        if: matrix.part == 'extension' || matrix.part == 'relay'
+        if: matrix.part != 'checks' && !startsWith(matrix.part, 'cli-')
       - uses: actions/setup-node@v4
-        if: matrix.part == 'extension' || matrix.part == 'relay'
+        if: matrix.part != 'checks' && !startsWith(matrix.part, 'cli-')
         with:
           node-version: 26
       - name: Build

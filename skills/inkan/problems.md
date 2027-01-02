@@ -12,5 +12,5 @@
 | `NAME is taken` | Choose another name |
 | `Denied by …` | Stop and ask the user |
 | `Nobody answered in 10 minutes` | Ask the user whether to try again |
-| `… so nobody can approve this` | No meeting point can be reached. Look with `inkan status` |
-| `This computer is not in a vault` | The user runs `inkan join URL` and approves it |
+| `None of them is online` | Ask the user to open Inkan on the Mac or iPhone. The request waits for it |
+| `This computer is not in a vault` | The user chooses Devices, Add Device in the app and runs `inkan join LINK` here |

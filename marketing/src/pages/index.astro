@@ -10,7 +10,7 @@ import Papers from '../components/Papers.astro'
 import Table from '../components/Table.astro'
 import Timesheet from '../components/Timesheet.astro'
 
-const description = 'A password manager you host yourself, for you and your agents. Agents ask for secrets, and you approve on your iPhone or Mac.'
+const description = 'A password manager for you and your agents, whose vault stays on your devices. Agents ask for secrets, and you approve on your iPhone or Mac.'
 
 const slips = [
   { title: 'Deploy Atlas', from: 'silicon', rows: [['Reads', 'aws/prod\ncloudflare/api-token'], ['Folder', '~/atlas']], term: 'Session', log: 'AWS production' },
@@ -29,8 +29,7 @@ const reads = [
 ]
 const words = ['legal', 'winner', 'thank', 'year', 'wave', 'sausage', 'worth', 'useful', 'legal', 'winner', 'thank', 'yellow']
 const setup = [
-  { at: 'On a computer that stays on', lines: ['inkan serve', 'inkan tunnel', 'inkan service install'] },
-  { at: 'On every other computer', lines: ['inkan join https://vault.example.com'] },
+  { at: 'On every computer', lines: ['inkan join LINK', 'inkan service install'] },
   { at: 'For your agent', lines: ['inkan env aws/prod -- terraform apply'] },
 ]
 ---
@@ -40,7 +39,7 @@ const setup = [
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Inkan, a self-hosted password manager</title>
+    <title>Inkan, a password manager for you and your agents</title>
     <meta name="description" content={description} />
     <meta property="og:title" content="Inkan" />
     <meta property="og:description" content={description} />
@@ -105,7 +104,7 @@ const setup = [
           <i class="ink"></i>
           <span class="to">aws/prod</span>
         </button>
-        <figcaption>Your server sees the name, not what is inside.</figcaption>
+        <figcaption>Agents see the name, not what is inside.</figcaption>
       </figure>
 
       <figure>
@@ -129,7 +128,7 @@ const setup = [
           <span class="back"><Logo size={34} /></span>
           <ol>{words.map(w => <li>{w}</li>)}</ol>
         </button>
-        <figcaption>Twelve words bring all of it back.</figcaption>
+        <figcaption>Twelve words open your backup.</figcaption>
       </figure>
     </section>
 

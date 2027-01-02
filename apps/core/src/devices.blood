@@ -48,7 +48,7 @@ priv struct Guest { priv device: str, priv name: str, priv kind: str, priv finge
 priv struct Guests { priv devices: Vec<Guest> }
 
 /// Who came with a link and wants to be let in.
-priv fn guests() -> Guests needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+priv fn guests() -> Guests needs { crypto.Crypto, sync.Desk, vault.Log } fails { vault.Problem } {
     Guests { devices: [Guest { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), fingerprint: g.mark()? } for g in peers.guests(vault.load()?)?] }
 }
 

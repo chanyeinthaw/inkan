@@ -47,7 +47,7 @@ Read the file for what you need, and only that one.
 | Use the trash, older versions, or settle a conflict | [history.md](history.md) |
 | Keep files with an entry | [files.md](files.md) |
 | Group entries, or let a computer read without asking | [access.md](access.md) |
-| Look at devices, health, logs and backups, or change the server | [devices.md](devices.md) |
+| Look at devices, health, logs and backups, or find out who is online | [devices.md](devices.md) |
 | Understand an error | [problems.md](problems.md) |
 
 `inkan help` lists every command.

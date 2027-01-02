@@ -14,7 +14,7 @@ Nothing but the log is stored. Every command and every call of an app reads all 
 | 1,000 | 13 ms | 146 ms | 8 MB |
 | 4,000 | 80 to 100 ms | 558 ms | 33 MB |
 
-An app's refresh is several actions: `status`, `entries` and `devices`. `inkan find` here includes a sync with a server on the same computer.
+An app's refresh is several actions: `status`, `entries` and `devices`. `inkan find` here includes a sync with a program on the same computer.
 
 **How:** store the folded state beside the log with the place of the last item in it, and apply only the items after that. Apps could also keep it in memory between calls.
 

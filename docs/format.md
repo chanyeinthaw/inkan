@@ -58,12 +58,12 @@ Items by `owner`. An approver signs them with its own key. The phrase signs only
 | --- | --- | --- |
 | `genesis` | `owner`, `box` | The first item. Holds the public keys of phrase 0 and is signed by it |
 | `epoch` | `next`, `owner`, `box`, `previous`, `approvers`, `kept`, `at` | A changed phrase with the number `next`. `previous` has the secrets of the phrase before it, locked to the new `box` with context `epoch\|<next>`. `approvers` lists `{ to, box }`: for `own:<device>` the new secrets as in `hold`. `kept` lists the items that the phrase before it had signed by then |
-| `device` | `device`, `name`, `kind`, `sign`, `box`, `approver` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension` |
+| `device` | `device`, `name`, `kind`, `sign`, `box`, `approver`, `through?` | Adds or changes a device. `kind` is `mac`, `iphone`, `cli` or `extension`. `through` is the device on the same computer that connects it to the others |
 | `remove` | `device` | Removes a device |
 | `hold` | `device`, `name`, `lock` | The secrets of the phrase that `name` names, for the own `box` of an approver, with context `phrase\|<name>\|<device>` |
 | `merge` | `loser`, `lock`, `kept` | Of two phrases that were made apart, `loser` is the one that does not count. `lock` has its secrets for the one that counts, with context `merge\|<loser>`. `kept` is as in `epoch` |
-| `point` | `at`, `device`, `url`, `rank`, `is_on`, `was?` | Makes a computer a meeting point that answers at `url`, or ends that. `was` is the address from before, while it answers there too. The latest `at` counts for each device. Devices try the lowest `rank` first |
-| `primary` | `term`, `device`, `url`, `standbys` | From before there were meeting points. Its computers are some until a `point` says otherwise |
+| `relay` | `at`, `url`, `room`, `ways` | The relay that devices reach each other through. `ways` lists `{ to, box }` for each device: `{ "pass" }` in JSON, and for an approver also the room's `key`, locked to its `box` with context `way\|<room>\|<device>`. The one for `owner` is locked to the phrase's `box`. The latest `at` counts |
+| `point`, `primary` | | Where devices met before there was a relay. Vaults from then still hold them, and they do nothing |
 
 Items by a device. Any device may write `add`, `ack` and `can`, and only an approver those marked ◆:
 
@@ -87,7 +87,6 @@ A device keeps an item that it cannot read, and passes it on, when an approver s
 | `carry` | Keeps items that it cannot read |
 | `keys` | Shows entries of the kind `key`. Nobody adds one before all iPhones have it, because an older iPhone app then shows no entry at all |
 | `codes` | Answers a request that wants a `code`. A device asks for one once an approver has it |
-| `moves` | Tries both addresses of a `point` with `was`. No address changes before all devices have it, because an older one would be left with the address that it cannot reach yet |
 
 A new name is for what an older version would do wrong, and is not used before the devices that have to know it have said it. What concerns encryption, signatures, the phrase, removals or who may write what has no name. It raises the protocol number, which keeps older versions out.
 
@@ -143,27 +142,87 @@ The `base` of `trashed` lists the heads of all the entry's fields. An entry is i
 
 A file is `seal(file key, content, "blob")`. Its blob id is the SHA-256 of that, in hex. Files are up to 25 MB.
 
-## Sync
+## Relay
 
-The owner chooses which computers are meeting points, up to five. Each has all of the vault and numbers the items in its own way. A device uses the first of them that it can reach, and now and then all. The meeting points sync with each other like any device does, and pass on what is not in the log: requests, answers, joins, activity and files. After the owner ends a meeting point, devices tell it once.
+Devices reach each other through a relay. It passes on bytes that it cannot read, to devices that are connected at that moment, and keeps none of them. What a device does while nobody else is there waits in its own log.
 
-The address of a meeting point changes in two steps. First a `point` says the new `url`, and the old one in `was`. Devices try `url` and then `was`, so that none is left out. The meeting point notes at which address each device signed in last, and tells approvers. Once all devices that are not removed signed in at the new address, a `point` without `was` ends the old one. One with the old address as `url` ends the change instead.
+A relay has rooms, and a vault uses one. The relay has one secret, from which everything follows:
 
-A meeting point checks every item as a device does, and also refuses items that:
+```
+room key = HMAC-SHA256(relay secret, "room|<room>")
+pass     = HMAC-SHA256(room key, "pass|<device>")
+proof    = HMAC-SHA256(room key, "out|<device>")
+```
 
-- come from a removed device, unless an approver or another meeting point passes them on. What an approver signed with its own key counts from anyone
+Approvers have the room's key, and every other device only its own pass. A device opens a WebSocket to `<relay>/v1/<room>/<device>` and asks for the protocols `inkan` and its pass in base64url. The relay checks the pass before it wakes the room.
+
+Every frame is a binary message of up to 1 MiB: a byte that says what it is, then ids of 16 bytes, and then what belongs to it. Numbers have 4 bytes, little endian.
+
+| From a device | |
+| --- | --- |
+| `1` device, bytes | Passes the bytes to that device, or to nobody when it is not there |
+| `2` device, proof | Shuts that device out for good, and frees its place |
+
+| From the relay | |
+| --- | --- |
+| `1` device, bytes | These came from that device |
+| `2` devices | The first frame: who else is there |
+| `3` device | That device came |
+| `4` device | That device left |
+| `5` milliseconds | Too fast: wait that long |
+| `6` taken, most | How many devices have a place, where there are only so many |
+
+A device may send 500 frames at full speed and then one a second. The relay ends a connection with 4000 when the same device connected again, 4001 for a wrong pass or a closed room, 4003 when the device was shut out, 4005 when all places are taken, 4008 when it sent too fast and 4009 for a frame that no device sends.
+
+A relay stores for each room the ids of the devices that were shut out, and where places are limited those that have one. Inkan's relay also stores for each account its room, the SHA-256 of the vault's id, the plan and when it was made. An account has one room for one vault.
+
+### Inkan's relay
+
+The app opens `<relay>/connect#<state>/<SHA-256 of the vault's id, hex>/<secret>`, where `state` is 16 random bytes in hex and `secret` 32 in base64url. The browser does not send what follows the `#`. After the sign-in the page opens `inkan://connect/<state>/<room>/<room key XOR secret, hex>/<email>`. The key is covered because another app may listen to `inkan://` too.
+
+### Another relay
+
+An approver writes a new `relay` item and is then in both rooms. A device that gets the item goes to the new room, and looks into the old one until all others were seen in the new one. A device that was let in after the item gets its way from an approver.
+
+## Two devices
+
+Two devices that are in a room agree on a key for this connection. Each sends a share of 32 random bytes, locked to the other's `box` with context `share|<from>|<to>` and followed by the SHA-256 of the share that it answers. The one with the lower id begins.
+
+```
+key = HMAC-SHA256(share of the lower id || share of the higher id, "inkan pair|<lower id>|<higher id>")
+```
+
+The first byte of what goes through the relay says what it is:
+
+| | |
+| --- | --- |
+| `1` | A share |
+| `2` | `seal(key, words, "<from>\|<to>\|<number>")`. Each side numbers what it seals from 0, so nothing can be left out or repeated |
+| `3` | Begin again, which anyone can say |
+| `4`, `5` | Joining, see below |
+| `6`, `7` | Asks a device that is not known here who it is, and its answer: the items that let it in |
+
+Words are `length of the JSON (4) || JSON || bytes`. `say` names them:
+
+| `say` | Fields | |
+| --- | --- | --- |
+| `hi` | `protocol`, `log`, `last`, `sum`, `have`, `refused` | The first of each side. `log` is the random id of its log and `last` the place of the last item. Two with the same `sum` have the same items. `have` is how far it is in the other's log. Devices with another `protocol` do not talk |
+| `give` | `log`, `from`, `after`, `items`, `rev_from`, `rev`, `letters`, `told` | Items after the place `from` up to `after`, and letters: requests, answers and what was opened. `told` are the devices that get the same from the sender |
+| `have` | `have`, `refused` | How far it is now. Until it comes, there is no other `give` |
+| `ask`, `part` | `blob`, `at`, `size` | A part of a file, whose bytes follow the JSON |
+| `enter` | `way`, `key` | A way into the relay that counts, from an approver |
+
+Each log numbers the items in its own way, and a device remembers how far it is with each other one. It adds up its log in the order in which items came and were checked, so numbers say only what is still to get. When the `log` of another one changes, it starts again from the first. Having an item twice does nothing.
+
+A device checks every item, and refuses those that:
+
+- come from a removed device, unless an approver passes them on. What an approver signed with its own key counts from anyone
 - are signed by a phrase that was replaced, with the same exception
 - belong to an erased entry
 
-A device sends its items and gets those after the last number it knows. Sending an item twice does nothing. What either side refuses is offered again the next time, because what it builds on may have come meanwhile. Each log has a random id. When it changes, the device offers all its items again and reads the log from the start. Removing a device does not invalidate its previously accepted edits: devices take them also after they know of the removal. Nobody can tell when an edit was signed, so a dishonest meeting point together with a removed approver could still add some. An edit of a removed device that a meeting point refuses is dropped by a device that is neither a meeting point nor an approver.
+What it refuses waits for up to 30 days, because what it builds on may come later. Removing a device does not invalidate its previously accepted edits: devices take them also after they know of the removal. Nobody can tell when an edit was signed, so a hacked approver could still pass on new ones of a removed one. A device that does not approve forgets an edit that approvers refuse.
 
-The numbers only say what a device still has to get. A device adds up its log in the order in which items came and were checked, so a meeting point that changes the numbers changes nothing else. If the last number is below what a device knows, the device starts again from the first. A removed device stays removed, whatever comes after.
-
-An exchange has up to 500 items each way, and ends earlier at 4 MiB to the meeting point or 1 MiB from it, but has at least one. `more` says that others follow. A value is up to 1 MiB of text.
-
-A meeting point says its protocol number with each `nonce` and in `status`. A device with another number uses another meeting point, or stops and says which side to update. The device says its own number when it signs in, and a meeting point lets no older one in.
-
-A device that was away while all meeting points it knew were removed has to join again.
+A value is up to 1 MiB of text.
 
 ## Messages
 
@@ -171,18 +230,17 @@ These are signed like items, with another domain, and are not in the log.
 
 | Domain | Fields | |
 | --- | --- | --- |
-| `session` | `device`, `nonce`, `protocol`, `url?` | Signs in to a meeting point. `url` is the address at which the device reached it. `protocol` is missing from programs before it was there, which counts as 0. `device` is `owner` during recovery |
 | `request` | `id`, `vault`, `device`, `at`, `want`, `reads`, `writes`, `acts?`, `box`, `command`, `folder`, `site`, `parent?`, `issuer?`, `delivery?`, `hours` | Asks for something. `want` is `read`, `write`, `session`, `expand`, `act`, `code` for one code of one `otp`, or `vault` for the extension's PIN. `hours` is how long a session would like to be. `reads` lists `{ change, entry, field }`. `writes` lists `{ id, entry, field, value }`, versions that are encrypted already: the approver writes each as a `set` with that id. `box` is a one-time public key |
 | `answer` | `request`, `device`, `at`, `approved`, `hours`, `locks`, `scope?`, `previous`, `deadline` | `locks` lists `{ change, field, box }`: field keys locked to the one-time key with context `<vault>\|<change>\|<field>\|<request id>`. For `vault`, `change` is `vault`, `field` is empty and the content is the vault secret. For `code` the content is `{ code, from }`, which the approver made, and not the field key. `from` is when it starts to count: the next code is given when the one now has less than 10 seconds left |
 | `revoke` | `request`, `device` | Ends access. The requester may also end its own session |
-| `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. Meeting points keep it for 90 days, one for each entry, device, `how` and 10 minutes, and shows it to approvers. Nothing depends on it |
+| `seen` | `entry`, `at`, `how`, `fields`, `session?`, `command?` | A device opened an entry. `how` is `owner`, `once`, `session` or `unattended`. Approvers keep it for 90 days, one for each entry, device, `how` and 10 minutes. Nothing depends on it |
 | `sessions` | `device`, `vault`, `at`, `end` | Enrolled extension asks its local Mac bridge to list or end sessions |
 
-A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. A meeting point accepts an edit only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.
+A session answer binds `scope` to the approved field versions. Its expiry is `at + hours × 3600000` unless a nonzero `deadline` preserves the earlier expiry. An edit counts only when `previous` matches the current answer time. An `expand` request names its `parent` and uses the same device and session public key. Approval updates that session and returns a receipt without keys. A field that it names replaces an older version of the same field.
 
-For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Both need a current grant from a meeting point. A dishonest one could withhold revocations or replay a previously signed grant until expiry.
+For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Ending a session reaches a device when it is connected. Until then, or until it expires, the session goes on there.
 
-An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last four there is only one. The approver does it from what the vault is then, and after that answers.
+An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last two there is only one. The approver does it from what the vault is then, and after that answers.
 
 | `do` | Fields | |
 | --- | --- | --- |
@@ -191,12 +249,6 @@ An `act` request, which only a `cli` may send, lists in `acts` what an approver 
 | `collect` | `collection`, `entry`, `is_in` | Puts an entry into a collection or takes it out |
 | `allow` | `device`, `entry`, `collection`, `is_allowed` | Unattended access to one entry, or to a collection when `entry` is empty |
 | `remove` | `device` | Removes a device, but never the approver's own |
-| `point` | `device`, `is_on` | Makes a computer a meeting point, or ends that |
-| `first` | `device` | Has all devices try this meeting point first |
 | `extend` | `session`, `title`, `hours` | Makes a session of the same device end `hours` from now |
 
-A request link is `<meeting point>/r/<id>#<first 8 bytes of SHA-256(request text), base64url>`.
-
-A link to join is `<meeting point>/j/<id>#<32 random bytes, base64url>`. The new device seals `{ device, name, kind, sign, box }` with those bytes as key and context `join|<id>`. An approver answers `{ item, secrets }`, sealed with the same key and context `joined|<id>`. `item` is the signed `genesis`, and `secrets` those of the phrase, locked to the new device's `box` with context `secrets|<device>`, or empty if it cannot approve. With them the new approver makes its own keys.
-
-An approver can show the link first, as `<meeting point>/i/<id>#<32 random bytes, base64url>`. Who scans it asks to join with that id and those bytes, and the approver looks for the request. It still compares the fingerprint and has to approve.
+A link to join is `<relay>/i/<room>/<device>#<pass>.<32 random bytes, base64>`, good for 15 minutes. An approver shows it, and it gives the new device its id. That device says `4 || seal(secret, { device, name, kind, sign, box }, "join|<device>")` in the room. The approver shows its fingerprint, which the owner compares with the one on the new device, and answers `5 || seal(secret, { item, host, secrets, room? }, "welcome|<device>")`. `item` is the `genesis` and `host` the approver. One that may approve gets in `secrets` those of the phrase, locked to its `box` with context `secrets|<device>`, and the room's key in `room`. With them it makes its own keys. Everything else comes like to any device.
