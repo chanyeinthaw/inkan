@@ -21,6 +21,7 @@
 
 - A contract package, such as `crypto` or `fetch`, declares services and types and has no implementation. A concrete one, such as `native`, `host` or `db`, provides layers. Domain code names the contracts it needs, and only an app's `main`, a test or a simulation chooses the layers.
 - Cryptography, SQLite, TLS and QR codes are in Rust. Everything else is Blood. `native` is cryptography alone, because the browser's wasm links it. `host` is what only native programs have.
+- `docs/guide.md` is for people who use Inkan. The site shows it as `/guide`, and `docs/format.md` as `/how/format`, so a change there is live with the next push to `main`.
 - `docs/format.md` is the format and the rules, and `docs/core.md` the library's calls. Change them together with the code. A change to the format makes existing vaults unreadable.
 - `vault` holds the log of signed items (`items`), what they add up to (`state`), and writing and reading. The state is always folded from the log, and nothing else is stored. `docs/later.md` says when that gets too slow, and what to do then. Devices that have the same items have the same state, in whichever order they came.
 - `State.check` says who may write what. Agents may only `add`. What the owner does, an approver signs with its own key, and the phrase signs only to make or recover a vault. A change to it needs a rule in `packages/simulation/src/devices`.

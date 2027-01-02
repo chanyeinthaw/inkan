@@ -1,0 +1,95 @@
+---
+/** What the relay does, sees and keeps. Keep it in step with docs/format.md and apps/relay. */
+import Paper from '../../layouts/Paper.astro'
+
+const parts = [
+  { slug: 'why', text: 'Why there is one' },
+  { slug: 'message', text: 'One message' },
+  { slug: 'sees', text: 'What it sees' },
+  { slug: 'keeps', text: 'What it keeps' },
+  { slug: 'hostile', text: 'If it turned against you' },
+  { slug: 'door', text: 'Who gets in' },
+  { slug: 'own', text: 'Your own relay' },
+]
+/** What the relay of Inkan stores for one account, all of it. */
+const kept = [
+  ['Account', 'user_2xK9…, free'],
+  ['Room', '41c0 7be2 …'],
+  ['Vault', 'sha256 9d1f …'],
+  ['Devices', '8c41…  iphone  7F2A 91C4  12:47\nb07e…  mac     03BE 5510  12:47\n12fa…  cli     E81D 7A09  09:02'],
+  ['Shut out', 'c35a 08f1 …'],
+]
+---
+
+<Paper title="Relay" description="What the relay between your devices does, what it sees and what it keeps." parts={parts}>
+  <h1>Relay</h1>
+  <p>The relay connects your devices to each other. It passes on messages that it cannot read.</p>
+
+  <h2 id="why">Why there is one</h2>
+  <p>Your iPhone and a server can rarely reach each other directly. Both can reach a relay, so no device has to open a port or have a public address.</p>
+  <p>It works only between devices that are connected at that moment. If your iPhone is off, your other devices keep their changes and give them to it when it is back.</p>
+
+  <h2 id="message">One message</h2>
+  <p>This is all of a message when it arrives at the relay:</p>
+  <pre>{`01                                 pass this on
+8c41e07b2d9f4a63b5170ce2849da6f1   to this device
+02 5be1 90f7 3ac4 d826 71be 04…    sealed, for that device only`}</pre>
+  <p>The two devices agreed on the key when they connected, and the relay never has it. They number what they send, so a message that was changed, repeated or left out is noticed, and they begin again.</p>
+
+  <h2 id="sees">What it sees</h2>
+  <p>It cannot see names, passwords, requests or answers. It can see:</p>
+  <ul>
+    <li>which devices are connected, and when</li>
+    <li>which device sends to which, how often and how much</li>
+    <li>the network address that a device connects from, as every server does</li>
+  </ul>
+  <p>From that, someone could tell when you are awake or that an agent works at night. If you mind, run your own.</p>
+
+  <h2 id="keeps">What it keeps</h2>
+  <p>No messages, not even for a moment after they are passed on. For one account, our relay stores this:</p>
+  <dl class="kept">{kept.map(([k, v]) => <div><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+  <p>It also notes when the account was made. Your email is with Clerk, which does the sign-in. You can see the devices and free a place at <a href="https://relay.inkan.satslab.xyz/account">relay.inkan.satslab.xyz/account</a>.</p>
+
+  <h2 id="hostile">If it turned against you</h2>
+  <p>A hacked relay could drop messages or refuse to connect you. Your devices would stop syncing, and each would still have your vault.</p>
+  <p>It could not read or change anything, or let in a device of its own. Devices accept a new one only when your iPhone or Mac signed for it.</p>
+
+  <h2 id="door">Who gets in</h2>
+  <p>Your vault has a room at the relay. Each device has its own pass for it, and only an iPhone or Mac that approves can make passes or shut a device out.</p>
+  <p>The relay keeps no list of passes. It has one secret, and everything follows from that:</p>
+  <pre>{`room key = HMAC-SHA256(relay secret, "room|<room>")
+pass     = HMAC-SHA256(room key, "pass|<device>")`}</pre>
+  <p>On our relay a room has places for 5 devices. Your email can free the place of a device that is gone.</p>
+  <p>Whoever gets into your email gets nothing of your vault. They could connect a vault of their own instead, which closes your room. Your devices then stop syncing until you connect again.</p>
+
+  <h2 id="own">Your own relay</h2>
+  <p>The same relay runs on your own Cloudflare account. Create an API token, paste it in the app once, and Inkan uploads the relay and forgets the token. There is no account and no limit on devices there, and it stores only the ids of devices that were shut out.</p>
+  <p>You can change the relay at any time. Your devices stay on the old one until all of them came to the new one.</p>
+  <p>The <a href="/how/format#relay">vault format</a> has every frame, and the <a href="https://github.com/chanyeinthaw/inkan/tree/main/apps/relay">code</a> is on GitHub.</p>
+</Paper>
+
+<style>
+  .kept {
+    margin-block: 24px;
+    padding: 10px 26px;
+    background: var(--paper);
+    box-shadow: var(--lies);
+    font: 400 13px/1.8 var(--mono);
+    letter-spacing: -0.03em;
+  }
+  .kept div {
+    display: grid;
+    grid-template-columns: 100px minmax(0, 1fr);
+    gap: 12px;
+    padding-block: 12px;
+  }
+  .kept div + div {
+    border-top: 1px solid var(--line);
+  }
+  .kept dt {
+    color: var(--dim);
+  }
+  .kept dd {
+    white-space: pre-wrap;
+  }
+</style>

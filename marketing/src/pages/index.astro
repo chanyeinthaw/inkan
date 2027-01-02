@@ -1,13 +1,10 @@
 ---
 /** A desk: white paper on grey, everything square to everything else, and the seal is the only colour. */
-import '@fontsource-variable/host-grotesk/wght.css'
-import '@fontsource-variable/martian-mono/wght.css'
-import latin from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url'
+import Desk from '../layouts/Desk.astro'
 import Logo from '../components/Logo.astro'
 import Icon from '../components/Icon.astro'
 import Install from '../components/Install.astro'
 import Ownership from '../components/Ownership.astro'
-import Papers from '../components/Papers.astro'
 import Table from '../components/Table.astro'
 import Timesheet from '../components/Timesheet.astro'
 
@@ -29,31 +26,9 @@ const reads = [
   ['GitHub token', 'silicon · Once', '18:10'],
 ]
 const words = ['legal', 'winner', 'thank', 'year', 'wave', 'sausage', 'worth', 'useful', 'legal', 'winner', 'thank', 'yellow']
-const setup = [
-  { at: 'On every computer', lines: ['inkan join LINK', 'inkan service install'] },
-  { at: 'For your agent', lines: ['inkan env aws/prod -- terraform apply'] },
-]
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Inkan, a password manager for you and your agents</title>
-    <meta name="description" content={description} />
-    <meta property="og:title" content="Inkan" />
-    <meta property="og:description" content={description} />
-    <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#e8e8e6" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preload" href={latin} as="font" type="font/woff2" crossorigin />
-  </head>
-  <body>
-  <header>
-    <a class="brand" href="/" aria-label="Inkan"><Logo size={22} />Inkan</a>
-    <nav><a href="#install">Install</a><a href="https://github.com/chanyeinthaw/inkan">GitHub</a></nav>
-  </header>
+<Desk title="Inkan, a password manager for you and your agents" description={description}>
   <main>
     <section class="hero">
       <div class="say">
@@ -85,8 +60,6 @@ const setup = [
         <div class="acts" id="acts"><button id="deny">Deny</button><button id="approve">Approve</button></div>
       </div>
     </section>
-
-    <Papers />
 
     <section class="things">
       <figure class="tall">
@@ -133,28 +106,18 @@ const setup = [
       </figure>
     </section>
 
-    <Ownership />
-
     <Timesheet />
+
+    <Ownership />
 
     <section class="list">
       <h2>Devices</h2>
       <Table />
     </section>
-    <Install />
 
-    <section class="list">
-      <h2>Set up</h2>
-      <dl>{setup.map(s => <div><dt>{s.at}</dt><dd class="code">{s.lines.map(l => <code>{l}</code>)}</dd></div>)}</dl>
-    </section>
+    <Install />
   </main>
-  <footer>
-    <span class="brand"><Logo size={18} />Inkan</span>
-    <a href="https://github.com/chanyeinthaw/inkan/releases">Downloads</a>
-    <a href="https://github.com/chanyeinthaw/inkan#set-up">Guide</a>
-  </footer>
-  </body>
-</html>
+</Desk>
 
 <script>
   import { find, pause } from '../scripts/motion'
@@ -334,52 +297,9 @@ const setup = [
 </script>
 
 <style>
-  :global(:root) {
-    color-scheme: light;
-    --desk: #e8e8e6;
-    --paper: #fdfdfc;
-    --ink: #161617;
-    --dim: #6b6b6e;
-    --line: rgb(0 0 0 / 0.1);
-    --seal: #cf3a22;
-    --mono: 'Martian Mono Variable', ui-monospace, monospace;
-    --lies: 0 1px 1px rgb(0 0 0 / 0.05), 0 12px 24px -10px rgb(0 0 0 / 0.16);
-  }
-  :global(*) {
-    box-sizing: border-box;
-  }
-  :global(body) {
-    margin: 0;
-    color: var(--ink);
-    background: var(--desk);
-    font: 400 17px/1.5 'Host Grotesk Variable', system-ui, sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
   /* Not on the body: Safari on a phone would still make the page as wide as the stamp reaches. */
   main {
     overflow-x: clip;
-  }
-  :global(svg) {
-    display: block;
-    flex: none;
-  }
-  :global(:is(h1, h2, h3, p, dl, dd, ol, ul, figure)) {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  :global(:is(h1, h2, h3)) {
-    font-weight: 450;
-    letter-spacing: -0.035em;
-    line-height: 1.04;
-  }
-  :global(a) {
-    color: inherit;
-    text-decoration: none;
-  }
-  :global(a:hover) {
-    text-decoration: underline;
-    text-underline-offset: 4px;
   }
   button {
     font: inherit;
@@ -390,54 +310,9 @@ const setup = [
     cursor: pointer;
     text-align: inherit;
   }
-  :focus-visible {
-    outline: 1px solid var(--dim);
-    outline-offset: 4px;
-  }
   [hidden] {
     display: none !important;
   }
-  .brand {
-    display: inline-flex;
-    gap: 9px;
-    align-items: center;
-    font-weight: 500;
-  }
-  :global(.sr) {
-    position: absolute;
-    clip-path: inset(50%);
-  }
-  /** A print of the seal. `--print` is its size. */
-  :global(.ink) {
-    position: absolute;
-    width: var(--print, 40px);
-    height: var(--print, 40px);
-    margin: calc(var(--print, 40px) / -2);
-    rotate: -5deg;
-    background: var(--seal);
-    mask: url('../assets/round.webp') center / contain no-repeat;
-    mix-blend-mode: multiply;
-    pointer-events: none;
-  }
-  header,
-  footer,
-  :global(section) {
-    max-width: 1240px;
-    margin-inline: auto;
-    padding-inline: clamp(20px, 4vw, 40px);
-  }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    height: 80px;
-  }
-
-  nav {
-    display: flex;
-    gap: 28px;
-  }
-
   .hero {
     display: grid;
     grid-template-columns: 1fr 480px;
@@ -854,36 +729,6 @@ const setup = [
   .list h2 {
     font-size: 32px;
   }
-  .list dl > div {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px 24px;
-    padding-block: 16px;
-    border-top: 1px solid rgb(0 0 0 / 0.14);
-  }
-  .list dd {
-    color: var(--dim);
-  }
-  .list .code {
-    color: var(--ink);
-  }
-  code {
-    font-variant-ligatures: none;
-    display: block;
-    font: 400 13px/1.9 var(--mono);
-    overflow-wrap: anywhere;
-  }
-  footer {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px 28px;
-    align-items: center;
-    padding-block: 20px 40px;
-  }
-  footer .brand {
-    margin-right: auto;
-  }
-
   @media (max-width: 959px) {
     .hero,
     .things,
@@ -908,11 +753,6 @@ const setup = [
     }
     .list {
       padding-bottom: 80px;
-    }
-  }
-  @media (max-width: 559px) {
-    .list dl > div {
-      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

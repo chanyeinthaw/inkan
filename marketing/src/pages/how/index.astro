@@ -1,0 +1,116 @@
+---
+/** How Inkan works, in words. Keep it in step with docs/format.md, which has the bytes. */
+import Papers from '../../components/Papers.astro'
+import Paper from '../../layouts/Paper.astro'
+
+const parts = [
+  { slug: 'vault', text: 'Every device has it all' },
+  { slug: 'approval', text: 'One approval' },
+  { slug: 'join', text: 'A new device' },
+  { slug: 'sync', text: 'Two devices meet' },
+  { slug: 'remove', text: 'A lost device' },
+  { slug: 'phrase', text: 'The recovery phrase' },
+  { slug: 'limits', text: 'What it does not protect' },
+]
+const changes = [
+  ['iPhone', 'makes the vault'],
+  ['iPhone', 'lets in Mac, which may approve'],
+  ['iPhone', 'lets in silicon, which may not'],
+  ['silicon', 'adds aws/prod'],
+  ['Mac', 'changes aws/prod'],
+  ['Mac', 'removes old-laptop'],
+]
+---
+
+<Paper title="How it works" description="How Inkan keeps a vault on your devices, and what happens when an agent asks for a secret." parts={parts}>
+  <h1>How it works</h1>
+  <p>This page says it in words. The <a href="/how/format">vault format</a> has every byte, enough to open your vault without Inkan.</p>
+
+  <h2 id="vault">Every device has the whole vault</h2>
+  <p>There is no main copy on a server. Each device has all of it, as the changes that made it, and the device that makes a change signs it.</p>
+  <ol class="changes">{changes.map(([by, does]) => <li><span>{by}</span><span>{does}</span><i class="ink" /></li>)}</ol>
+  <p>Passwords are encrypted, each with its own key. Names, websites, usernames and hints are not, so agents can find what they need.</p>
+
+  <h2 id="approval">One approval</h2>
+  <p>A computer that runs agents holds your encrypted passwords but no key for them. To read one, it asks your iPhone or Mac.</p>
+  <Papers />
+  <p>The answer holds the keys of exactly what you approved, and only the one that asked can open it. Each signature and each lock uses two algorithms, a classic one and one made to withstand quantum computers. An attacker has to break both.</p>
+
+  <h2 id="join">A new device</h2>
+  <p>Your iPhone or Mac shows a link that is good for 15 minutes. The new device answers through it with its public keys, and both show the same fingerprint.</p>
+  <div class="prints" aria-hidden="true"><div><small>On your iPhone</small>7F2A 91C4</div><div><small>On the new device</small>7F2A 91C4</div></div>
+  <p>Compare the two before you approve. If someone swapped the keys on the way, the fingerprints differ.</p>
+
+  <h2 id="sync">Two devices meet</h2>
+  <p>Each time two devices connect, they agree on a new key that only they have. Then each says how far it is, and gets what it lacks.</p>
+  <p>No device trusts another about your vault. It checks the signature of every change, and whether its author was allowed to make it. Agents may add entries. Only an iPhone or Mac of yours may change, remove or share them.</p>
+
+  <h2 id="remove">A lost device</h2>
+  <p>Remove it from the vault on another device. From then on the others give it nothing and refuse its changes, and the relay keeps it out.</p>
+  <p>What it has already stays on it. A computer without approval rights has only encrypted passwords, and those it may read unattended. An iPhone or Mac keeps its keys behind Face ID or Touch ID. If someone else may have got in, change the recovery phrase and the passwords that matter.</p>
+
+  <h2 id="phrase">The recovery phrase</h2>
+  <p>Twelve words or more make the keys that open every password. Your iPhone and Mac keep those keys behind Face ID or Touch ID, so you need the words only to open a backup.</p>
+  <p>The words alone bring nothing back, because nobody else has your vault. If you lose all devices, you need the words and a backup.</p>
+  <p>You can change the phrase in an app. Your other devices get the new one by themselves, and backups you make from then on open with it.</p>
+
+  <h2 id="limits">What it does not protect</h2>
+  <ul>
+    <li><strong>What an agent got.</strong> After you approve, the command has the password. Ending a session cannot take it back.</li>
+    <li><strong>Unattended secrets.</strong> Whoever controls that computer can read them.</li>
+    <li><strong>Names.</strong> Whoever can read the files of your computer sees the names of your entries.</li>
+    <li><strong>A hacked iPhone or Mac.</strong> Whoever can approve as you has everything.</li>
+    <li><strong>Mistakes of ours.</strong> Nobody has audited Inkan yet. Keep another copy of your passwords.</li>
+  </ul>
+</Paper>
+
+<style>
+  .changes,
+  .prints {
+    margin-block: 24px;
+    background: var(--paper);
+    box-shadow: var(--lies);
+    font: 400 13px/1.6 var(--mono);
+    letter-spacing: -0.03em;
+  }
+  .changes {
+    padding: 10px 26px;
+  }
+  .changes li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 100px 1fr 30px;
+    gap: 12px;
+    padding-block: 13px;
+  }
+  .changes li + li {
+    border-top: 1px solid var(--line);
+  }
+  .changes .ink {
+    --print: 24px;
+    right: 0;
+    top: 50%;
+    margin-right: 0;
+  }
+  .changes span:first-child {
+    color: var(--dim);
+  }
+  .prints {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    font-size: clamp(18px, 3vw, 26px);
+  }
+  .prints div {
+    padding: 22px 26px 26px;
+  }
+  .prints div + div {
+    border-left: 1px dashed rgb(0 0 0 / 0.2);
+  }
+  .prints small {
+    display: block;
+    margin-bottom: 8px;
+    font: 400 15px/1.5 'Host Grotesk Variable', sans-serif;
+    letter-spacing: 0;
+    color: var(--dim);
+  }
+</style>

@@ -1,0 +1,194 @@
+---
+/** A page to read: the other pages and this one's parts beside it, and its text. */
+import Desk from './Desk.astro'
+
+type Props = { title: string; description: string; parts: ReadonlyArray<{ slug: string; text: string }> }
+const { title, description, parts } = Astro.props
+const pages = [
+  { href: '/guide', name: 'Guide' },
+  { href: '/how', name: 'How it works' },
+  { href: '/how/relay', name: 'Relay' },
+  { href: '/how/format', name: 'Vault format' },
+]
+const here = Astro.url.pathname.replace(/\.html$/, '').replace(/\/$/, '')
+---
+
+<Desk title={`${title} · Inkan`} description={description}>
+  <main>
+    <nav aria-label="Pages">
+      {
+        pages.map(({ href, name }) => (
+          <div>
+            <a class="page" href={href} aria-current={href === here ? 'page' : undefined}>{name}</a>
+            {href === here && <ol>{parts.map(({ slug, text }) => <li><a href={`#${slug}`}>{text}</a></li>)}</ol>}
+          </div>
+        ))
+      }
+    </nav>
+    <article><slot /></article>
+  </main>
+</Desk>
+
+<style>
+  main {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: clamp(28px, 6vw, 96px);
+    max-width: 1240px;
+    margin-inline: auto;
+    padding: 56px clamp(20px, 4vw, 40px) 110px;
+  }
+  nav {
+    position: sticky;
+    top: 32px;
+    align-self: start;
+    display: block;
+    max-height: calc(100svh - 64px);
+    overflow-y: auto;
+    font-size: 15px;
+  }
+  .page {
+    display: block;
+    padding-block: 6px;
+    color: var(--dim);
+  }
+  .page[aria-current] {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  ol {
+    padding: 2px 0 12px;
+  }
+  li a {
+    display: block;
+    padding: 4px 0 4px 14px;
+    line-height: 1.35;
+    color: var(--dim);
+  }
+  article {
+    min-width: 0;
+    max-width: 760px;
+  }
+  @media (max-width: 959px) {
+    main {
+      grid-template-columns: minmax(0, 1fr);
+      padding-block: 20px 80px;
+    }
+    nav {
+      position: static;
+      display: flex;
+      gap: 20px;
+      max-height: none;
+      border-bottom: 1px solid rgb(0 0 0 / 0.14);
+    }
+    ol {
+      display: none;
+    }
+  }
+</style>
+
+<!-- The text itself. It weighs so little that a component in it keeps its own styles. -->
+<style is:global>
+  :where(article) h1 {
+    font-size: clamp(38px, 4.4vw, 56px);
+    margin-bottom: 24px;
+  }
+  :where(article) h2 {
+    font-size: 30px;
+    margin: 72px 0 16px;
+    scroll-margin-top: 32px;
+  }
+  :where(article) h3 {
+    font-size: 21px;
+    letter-spacing: -0.02em;
+    margin: 40px 0 12px;
+    scroll-margin-top: 32px;
+  }
+  :where(article) :is(p, ul) {
+    margin-block: 14px;
+    text-wrap: pretty;
+  }
+  :where(article) ul li {
+    position: relative;
+    padding-left: 18px;
+    margin-block: 6px;
+  }
+  :where(article) ul li::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    top: 0.68em;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+  :where(article) :is(p, li, td) a {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  :where(article) strong {
+    font-weight: 500;
+  }
+  :where(article) :is(code, pre) {
+    font-family: var(--mono);
+    font-variant-ligatures: none;
+    letter-spacing: -0.03em;
+  }
+  :where(article) :is(p, li, td, th) code {
+    font-size: 0.82em;
+    overflow-wrap: anywhere;
+  }
+  :where(article) pre {
+    margin-block: 20px;
+    padding: 20px 22px;
+    overflow-x: auto;
+    font-size: 12.5px;
+    line-height: 1.85;
+    background: var(--paper);
+    box-shadow: var(--lies);
+  }
+  :where(article) table {
+    width: 100%;
+    margin-block: 20px;
+    border-collapse: collapse;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  :where(article) :is(th, td) {
+    padding: 11px 18px 11px 0;
+    text-align: left;
+    vertical-align: top;
+    font-weight: 400;
+    border-top: 1px solid rgb(0 0 0 / 0.14);
+  }
+  /* A name stays whole, and makes its column wide enough. */
+  :where(article) td code {
+    overflow-wrap: break-word;
+  }
+  :where(article) th {
+    border: 0;
+    color: var(--dim);
+  }
+  :where(article) th:empty {
+    padding: 0;
+  }
+  /* A wide table moves by itself, and the page stays. */
+  @media (max-width: 759px) {
+    :where(article) table {
+      display: block;
+      overflow-x: auto;
+    }
+    :where(article) td {
+      min-width: 110px;
+    }
+    :where(article) td:last-child {
+      min-width: 240px;
+    }
+  }
+  @media (max-width: 959px) {
+    :where(article) h2 {
+      margin-top: 56px;
+    }
+  }
+</style>

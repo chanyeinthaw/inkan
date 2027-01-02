@@ -1,0 +1,11 @@
+---
+/** docs/guide.md as a page. */
+import Paper from '../layouts/Paper.astro'
+import { Content, getHeadings } from '../../../docs/guide.md'
+
+const parts = getHeadings().filter(({ depth }) => depth === 2)
+---
+
+<Paper title="Guide" description="Set up Inkan, use secrets in commands and let agents work with them." parts={parts}>
+  <Content />
+</Paper>

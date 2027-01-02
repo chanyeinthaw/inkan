@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - marketing/**
+      # The site shows these as pages.
+      - docs/format.md
+      - docs/guide.md
       - .github/workflows/marketing.yml
   # The page links to the newest release, so each release deploys it again.
   workflow_call:

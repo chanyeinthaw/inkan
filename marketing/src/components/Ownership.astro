@@ -37,6 +37,7 @@ const sealed = lines.map(() =>
       <p>Paste a Cloudflare API token once. Inkan puts the relay on your account and forgets the token. Any number of devices, and nothing goes through us.</p>
     </div>
   </div>
+  <a class="more" href="/how/relay">How the relay works</a>
 </section>
 
 <script>
@@ -146,6 +147,12 @@ const sealed = lines.map(() =>
     max-width: 31em;
     color: var(--dim);
     text-wrap: pretty;
+  }
+  .more {
+    display: inline-block;
+    margin-top: 40px;
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
   @media (max-width: 959px) {
     section {

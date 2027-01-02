@@ -1,0 +1,11 @@
+---
+/** docs/format.md as a page, so that the site says what the code does. */
+import Paper from '../../layouts/Paper.astro'
+import { Content, getHeadings } from '../../../../docs/format.md'
+
+const parts = getHeadings().filter(({ depth }) => depth === 2)
+---
+
+<Paper title="Vault format" description="How Inkan stores, encrypts and syncs a vault, byte by byte." parts={parts}>
+  <Content />
+</Paper>
