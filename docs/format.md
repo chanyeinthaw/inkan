@@ -185,7 +185,7 @@ A relay stores for each room the ids of the devices that were shut out. Where pl
 
 The app opens `<relay>/connect#<state>/<SHA-256 of the vault's id, hex>/<secret>`, where `state` is 16 random bytes in hex and `secret` 32 in base64url. The browser does not send what follows the `#`. After the sign-in the page opens `inkan://connect/<state>/<room>/<room key XOR secret, hex>/<email>`. The key is covered because another app may listen to `inkan://` too.
 
-At `<relay>/account` the owner signs in the same way, sees the devices that have a place, and frees the place of one that is not there. So a new device gets in when all places are taken by lost ones. That is less than shutting one out: an email alone must not be enough to lock devices out.
+At `<relay>/account` the owner signs in the same way, sees the devices that have a place, and frees the place of one that is not there. So a new device gets in when all places are taken by lost ones. Whoever can sign in can also give the account to another vault, which closes the room of the one before. That needs nothing from the old vault, because its devices may all be lost. Nothing in a vault is lost or seen by it: its devices only stop reaching each other, until the owner connects them again.
 
 ### Another relay
 

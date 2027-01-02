@@ -13,9 +13,11 @@ export const makeClerk = Effect.gen(function* () {
     return Effect.tryPromise(() =>
       jwtVerify(token, keys, { issuer, algorithms: ['RS256'], requiredClaims: ['sub', 'exp'] }),
     ).pipe(
-      // `azp` is the page that the token was made for, which has to be this one's.
+      // `azp` is the page that the token was made for, which has to be one of this relay.
       Effect.map(({ payload }) =>
-        payload['azp'] === request.headers['origin'] && payload.sub ? payload.sub : null,
+        URL.parse(String(payload['azp']))?.host === request.headers['host'] && payload.sub
+          ? payload.sub
+          : null,
       ),
       Effect.orElseSucceed(() => null),
     )

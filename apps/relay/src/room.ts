@@ -73,6 +73,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       // A browser cannot ping by itself. Cloudflare answers this without waking the room.
       state.raw.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
 
+      /** Devices that left since the room woke, for what they have left to send when they come back. */
+      const gone = new Map<string, Member>()
+
       let known: Kept | undefined
       /** Read once each time that the room wakes, and only when somebody comes or is shut out. */
       const kept = Effect.gen(function* () {
@@ -118,6 +121,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         socket.serializeAttachment(null)
         yield* socket.close(why, '')
         if (!member) return
+        gone.set(member.device, member)
         for (const other of yield* others(member.device))
           yield* other.socket.send(Frames.left(member.device))
         const { in: inside } = yield* kept
@@ -132,10 +136,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       const sweep = Effect.fn(function* (device?: string) {
         for (const socket of yield* state.getWebSockets(device)) {
           const member = memberOf(socket)
-          // Older apps ping in a way that leaves no time here.
           const pinged = yield* state.getWebSocketAutoResponseTimestamp(socket.ws)
-          if (!member || !pinged) continue
-          const heardAt = Math.max(pinged.getTime(), member.at)
+          if (!member) continue
+          const heardAt = Math.max(pinged?.getTime() ?? 0, member.at)
           if (Date.now() - heardAt > SILENT_MS) yield* end(socket, Frames.Why.silent, heardAt)
         }
       })
@@ -203,15 +206,13 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             return response
           }
           if (isNew) yield* keep({ in: [...inside, placeOf(device)] })
-          let budget = Frames.BURST * 1000
-          const old = before.flatMap(other => memberOf(other) ?? [])[0]
-          if (old) {
-            // Coming back is no way around the limit.
-            budget = refilled(old, now)
-            for (const other of before) {
-              other.serializeAttachment(null)
-              yield* other.close(Frames.Why.replaced, '')
-            }
+          // Coming back is no way around the limit.
+          const old = before.flatMap(other => memberOf(other) ?? [])[0] ?? gone.get(device)
+          gone.delete(device)
+          const budget = old ? refilled(old, now) : Frames.BURST * 1000
+          for (const other of before) {
+            other.serializeAttachment(null)
+            yield* other.close(Frames.Why.replaced, '')
           }
           socket.serializeAttachment({
             device,
@@ -259,9 +260,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
               if (memberOf(to)) yield* to.send(Frames.from(member.device, said.data))
             return
           }
-          const { in: inside, out } = yield* kept
           if (said.kind === 'about') {
             const { device, is: kind, mark } = said
+            const { in: inside } = yield* kept
             const mine = inside.find(place => place.id === device)
             if (device !== member.device || !mine) return
             if (mine.kind === kind && mine.mark === mark) return
@@ -272,6 +273,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           if (!(yield* Effect.promise(() => isProof(key, what, said.device, said.proof))))
             return yield* end(socket, Frames.Why.badFrame)
           if (said.kind === 'free') return yield* free(said.device)
+          const { in: inside, out } = yield* kept
           if (!out.includes(said.device))
             yield* keep({
               in: inside.filter(place => place.id !== said.device),

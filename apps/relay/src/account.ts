@@ -1,6 +1,6 @@
 /** What one Clerk user has: a room for one vault. Its name is the user's id. */
 import * as Cloudflare from '@alchemy.run/cloudflare'
-import { Effect } from 'effect'
+import { Effect, Semaphore } from 'effect'
 import Room from './room.ts'
 
 /** How many places a room has, by the plan that its owner is on. */
@@ -16,6 +16,8 @@ export default class Account extends Cloudflare.DurableObject<Account>()(
   Effect.gen(function* () {
     const state = yield* Cloudflare.DurableObjectState
     const rooms = yield* Room
+    // Two that claim at once would each open a room.
+    const turn = yield* Semaphore.make(1)
     return Effect.succeed({
       /** The room of a vault, or null when the account has another vault, which it then `replaces` only when told to. */
       claim: Effect.fn(function* (vault: string, replaces: boolean) {
@@ -33,7 +35,7 @@ export default class Account extends Cloudflare.DurableObject<Account>()(
           createdAt: before?.createdAt ?? Date.now(),
         } satisfies Kept)
         return room
-      }),
+      }, turn.withPermits(1)),
 
       /** The devices that have a place in its room. */
       places: Effect.fn(function* () {

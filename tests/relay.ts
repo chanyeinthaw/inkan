@@ -77,10 +77,10 @@ function tokenOf(user: string, changes: Record<string, unknown> = {}) {
 }
 
 /** What the sign-in page asks: the room of a vault and its key. */
-async function claim(token: string, vault: string, replaces = false) {
+async function claim(token: string, vault: string, replaces = false, origin = url) {
   const reply = await fetch(`${url}/claim`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token}`, origin: url, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${token}`, origin, 'content-type': 'application/json' },
     body: JSON.stringify({ vault: createHash('sha256').update(vault).digest('hex'), replaces }),
   })
   if (!reply.ok) return reply.status
@@ -333,6 +333,9 @@ try {
     assert(typeof second === 'object' && second.room !== first.room)
     assert.deepEqual(await Promise.all([a.closed, device(first.room, a.id).closed]), [4001, 4001])
     await device(second.room, a.id).next('there')
+    const third = newId()
+    const all = await Promise.all([1, 2, 3, 4].map(() => claim(tokenOf(user), third, true)))
+    for (const one of all) assert.deepEqual(one, all[0])
   })
 
   step('only what Clerk signed for this page is an account', async () => {
@@ -344,7 +347,10 @@ try {
     all.push(tokenOf(user, { exp: Math.floor(Date.now() / 1000) - 60 }))
     all.push(tokenOf(user, { iss: 'https://clerk.example.com' }))
     all.push(tokenOf(user, { azp: 'https://example.com' }))
+    all.push(tokenOf(user, { azp: undefined }))
     for (const token of all) assert.equal(await claim(token, newId()), 401)
+    const other = 'https://example.com'
+    assert.equal(await claim(tokenOf(user, { azp: other }), newId(), false, other), 401)
   })
 
   step('a device that is shut out stays out', async () => {
@@ -380,6 +386,17 @@ try {
     for (let i = 0; i < 200; i++) a.send(send(b.id, 'more'))
     assert.equal(await a.closed, 4008)
     await b.next(`left ${a.id}`)
+    // Also when it ends by itself and comes back.
+    const c = device(room, newId())
+    await b.next(`came ${c.id}`)
+    for (let i = 0; i < 500; i++) c.send(send(b.id, `${i}`))
+    await b.next(`${c.id} says 499`)
+    c.socket.close()
+    await b.next(`left ${c.id}`)
+    const again = device(room, c.id)
+    await again.next(`there ${b.id}`)
+    for (let i = 0; i < 200; i++) again.send(send(b.id, 'more'))
+    assert.equal(await again.closed, 4008)
   })
   await Promise.all(steps)
 } finally {

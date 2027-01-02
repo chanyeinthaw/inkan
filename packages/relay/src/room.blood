@@ -13,6 +13,8 @@ priv struct Member { priv conn: u64, priv budget: i64, priv at: i64, priv was_to
 pub struct Room {
     priv key: Vec<u8>
     priv here: std.OrderedMap<str, Member>
+    /// Devices that left, for what they have left to send when they come back.
+    priv gone: Map<str, Member>
     /// What has to outlive the program: the devices that were shut out.
     pub out: Set<str>
 }
@@ -21,7 +23,7 @@ pub struct Room {
 pub enum Do { Send { conn: u64, frame: Vec<u8> }, End { conn: u64, why: u32 } }
 
 /// It has places for any number of devices.
-pub fn Room.open(key: [u8], out: Set<str>) -> Room { Room { key: key.to_vec(), here: std.OrderedMap.new(), out: out.clone() } }
+pub fn Room.open(key: [u8], out: Set<str>) -> Room { Room { key: key.to_vec(), here: std.OrderedMap.new(), gone: Map.new(), out: out.clone() } }
 
 /// Whether a pass is that of the device. A relay can ask this before it wakes the room.
 pub fn is_pass(key: [u8], device: str, pass: str) -> bool { is_same(std.bytes.of_str(pass), std.bytes.of_str(pass_of(key, device))) }
@@ -39,12 +41,11 @@ pub fn Room.enter(mut r: Room, conn: u64, device: str, pass: str, now: i64) -> V
     if !is_pass(r.key, device, pass) { return [.End { conn, why: BAD_PASS }] }
     if r.out.contains(device) { return [.End { conn, why: SHUT_OUT }] }
     let out: Vec<Do> = []
-    let budget = BURST * 1000
-    if r.here.remove(device) is .Some(old) {
-        out.push(.End { conn: old.conn, why: REPLACED })
-        // Coming back is no way around the limit.
-        budget = old.refilled(now)
-    }
+    let here = r.here.remove(device)
+    if here is .Some(old) { out.push(.End { conn: old.conn, why: REPLACED }) }
+    // Coming back is no way around the limit.
+    let left = r.gone.remove(device)
+    let budget = if here is .Some(old) { old.refilled(now) } else if left is .Some(old) { old.refilled(now) } else { BURST * 1000 }
     out.push(.Send { conn, frame: there_frame([d.clone() for d in r.here.keys()]) })
     // The others hear it also of one that takes its own place, because what was on its way to it is lost.
     for m in r.here.values() { out.push(.Send { conn: m.conn, frame: came_frame(device) }) }
@@ -57,7 +58,7 @@ priv fn Member.refilled(m: Member, now: i64) -> i64 { std.num.min(BURST * 1000, 
 /// A connection ended. One that was replaced is nobody's anymore.
 pub fn Room.leave(mut r: Room, conn: u64) -> Vec<Do> {
     let .Some(device) = r.device_of(conn) else { return [] }
-    let _ = r.here.remove(device)
+    if r.here.remove(device) is .Some(m) { r.gone.insert(device.clone(), m) }
     [Do.Send { conn: m.conn, frame: left_frame(device) } for m in r.here.values()]
 }
 
