@@ -13,7 +13,7 @@
 - `scripts/build.sh` builds `apps/cli/bin/inkan`. `INKAN_VERSION` sets its version. Builds without one never update themselves.
 - `scripts/core.sh` builds the vault as a library, `scripts/ios-app.sh` the iPhone app, `scripts/mac-app.sh` the Mac app and `scripts/extension.sh` the browser extension. Both apps need `pnpm --filter @inkan/relay build` first.
 - `node tests/relay.ts` checks the built relay in Cloudflare's own runtime.
-- `pnpm --filter @inkan/relay run deploy` puts Inkan's relay on `relay.inkan.satslab.xyz`, which people's devices use. It needs `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and always the same `RELAY_SECRET`, or every room gets another key.
+- A push to `main` that changes `apps/relay` tests it and puts it on `relay.inkan.satslab.xyz` (`.github/workflows/relay.yml`), which people's devices use. Their connections drop for a moment. `RELAY_SECRET` has to stay the same, or every room gets another key. It is also in gopass, as `services/inkan/relay-secret`.
 - A `v*` tag releases through `.github/workflows/release.yml`. Wait at most five minutes for a runner. When a job still has none, build its files from the tag on the MacBook with the job's commands, take the others with `gh run download`, cancel the run, and publish all with the `gh release create` of its last step.
 - Run programs for checks with `INKAN_HOME` set to a temporary folder and `INKAN_NO_UPDATE=1`, never with the real `~/.inkan`.
 

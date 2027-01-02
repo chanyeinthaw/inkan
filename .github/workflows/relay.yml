@@ -1,0 +1,42 @@
+name: Relay
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/relay/**
+      - .github/workflows/relay.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Inkan's relay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @inkan/relay typecheck
+      - run: pnpm --filter @inkan/relay build
+      - run: node tests/relay.ts
+      - name: Deploy
+        # With another secret, or none, every room would get another key and lose its devices.
+        run: |
+          test "${#RELAY_SECRET}" -eq 43
+          pnpm --filter @inkan/relay run deploy --yes --no-input
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
+          ALCHEMY_TELEMETRY_DISABLED: 1
