@@ -51,7 +51,7 @@ export const makeConnectPage = Effect.gen(function* () {
     'Connect Inkan',
     `<h1 id="title">Connect Your Devices</h1>
 <form id="email"><input name="email" type="email" autocomplete="email" placeholder="Email" aria-label="Email" required autofocus><div id="clerk-captcha"></div><button>Continue</button></form>
-<form id="code" hidden><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Code" required><button>Sign In</button><button type="button" class="quiet" id="again">Other Email</button></form>
+<form id="code" hidden><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Code" required><div id="check"></div><button>Sign In</button><button type="button" class="quiet" id="again">Other Email</button></form>
 <form id="replace" hidden><button>Replace</button></form>
 <a class="go" id="open" hidden>Open Inkan</a>
 <p id="problem" role="alert"></p>

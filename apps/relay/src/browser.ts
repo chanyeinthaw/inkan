@@ -10,6 +10,18 @@ type Attempt = Readonly<{
   createdSessionId: string | null
 }>
 
+/** Something that Clerk wants to see done before it makes an account, such as a box that a person ticks. */
+type Check = Readonly<{ token: string; sdkUrl: string; uiHints?: Record<string, string> }>
+
+/** What the script of a check does: it shows the check in `box`, and answers the proof. */
+type Prove = (box: HTMLElement, check: Omit<Check, 'sdkUrl'>) => Promise<string>
+
+type SignUp = Attempt & {
+  readonly protectCheck: Check | null
+  create(how: { transfer: true }): Promise<SignUp>
+  submitProtectCheck(how: { proofToken: string }): Promise<SignUp>
+}
+
 /** The part of Clerk's script that the page uses. */
 interface Clerk {
   load(): Promise<void>
@@ -24,7 +36,7 @@ interface Clerk {
       }): Promise<Attempt>
       attemptFirstFactor(how: { strategy: 'email_code'; code: string }): Promise<Attempt>
     }
-    readonly signUp: { create(how: { transfer: true }): Promise<Attempt> }
+    readonly signUp: SignUp
   }
   setActive(what: { session: string }): Promise<void>
   signOut(): Promise<void>
@@ -111,9 +123,39 @@ export function connect() {
     location.href = link.href
   }
 
+  /** Does what Clerk wants to see done first. One check can follow another. */
+  const prove = async (signUp: SignUp): Promise<SignUp> => {
+    if (!signUp.protectCheck) return signUp
+    const { sdkUrl, ...check } = signUp.protectCheck
+    const script: { default: Prove } = await import(sdkUrl)
+    const box = at('check')
+    box.replaceChildren()
+    const proofToken = await script.default(box, check)
+    box.replaceChildren()
+    return prove(await signUp.submitProtectCheck({ proofToken }))
+  }
+  /** Whether the code of a new email was right, and only its account is missing. */
+  let isVerified = false
+  const signIn = async (digits: string) => {
+    if (!isVerified) {
+      // Clerk answers the right code of a new email with an error.
+      const done = await clerk.client.signIn
+        .attemptFirstFactor({ strategy: 'email_code', code: digits })
+        .catch((error: { errors?: ReadonlyArray<{ code: string }> }) => {
+          if (error.errors?.[0]?.code !== 'sign_up_if_missing_transfer') throw error
+          return null
+        })
+      if (done) return done
+      isVerified = true
+      return prove(await clerk.client.signUp.create({ transfer: true }))
+    }
+    return prove(clerk.client.signUp)
+  }
+
   email.addEventListener('submit', event => {
     event.preventDefault()
     void run(async () => {
+      isVerified = false
       await clerk.client.signIn.create({
         strategy: 'email_code',
         identifier: textOf(email),
@@ -125,16 +167,13 @@ export function connect() {
   code.addEventListener('submit', event => {
     event.preventDefault()
     void run(async () => {
-      // Clerk answers the right code of a new email with an error, and then makes the account.
-      const done = await clerk.client.signIn
-        .attemptFirstFactor({ strategy: 'email_code', code: textOf(code) })
-        .catch((error: { errors?: ReadonlyArray<{ code: string }> }) => {
-          if (error.errors?.[0]?.code !== 'sign_up_if_missing_transfer') throw error
-          return clerk.client.signUp.create({ transfer: true })
-        })
-      if (done.status !== 'complete' || !done.createdSessionId)
-        throw new Error('The sign-in is not complete')
-      await clerk.setActive({ session: done.createdSessionId })
+      // After a failure it goes on from where it was, because a code works once.
+      if (!clerk.session) {
+        const done = await signIn(textOf(code))
+        if (done.status !== 'complete' || !done.createdSessionId)
+          throw new Error('The sign-in is not complete')
+        await clerk.setActive({ session: done.createdSessionId })
+      }
       await claim(false)
     })
   })
