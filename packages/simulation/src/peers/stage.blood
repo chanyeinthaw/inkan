@@ -222,6 +222,16 @@ pub fn Stage.switch(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ff
     "ok: uses another"
 }
 
+/// Whether a device goes by a choice of the relay that another one did not hear of.
+pub fn Stage.chose_alone(g: Stage, device: u64, unheard_by: u64) -> bool needs { host.Ffi } fails { simulation.Broken } {
+    let .Some(r) = g.vault_of(device)?.relay else { return false }
+    !g.vault_of(unheard_by)?.known.contains(r.item)
+}
+
+priv fn Stage.vault_of(g: Stage, who: u64) -> vault.State needs { host.Ffi } fails { simulation.Broken } {
+    provide { host.Sqlite("${g.folder}/${g.name(who)}.db", false), db.Log } { vault.load()? } catch { _ => fail simulation.devices.unexpected("The database does not open") }
+}
+
 /// An approver shows a link, and the laptop takes it.
 pub fn Stage.invite(mut g: Stage, by: u64, is_here: bool) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     if g.has_link { return "ok: has a link already" }
@@ -258,7 +268,10 @@ pub fn Stage.admit(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi
         let all = peers.guests(s)?
         if all.is_empty() || g.world.people[by].is_removed { return "ok: nobody wants in" }
         let keys = g.world.current_keys(by, mut s, me) catch { vault.Problem { .. } => return "refused: waits for the new phrase" }
-        peers.admit(mut s, me, keys, all[0].device, false)?
+        // With a clock that was set back there may still be a request from before.
+        let it = all[0].device.clone()
+        for x in all { if x.device == g.world.people[NEW].device { it = x.device.clone() } }
+        peers.admit(mut s, me, keys, it, false)?
         "ok: lets it in"
     } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
     g.look(by)?

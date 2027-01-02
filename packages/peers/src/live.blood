@@ -298,19 +298,26 @@ priv fn Live.connect(mut l: Live) needs { relay.Lines, std.sys.Clock } {
     }
 }
 
-/// Goes on with the connections that it has after the relay was changed.
-priv fn Live.change_routes(mut l: Live) needs { relay.Lines, vault.Log } fails { vault.Problem } {
-    let before = l.routes.clone()
+/// Goes on with the connections that it has after the relay was changed. What was on its way by one that ends may be lost, so
+/// this device begins again with those who were there.
+priv fn Live.change_routes(mut l: Live) needs { crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (before, gone) = (l.routes.clone(), Vec.new<str>())
     l.find_routes()?
     for r in before {
         let is_kept = false
         for i in 0..l.routes.len() { if l.routes[i].way == r.way { l.routes[i] = r.clone(); is_kept = true } }
-        if !is_kept && r.line != 0 { relay.Lines.end(r.line) }
+        if is_kept { continue }
+        if r.line != 0 { relay.Lines.end(r.line) }
+        for device in r.there.items_view() { gone.push(device.clone()) }
+    }
+    for device in gone {
+        // No route has this number, so any that leads there counts.
+        if l.is_elsewhere(l.routes.len(), device) { l.send(l.peer.came(device)?) } else { l.peer.left(device); l.send(l.peer.look()?) }
     }
 }
 
 /// Leaves the relays from before once all others were seen on the new one, and nobody can come there with a link.
-priv fn Live.end_move(mut l: Live) needs { relay.Lines, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+priv fn Live.end_move(mut l: Live) needs { crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     if !l.is_moving() { return }
     let seen = moved()?
     let count = seen.len()

@@ -68,6 +68,8 @@ pub fn act_on(mut g: Stage, a: Act) -> str needs { crypto.Crypto, host.Ffi, std.
     match a {
         .Vault { act } => {
             if !g.has_joined && is_by(act, NEW) { return "ok: is out" }
+            // Who only heard of a relay that nobody else ever does would be alone there, and needs a new link.
+            if act is .Remove { who, device } && g.chose_alone(device, who)? { return "ok: waits for its relay" }
             let done = simulation.devices.act_on(mut g.world, act, g.folder)?
             if act is .Skew { who, seconds } && (seconds > 80_000 || seconds < 0 - 80_000) { let _ = g.wrong.insert(who) }
             if act is .Skew { who, seconds } && (seconds > 600 || seconds < 0 - 600) { let _ = g.off.insert(who) }
@@ -145,6 +147,8 @@ priv fn answer(mut g: Stage, who: u64, at: u64, is_yes: bool) -> str needs { cry
         let before = s.clone()
         peers.approve(mut s, me, keys, r, 0) catch { vault.Problem { message } => if message.contains("erased") || message.contains("anymore") || message.contains("does not exist") { return "refused: it is gone" } else { fail vault.Problem { message } } }
         for w in r.writes {
+            // Another approver may have approved it already.
+            if before.known.contains(w.id) { continue }
             let text = r.new_text(s, keys, w)?
             g.world.note_edit(before, s, w.entry, w.field, text, who)?
         }

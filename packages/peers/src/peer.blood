@@ -27,14 +27,28 @@ priv struct Talk {
     /// Up to where this device's items and letters were looked through for it, in this connection.
     priv looked: u64 = 0
     priv looked_rev: u64 = 0
-    /// Items and letters that it has from elsewhere.
+    /// The places before the first item and letter that it only has by hearsay. It is never said to be further, because
+    /// that stays after the connection ends, and then nothing would tell that it may lack them.
+    priv held: Option<u64> = .None
+    priv held_rev: Option<u64> = .None
+    /// Items and letters that it has for sure, because it gave them or took them.
     priv knows: Set<str> = Set.new()
     priv knows_letters: Map<str, str> = Map.new()
+    /// Those that another device says to have given it, by the mark or the letter, and who says so. They count only while that
+    /// one is there, because what it sent may be lost when it leaves.
+    priv told: Map<str, str> = Map.new()
+    priv told_letters: Map<str, Hearsay> = Map.new()
+    /// What was given to it last, up to the place `sent`, until it says whether it took that.
+    priv sent: Place = Place {}
+    priv given: Vec<(str, str)> = []
+    priv given_letters: Vec<(str, str)> = []
     /// The relay's room that it was let into in this connection.
     priv entered: str = ""
     /// What of it this device refused since it said so last.
     priv refused: Vec<str> = []
 }
+
+priv struct Hearsay { priv by: str, priv text: str }
 
 /// A file that comes in parts.
 /// `is_next` says that the next part has to be asked for.
@@ -62,6 +76,8 @@ pub struct Peer {
     /// Whether the vault, or what is asked and opened, changed since somebody looked.
     priv has_new_items: bool = false
     priv has_new_letters: bool = false
+    /// Whether this device dropped something that others may still have, so that it has to ask them for all again.
+    priv has_dropped: bool = false
 }
 
 pub fn Peer.open(me: vault.Me, keeps_files: bool) -> Peer needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
@@ -157,7 +173,16 @@ pub fn Peer.left(mut p: Peer, device: str) {
     // What it was going to give to the others may be lost, so they get it from here.
     for id in p.talks.keys_view().to_vec() {
         let .Some(l) = p.talks.remove(id) else { continue }
-        p.talks.insert(id.clone(), Talk { knows: Set.new(), knows_letters: Map.new(), looked: 0, looked_rev: 0, ..l })
+        let count = l.told.len() + l.told_letters.len()
+        l.told.retain { _, by => by != device }
+        l.told_letters.retain { _, x => x.by != device }
+        if l.told.len() + l.told_letters.len() < count {
+            l.looked = l.have.after
+            l.looked_rev = l.have.rev
+            l.held = .None
+            l.held_rev = .None
+        }
+        p.talks.insert(id.clone(), l)
     }
 }
 
@@ -193,8 +218,18 @@ pub fn Peer.hear(mut p: Peer, from: str, data: [u8]) -> Vec<Out> needs { crypto.
                 // Something was lost, repeated or changed on the way.
                 .Err(_) => p.begin_again(mut l, d, mut out)?,
             }
+        } else if l.pair.share.is_empty() {
+            // It goes on with a conversation that this device does not have anymore, and would wait for an answer.
+            p.begin_again(mut l, d, mut out)?
         },
         _ => {},
+    }
+    if std.mem.replace<bool>(mut p.has_dropped, false) {
+        for id in p.talks.keys_view().to_vec() {
+            let (.Some(other), .Some(x)) = (p.device(id), p.talks.remove(id)) else { continue }
+            p.begin_again(mut x, other, mut out)?
+            p.talks.insert(id.clone(), x)
+        }
     }
     p.talks.insert(from.clone(), l)
     for o in p.look()? { out.push(o.clone()) }
@@ -249,6 +284,8 @@ priv fn Peer.take_words(mut p: Peer, mut l: Talk, d: Other, plain: [u8], mut out
             l.is_behind = !is_same && (mine.log != log || mine.after < last)
             if is_same && (mine.log != log || mine.after != last) { keep_place(d.id, Place { log: log.clone(), after: last, rev: if mine.log == log { mine.rev } else { 0 } })? }
             p.heard_of(mut l, d, if is_same { Place { log: p.log.clone(), after: p.last, rev: if have.log == p.log { have.rev } else { 0 } } } else { have }, refused)?
+            l.looked = l.have.after
+            l.looked_rev = l.have.rev
         },
         .Have { have, refused } => {
             l.is_busy = false
@@ -266,17 +303,33 @@ priv fn Peer.heard_of(mut p: Peer, mut l: Talk, d: Other, have: Place, refused: 
     // It counts in another log, or in one that this device lost a part of.
     let is_known = have.log == p.log && have.after <= p.last
     l.have = Place { log: p.log.clone(), after: if is_known { have.after } else { 0 }, rev: if have.log == p.log { have.rev } else { 0 } }
-    l.looked = l.have.after
-    l.looked_rev = l.have.rev
-    if l.have.after > 0 {
-        let has: Vec<str> = [r.id.clone() for r in vault.Log.unsent(MOST)? if r.place <= l.have.after && !refused.contains(r.id)]
+    let did_take = is_known && have.after >= l.sent.after && have.rev >= l.sent.rev
+    if !did_take {
+        l.looked = std.num.min(l.looked, l.have.after)
+        l.looked_rev = std.num.min(l.looked_rev, l.have.rev)
+        l.held = .None
+        l.held_rev = .None
+    }
+    let took: Vec<str> = []
+    for g in std.mem.replace<Vec<(str, str)>>(mut l.given, []) { if did_take && !refused.contains(g.1) { let _ = l.knows.insert(g.0.clone()); took.push(g.1.clone()) } }
+    for g in std.mem.replace<Vec<(str, str)>>(mut l.given_letters, []) { if did_take { l.knows_letters.insert(g.0.clone(), g.1.clone()) } }
+    if l.have.after > 0 || !took.is_empty() {
+        let has: Vec<str> = [r.id.clone() for r in vault.Log.unsent(MOST)? if took.contains(r.id) || (r.place <= l.have.after && !refused.contains(r.id))]
         if !has.is_empty() {
             vault.Log.settle(has)?
             // They are not only here anymore.
             p.has_new_items = true
         }
     }
-    if !refused.is_empty() && is_trusted(p.state, d.id) && p.state.drop_strays(p.me, refused)? { p.has_new_items = true }
+    if refused.is_empty() || !is_trusted(p.state, d.id) { return }
+    let strays = [id.clone() for id in refused if !p.is_vouched(id)?]
+    if p.state.drop_strays(p.me, strays)? { p.has_new_items = true; p.has_dropped = true }
+}
+
+/// Whether an approver that is there gave an item, or is known to have it. The one that talks now is not among `talks`.
+priv fn Peer.is_vouched(p: Peer, id: str) -> bool needs { vault.Log } fails { vault.Problem } {
+    let .Some(signed) = vault.Log.get(id)? else { return false }
+    p.talks.keys_view().to_vec().any({ other => is_trusted(p.state, other) && (p.talks.get_view(other) is .Some(l) && l.knows.contains(mark_of(signed))) })
 }
 
 priv const MOST: u64 = 100_000_000
@@ -290,20 +343,22 @@ priv fn Peer.take_gift(mut p: Peer, mut l: Talk, d: Other, g: Gift, mut out: Vec
     let fits = (g.from <= here.after || g.from == 0) && (g.rev_from <= here.rev || g.rev_from == 0) && g.after >= g.from && g.after < MOST * 1000 && g.rev >= g.rev_from && vault.is_time(g.rev.to_i64())
     if fits {
         let taken = p.state.take(g.items, p.trusts(d.id))?
-        // What it gives, it has.
+        // What it gives, it has. What it gave to others too, those took for sure only from one whose word counts: of a device
+        // that was removed they refuse it from any other, and still need it from here.
+        let told = if p.trusts(d.id) { g.told.clone() } else { [] }
         let has: Vec<str> = []
         for signed in g.items {
             let id = (vault.read_item(signed.text) catch { vault.Problem { .. } => continue }).id
             has.push(id.clone())
             let _ = l.knows.insert(mark_of(signed))
-            for other in g.told { if p.talks.get_cloned(other) is .Some(x) { let _ = x.knows.insert(mark_of(signed)); p.talks.insert(other.clone(), x) } }
+            for other in told { if p.talks.get_cloned(other) is .Some(x) { x.told.insert(mark_of(signed), d.id.clone()); p.talks.insert(other.clone(), x) } }
             if taken.refused.contains(id) { keep_in_limbo(Waiting { id: id.clone(), from: d.id.clone(), is_vouched: p.trusts(d.id), signed: signed.clone() })?; l.refused.push(id) }
         }
         vault.Log.settle(has)?
         if taken.has_changed { p.has_new_items = true }
         for letter in g.letters {
             l.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone())
-            for other in g.told { if p.talks.get_cloned(other) is .Some(x) { x.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone()); p.talks.insert(other.clone(), x) } }
+            for other in g.told { if p.talks.get_cloned(other) is .Some(x) { x.told_letters.insert("${letter.kind}/${letter.id}", Hearsay { by: d.id.clone(), text: letter.text.clone() }); p.talks.insert(other.clone(), x) } }
             p.take_letter(letter)?
         }
         here = Place { log: g.log.clone(), after: std.num.max(g.after, here.after), rev: std.num.max(g.rev, here.rev) }
@@ -376,10 +431,12 @@ priv fn Peer.give(mut p: Peer, mut l: Talk, d: Other, mut out: Vec<Out>) needs {
         l.have = Place { log: p.log.clone() }
         l.looked = 0
         l.looked_rev = 0
+        l.held = .None
+        l.held_rev = .None
     }
     let items: Vec<vault.Signed> = []
     loop {
-        let (page, after, has_more) = page_of(vault.Log.after(l.looked, PAGE)?, l.knows, l.looked)
+        let (page, after, has_more) = page_of(vault.Log.after(l.looked, PAGE)?, mut l)
         l.looked = after
         items = page
         if !items.is_empty() || !has_more { break }
@@ -392,8 +449,13 @@ priv fn Peer.give(mut p: Peer, mut l: Talk, d: Other, mut out: Vec<Out>) needs {
             let found = sync.Desk.changed(l.looked_rev, PAGE)?
             for x in found {
                 if size > GIVE_BYTES { break }
-                l.looked_rev = x.rev
-                if !p.is_for(x, d.id)? || l.knows_letters.get_cloned("${x.kind}/${x.id}") == .Some(x.text.clone()) { continue }
+                let before = std.mem.replace<u64>(mut l.looked_rev, x.rev)
+                let name = "${x.kind}/${x.id}"
+                if !p.is_for(x, d.id)? || l.knows_letters.get_cloned(name) == .Some(x.text.clone()) { continue }
+                if l.told_letters.get_view(name) is .Some(h) && h.text == x.text {
+                    if l.held_rev.is_none() { l.held_rev = .Some(before) }
+                    continue
+                }
                 size += x.text.len()
                 letters.push(x.clone())
             }
@@ -403,7 +465,11 @@ priv fn Peer.give(mut p: Peer, mut l: Talk, d: Other, mut out: Vec<Out>) needs {
     // What it has from elsewhere alone is not worth a message.
     if items.is_empty() && letters.is_empty() { return }
     let told = [o.clone() for o in p.talks.keys_view() if p.talks.get_view(o) is .Some(x) && x.is_met && !x.is_busy]
-    say(p, mut l, d.id, .Give { log: p.log.clone(), from: l.have.after, after: l.looked, items, rev_from: l.have.rev, rev: l.looked_rev, letters, told }, mut out)?
+    for signed in items { l.given.push((mark_of(signed), vault.read_item(signed.text)?.id)) }
+    for x in letters { l.given_letters.push(("${x.kind}/${x.id}", x.text.clone())) }
+    // What is looked through again lies before where it is already.
+    l.sent = Place { log: p.log.clone(), after: std.num.max(l.held ?? l.looked, l.have.after), rev: std.num.max(l.held_rev ?? l.looked_rev, l.have.rev) }
+    say(p, mut l, d.id, .Give { log: p.log.clone(), from: l.have.after, after: l.sent.after, items, rev_from: l.have.rev, rev: l.sent.rev, letters, told }, mut out)?
     l.is_busy = true
     l.since = vault.now()
 }
@@ -412,10 +478,13 @@ priv fn Peer.give(mut p: Peer, mut l: Talk, d: Other, mut out: Vec<Out>) needs {
 priv fn mark_of(s: vault.Signed) -> str { s.sig[0..std.num.min(s.sig.len(), 32)].clone() }
 
 /// The items of a page that a device does not know, up to where the page goes, and whether there are more.
-priv fn page_of(rows: Vec<vault.Row>, knows: Set<str>, from: u64) -> (Vec<vault.Signed>, u64, bool) {
-    let (out, after, size) = (Vec.new<vault.Signed>(), from, 0u64)
+priv fn page_of(rows: Vec<vault.Row>, mut l: Talk) -> (Vec<vault.Signed>, u64, bool) {
+    let (out, after, size) = (Vec.new<vault.Signed>(), l.looked, 0u64)
     for r in rows {
-        if !knows.contains(mark_of(r.signed)) {
+        let mark = mark_of(r.signed)
+        if l.told.contains(mark) && !l.knows.contains(mark) {
+            if l.held.is_none() { l.held = .Some(after) }
+        } else if !l.knows.contains(mark) {
             size += r.signed.text.len() + r.signed.sig.len()
             if size > GIVE_BYTES && !out.is_empty() { return (out, after, true) }
             out.push(r.signed.clone())

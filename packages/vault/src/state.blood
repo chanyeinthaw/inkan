@@ -29,7 +29,7 @@ pub struct Owner { pub item: str, pub sign: Vec<u8>, pub box: Vec<u8>, pub previ
 priv struct Merged { priv loser: str, priv by: str, priv lock: str, priv kept: Vec<str> }
 
 /// What the newest `Relay` item says.
-pub struct Relay { pub url: str, pub room: str, pub ways: Vec<Lock>, pub at: i64, priv item: str, priv epoch: u64 }
+pub struct Relay { pub url: str, pub room: str, pub ways: Vec<Lock>, pub at: i64, pub item: str, priv epoch: u64 }
 
 pub struct Version {
     pub id: str

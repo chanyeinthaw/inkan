@@ -78,6 +78,8 @@ priv fn get_in(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simula
     g.has_link = false
     let _ = g.invite(by, by == MAC && g.world.people[NEW].through.is_some())?
     rest(mut g)?
+    // It is not in the vault yet, so the rest does not wait for it.
+    for _ in 0..60u64 { if !g.is_connected(NEW) { simulation.Time.set(simulation.Time.now() + 2); g.look(NEW)?; rest(mut g)? } }
     let _ = g.admit(by)?
     let asked_at = simulation.Time.now()
     rest(mut g)?
@@ -165,6 +167,8 @@ priv fn check_asked(g: Stage, who: u64, s: vault.State) needs { crypto.Crypto, h
     for a in g.asked {
         let asker = g.world.people[a.who].clone()
         if asker.is_removed || g.wrong.contains(a.who) || g.wrong.contains(who) { continue }
+        // One that goes through another is heard only if that one takes what it says, which a wrong clock prevents.
+        if asker.through is .Some(by) && g.wrong.contains(by) { continue }
         let here = sync.Desk.get("request", a.id)?
         if who != a.who && !p.is_approver {
             if here.is_some() { fail simulation.broken("a request is only for who it concerns", "${p.name} has one of ${asker.name}") }
