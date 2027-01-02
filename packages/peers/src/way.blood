@@ -1,0 +1,40 @@
+/// How a device reaches its relay, and the links that give a way to another one.
+namespace peers
+
+/// `pass` lets `device` into `room`, and no other device.
+@derive(Eq, std.Json)
+pub struct Way { pub url: str, pub room: str, pub device: str, pub pass: str }
+
+priv const WAY: str = "way"
+
+/// This device's way, or none while it has no relay.
+pub fn way() -> Option<Way> needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note(WAY)? ?? ""
+    if text.is_empty() { .None } else { .Some(vault.read<Way>(text)?) }
+}
+
+pub fn set_way(w: Option<Way>) needs { vault.Log } fails { vault.Problem } { vault.Log.set_note(WAY, match w { .Some(x) => std.json.encode(x), .None => "" })? }
+
+/// A relay's room and its key, which makes passes. Approvers have it, behind Touch ID or Face ID.
+@derive(Eq, std.Json)
+pub struct Room { pub url: str, pub room: str, pub key: str }
+
+pub fn Room.way_for(r: Room, device: str) -> Way fails { vault.Problem } { Way { url: r.url.clone(), room: r.room.clone(), device: device.clone(), pass: relay.pass_of(vault.unbase64(r.key)?, device) } }
+
+/// `<relay>/i/<room>/<device>#<pass>.<secret>`. The relay never sees what follows the `#`. Without a secret it is for a device
+/// that is in the vault already and only lacks a way.
+pub struct Link { pub way: Way, pub secret: str }
+
+pub fn Link.text(l: Link) -> str { "${l.way.url}/i/${l.way.room}/${l.way.device}#${l.way.pass}${if l.secret.is_empty() { "" } else { ".${l.secret}" }}" }
+
+pub fn read_link(text: str) -> Link fails { vault.Problem } {
+    let bad = vault.problem("This is not an Inkan link")
+    let halves = text.trim().split("#")
+    if halves.len() != 2 { fail bad }
+    let (parts, marks) = (halves[0].split("/"), halves[1].split("."))
+    if parts.len() < 6 || parts[parts.len() - 3] != "i" || marks.len() > 2 || marks[0].is_empty() { fail bad }
+    let (room, device) = (parts[parts.len() - 2].clone(), parts[parts.len() - 1].clone())
+    if !vault.is_id(room) || !vault.is_id(device) { fail bad }
+    let url = sync.clean_url(std.text.join(parts.slice(0, parts.len() - 3), "/")) catch { _ => fail bad }
+    Link { way: Way { url, room, device, pass: marks[0].clone() }, secret: if marks.len() == 2 { marks[1].clone() } else { "" } }
+}

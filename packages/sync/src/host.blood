@@ -132,7 +132,7 @@ priv fn Host.answer(mut h: Host, path: str, token: str, body: str) -> str needs 
         "mail" => {
             if h.state.point(device).is_none() { fail fault(403, "Only meeting points may do that") }
             let m = vault.read<Mail>(body)?
-            let _ = take_letters(h.state, m.letters)?
+            let _ = take_letters(h.state, m.letters)
             let letters = Desk.changed(m.after, MAIL_PAGE)?
             std.json.encode(Delivered { after: if letters.is_empty() { m.after } else { letters[letters.len() - 1].rev }, more: letters.len() == MAIL_PAGE, letters })
         },
@@ -328,7 +328,7 @@ priv fn Host.take_answer(mut h: Host, c: Carried) -> str needs { crypto.Crypto, 
     let id = vault.read<approval.Answer>(signed.text)?.request
     if c.about is .Some(request) && Desk.get("request", id)?.is_none() {
         let at = vault.now()
-        let _ = take_letters(h.state, [Letter { kind: "request", id: id.clone(), at, rev: 0, text: std.json.encode(Asked { at, request: request.clone() }) }])?
+        let _ = take_letters(h.state, [Letter { kind: "request", id: id.clone(), at, rev: 0, text: std.json.encode(Asked { at, request: request.clone() }) }])
     }
     let a = h.find_request(id)?
     let answer = approval.read_answer(h.state, id, signed)?

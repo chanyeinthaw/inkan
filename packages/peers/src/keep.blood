@@ -1,12 +1,18 @@
 /// What lasts beside the log: how far this device is with each other one, and what it could not take yet.
 namespace peers
 
-priv fn place_with(device: str) -> Place needs { vault.Log } fails { vault.Problem } {
+/// It counts for this device's log `mine` alone. One that lost a part, or that began anew, starts over with everyone.
+@derive(std.Json)
+priv struct Kept { priv mine: str, priv place: Place }
+
+priv fn place_with(device: str) -> Place needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let text = vault.Log.note("peer $device")? ?? ""
-    if text.is_empty() { Place {} } else { vault.read<Place>(text)? }
+    if text.is_empty() { return Place {} }
+    let k = vault.read<Kept>(text)?
+    if k.mine == vault.log_id()? { k.place } else { Place {} }
 }
 
-priv fn keep_place(device: str, p: Place) needs { vault.Log } fails { vault.Problem } { vault.Log.set_note("peer $device", std.json.encode(p))? }
+priv fn keep_place(device: str, p: Place) needs { crypto.Crypto, vault.Log } fails { vault.Problem } { vault.Log.set_note("peer $device", std.json.encode(Kept { mine: vault.log_id()?, place: p.clone() }))? }
 
 /// Items that did not fit when they came, as from a device that this one did not know of yet.
 priv const LIMBO: str = "limbo"

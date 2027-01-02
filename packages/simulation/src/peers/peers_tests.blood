@@ -6,7 +6,7 @@ priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { crypt
     let w = simulation.devices.World {
         people: [
             simulation.devices.Person { name: "silicon", url: "https://silicon", at: "https://silicon:0" }, simulation.devices.Person { name: "mac", is_approver: true },
-            simulation.devices.Person { name: "phone", is_approver: true }, simulation.devices.Person { name: "box" }, simulation.devices.Person { name: "laptop" },
+            simulation.devices.Person { name: "phone", is_approver: true }, simulation.devices.Person { name: "box" }, simulation.devices.Person { name: "laptop", is_removed: true },
         ],
         erased: Map.new(), later: Map.new()
     }
@@ -20,7 +20,7 @@ priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { crypt
             diary.ends(act_on(mut g, act)?)
             simulation.Time.set(simulation.Time.now() + 7)
         }
-        settle(mut g)?
+        settle(mut g, r.below(5))?
     } catch { e => diary.breaks(e) }
     diary
 }

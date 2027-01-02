@@ -24,7 +24,15 @@ pub struct Stage {
     /// Frames that went by, which a bad relay can send again.
     priv seen: Vec<(u64, Vec<u8>)> = []
     pub passed: u64 = 0
+    /// The laptop is not in the vault at first. Whether it took a link, and whether it got in.
+    pub has_link: bool = false
+    pub has_joined: bool = false
 }
+
+/// The one that joins.
+pub const NEW: u64 = 4
+
+priv fn the_room() -> peers.Room { peers.Room { url: "https://relay.example", room: "00000000000000000000000000000001", key: vault.base64(std.bytes.of_str(KEY)) } }
 
 /// What a bad relay does to the next frame between two devices.
 @derive(Copy, Eq, Show)
@@ -64,6 +72,13 @@ priv fn Stage.with_peer(mut g: Stage, who: u64, what: Event) needs { crypto.Cryp
             },
         }
         g.running.insert(who, p)
+        if who == NEW && g.has_link && !g.has_joined {
+            let s = vault.load()?
+            if peers.finish_joining(mut s)?.is_some() {
+                g.has_joined = true
+                g.world.people[NEW].is_removed = false
+            }
+        }
     } } catch {
         vault.Problem { message } => fail simulation.devices.unexpected("$name: $message"),
         sync.Trouble { message, .. } => fail simulation.devices.unexpected("$name: $message"),
@@ -93,10 +108,11 @@ priv fn Stage.follow(mut g: Stage, all: Vec<relay.Do>) needs { crypto.Crypto, ho
 
 priv fn Stage.drop_line(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     g.lines[who] = Line {}
-    g.with_peer(who, .Broke)?
+    if g.running.contains(who) { g.with_peer(who, .Broke)? }
 }
 
 pub fn Stage.connect(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    if who == NEW && !g.has_link { return }
     g.conns += 1
     let conn = g.conns
     // The relay may not know yet that the old connection broke.
@@ -119,6 +135,41 @@ pub fn Stage.cut(mut g: Stage, who: u64, is_unseen: bool) needs { crypto.Crypto,
 pub fn Stage.restart(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     g.cut(who, false)?
     let _ = g.running.remove(who)
+}
+
+/// An approver shows a link, and the laptop takes it.
+pub fn Stage.invite(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    if g.has_link { return "ok: has a link already" }
+    simulation.Time.set_skew(g.world.people[by].skew)
+    defer simulation.Time.set_skew(0)
+    try {
+        let text = provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Desk } { peers.invite(the_room())?.text() }
+        let link = peers.read_link(text)?
+        g.drop_line(NEW)?
+        let _ = g.running.remove(NEW)
+        provide { host.Sqlite("${g.folder}/${g.name(NEW)}.db", false), db.Log } { sync.forget()?; let _ = peers.start_joining(link, g.name(NEW), "cli")? }
+        g.world.people[NEW].device = link.way.device.clone()
+    } catch { vault.Problem { message } | sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open") }
+    g.has_link = true
+    g.connect(NEW)?
+    "ok: invites"
+}
+
+/// The owner lets in who came with a link.
+pub fn Stage.admit(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    simulation.Time.set_skew(g.world.people[by].skew)
+    defer simulation.Time.set_skew(0)
+    let done = try { provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log, db.Desk } {
+        let s = vault.load()?
+        let .Some(me) = sync.me()? else { return "ok: is out" }
+        let all = peers.guests(s)?
+        if all.is_empty() || g.world.people[by].is_removed { return "ok: nobody wants in" }
+        let keys = g.world.current_keys(by, mut s, me) catch { vault.Problem { .. } => return "refused: waits for the new phrase" }
+        peers.admit(mut s, me, keys, all[0].device, false)?
+        "ok: lets it in"
+    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
+    g.look(by)?
+    done
 }
 
 /// Shuts a removed device out, as the app does that removed it.

@@ -9,6 +9,7 @@ pub fn begin(mut w: simulation.devices.World, folder: str) needs { crypto.Crypto
         let keys = vault.phrase_keys(w.words[0])?
         let who: Vec<vault.Introduction> = []
         for i in 0..w.people.len() {
+            if i == NEW { continue }
             provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
                 let me = sync.new_me()?
                 w.people[i].device = me.device.clone()
@@ -22,11 +23,11 @@ pub fn begin(mut w: simulation.devices.World, folder: str) needs { crypto.Crypto
             let own = s.make_own(me, keys)?
             w.people[1].keys = own.to_text()
             let signer = s.current_keys(me, own)?
-            for i in [2u64, 0, 3, 4] { s.add_device(signer, who[i], w.people[i].is_approver)? }
+            for i in [2u64, 0, 3] { s.add_device(signer, who[i], w.people[i].is_approver)? }
             s.set_point(signer, w.people[0].device, w.people[0].at)?
             vault.Log.rows()?
         }
-        for i in [0u64, 2, 3, 4] {
+        for i in [0u64, 2, 3] {
             provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
                 let s = vault.State.new()
                 if !s.take([r.signed.clone() for r in rows], true)?.refused.is_empty() { fail simulation.devices.unexpected("The vault does not fit") }
@@ -62,13 +63,42 @@ priv fn rest(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulati
     }
 }
 
-pub fn settle(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    // Who is there gets all of it without anyone coming back.
+/// The laptop gets in, if it did not yet.
+priv fn get_in(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    if g.has_joined { return }
+    let by: u64 = if g.world.people[1].is_removed { 2 } else { 1 }
+    // A link that was shown long ago is not good anymore, and then the owner shows another one.
+    simulation.Time.set(simulation.Time.now() + 1000)
+    for i in 0..NEW { if !g.world.people[i].is_removed { g.connect(i)? } }
+    g.has_link = false
+    let _ = g.invite(by)?
+    rest(mut g)?
+    for _ in 0..3u64 {
+        let _ = g.admit(by)?
+        rest(mut g)?
+        simulation.Time.set(simulation.Time.now() + 100)
+        rest(mut g)?
+    }
+    if !g.has_joined { fail simulation.broken("a new device gets in", g.world.people[by].name) }
+}
+
+/// `away` is the one that leaves before the others are through.
+pub fn settle(mut g: Stage, away: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    get_in(mut g)?
+    // Those who are there end up alike also without the one that left.
+    for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else if !g.is_connected(i) { g.connect(i)? } }
+    for _ in 0..25u64 { let lines = g.busy(); if !lines.is_empty() { g.pass(lines[lines.len() / 2], .None, 0)? } }
+    if !g.world.people[away].is_removed {
+        g.cut(away, false)?
+        rest(mut g)?
+        alike(g, "devices become the same without the one that left", away)?
+    }
+    // Who is there gets all of it without anyone else coming back.
     for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else if !g.is_connected(i) { g.connect(i)? } }
     rest(mut g)?
     simulation.Time.set(simulation.Time.now() + 100)
     rest(mut g)?
-    alike(g, "devices that stay there become the same")?
+    alike(g, "devices that stay there become the same", MOST_FRAMES)?
     for round in 0..4u64 {
         if round == 1 || round == 2 { simulation.devices.heal(mut g.world, g.folder)? }
         for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else { g.connect(i)? } }
@@ -82,7 +112,7 @@ pub fn settle(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulat
     rest(mut g)?
     // Each pair says who it is and how far it is: that is all.
     if g.passed - before > 200 { fail simulation.broken("devices that are alike say little", "${g.passed - before} frames") }
-    alike(g, "all devices show the same")?
+    alike(g, "all devices show the same", MOST_FRAMES)?
     for i in 0..g.world.people.len() {
         if g.world.people[i].is_removed { continue }
         let name = g.world.people[i].name.clone()
@@ -103,11 +133,12 @@ pub fn settle(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulat
     }
 }
 
-/// Everyone who was not removed has the same vault.
-priv fn alike(g: Stage, rule: str) needs { host.Ffi } fails { simulation.Broken } {
+/// Everyone who was not removed has the same vault, but the one that is away.
+priv fn alike(g: Stage, rule: str, away: u64) needs { host.Ffi } fails { simulation.Broken } {
     let first: Option<str> = .None
-    for p in g.world.people {
-        if p.is_removed { continue }
+    for i in 0..g.world.people.len() {
+        let p = g.world.people[i].clone()
+        if p.is_removed || i == away { continue }
         let mine = provide { host.Sqlite("${g.folder}/${p.name}.db", false), db.Log } { simulation.devices.picture(vault.load()?) } catch { _ => fail simulation.devices.unexpected("The database does not open") }
         if first is .Some(other) && other != mine { fail simulation.broken(rule, "${p.name} has\n$mine\nand another\n$other") }
         first = .Some(mine)
@@ -121,7 +152,8 @@ priv fn check_asked(g: Stage, who: u64, s: vault.State) needs { crypto.Crypto, h
         let asker = g.world.people[a.who].clone()
         if asker.is_removed || g.wrong.contains(a.who) || g.wrong.contains(who) { continue }
         let here = sync.Desk.get("request", a.id)?
-        if who != a.who && !peers.is_trusted(s, p.device) {
+        // The owner trusts silicon with what others ask.
+        if who != a.who && !p.is_approver && who != 0 {
             if here.is_some() { fail simulation.broken("a request is only for who it concerns", "${p.name} has one of ${asker.name}") }
             continue
         }

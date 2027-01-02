@@ -1,0 +1,159 @@
+/// How a device gets into a vault. An approver shows a link, and the device that has it says who it is, sealed with the
+/// link's secret. The owner compares its fingerprint and lets it in. Then it gets the vault from that approver, like any
+/// device gets what it lacks.
+namespace peers
+
+/// On the approver: links that were shown, who came with one, and what those who were let in get first.
+priv const INVITE: str = "invite"
+priv const JOINING: str = "join"
+priv const WELCOMED: str = "welcome"
+priv const INVITE_MS: i64 = 900_000
+
+/// On the new device, until it has the vault.
+@derive(std.Json)
+priv struct Joining { priv secret: str, priv who: vault.Introduction, priv guide: Option<vault.Introduction> = .None, priv secrets: str = "", priv total: u64 = 0 }
+
+/// What the new device gets first: the vault's first item, the phrase's secrets if it may approve, and who let it in.
+@derive(std.Json)
+priv struct Welcome { priv item: vault.Signed, priv secrets: str, priv host: vault.Introduction }
+
+priv fn sealed(secret: str, text: str, context: str) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    let key = vault.unbase64(secret)?
+    crypto.Crypto.seal(key, std.bytes.of_str(text), std.bytes.of_str(context)) catch { e => fail broken(e) }
+}
+
+priv fn unsealed<T: std.Json>(secret: str, data: [u8], context: str) -> T needs { crypto.Crypto } fails { vault.Problem } {
+    let key = vault.unbase64(secret)?
+    let text = crypto.Crypto.open(key, data, std.bytes.of_str(context)) catch { e => fail broken(e) }
+    vault.read<T>(std.text.from_utf8_lossy(text))?
+}
+
+// ---- On the approver ----
+
+/// A link for one new device, good for 15 minutes.
+pub fn invite(r: Room) -> Link needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let device = vault.new_id()?
+    let secret = vault.base64(crypto.Crypto.random(32) catch { e => fail broken(e) })
+    sync.Desk.remove_before(INVITE, vault.now() - INVITE_MS)?
+    sync.Desk.put(INVITE, device, vault.now(), secret)?
+    Link { way: r.way_for(device)?, secret }
+}
+
+/// Somebody came with a link.
+priv fn take_guest(mut p: Peer, device: str, data: [u8], mut out: Vec<Out>) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    if sync.Desk.get(WELCOMED, device)? is .Some(text) { return out.push(Out { to: device.clone(), data: with_kind(WELCOME, vault.unbase64(text)?) }) }
+    let .Some(secret) = sync.Desk.get(INVITE, device)? else { return }
+    let who = unsealed<vault.Introduction>(secret, data[1..data.len()], "join|$device") catch { vault.Problem { .. } => return }
+    if who.device != device || sync.Desk.get(JOINING, device)?.is_some() { return }
+    sync.Desk.put(JOINING, device, vault.now(), std.json.encode(who))?
+    p.has_new_letters = true
+}
+
+/// The devices that want to be let in, the latest first.
+pub fn guests(s: vault.State) -> Vec<vault.Introduction> needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    sync.Desk.remove_before(JOINING, vault.now() - INVITE_MS)?
+    let all = [vault.read<vault.Introduction>(text)? for text in sync.Desk.all(JOINING)?]
+    [g.clone() for g in all if !s.devices.contains(g.device)]
+}
+
+/// Lets a device in. Only one that may approve gets the vault's secrets.
+pub fn admit(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, can_approve: bool) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let gone = vault.problem("This link is not valid anymore")
+    let (.Some(secret), .Some(text)) = (sync.Desk.get(INVITE, device)?, sync.Desk.get(JOINING, device)?) else { fail gone }
+    let who = vault.read<vault.Introduction>(text)?
+    if !s.devices.contains(device) { s.add_device(keys, who, can_approve)? }
+    let .Some(item) = vault.Log.get(s.id)? else { fail vault.problem("The vault is damaged") }
+    let .Some(mine) = s.devices.get_view(me.device) else { fail vault.problem("This device is not in the vault") }
+    let secrets = ""
+    if can_approve {
+        let (box, both) = (vault.unbase64(who.box)?, vault.unbase64(keys.to_text())?)
+        secrets = vault.base64(crypto.Crypto.lock(box, both, std.bytes.of_str("secrets|$device")) catch { e => fail broken(e) })
+    }
+    let hello = Welcome { item, secrets, host: vault.introduce(me, mine.name, mine.kind)? }
+    sync.Desk.put(WELCOMED, device, vault.now(), vault.base64(sealed(secret, std.json.encode(hello), "welcome|$device")?))?
+}
+
+/// Sends what those who were let in wait for.
+priv fn welcome(mut p: Peer, mut out: Vec<Out>) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    sync.Desk.remove_before(WELCOMED, vault.now() - LATER_MS)?
+    for id in p.there.items_view().to_vec() {
+        if p.greeted.contains(id) { continue }
+        let .Some(text) = sync.Desk.get(WELCOMED, id)? else { continue }
+        let _ = p.greeted.insert(id.clone())
+        out.push(Out { to: id.clone(), data: with_kind(WELCOME, vault.unbase64(text)?) })
+    }
+}
+
+// ---- On the new device ----
+
+/// Takes a link. The device has the id that the link gives it.
+pub fn start_joining(l: Link, name: str, kind: str) -> vault.Introduction needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    if l.secret.is_empty() { fail vault.problem("This link is for a device that is in the vault already") }
+    let me = vault.Me { device: l.way.device.clone(), ..vault.new_me()? }
+    let who = vault.introduce(me, name, kind)?
+    vault.Log.set_note("me", std.json.encode(me))?
+    vault.Log.set_note("joining", std.json.encode(Joining { secret: l.secret.clone(), who: who.clone() }))?
+    set_way(.Some(l.way.clone()))?
+    who
+}
+
+priv fn joining() -> Option<Joining> needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note("joining")? ?? ""
+    if text.is_empty() { .None } else { .Some(vault.read<Joining>(text)?) }
+}
+
+/// How much of the vault is here, from 0 until somebody let this device in.
+pub fn joining_progress() -> Option<sync.Progress> needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let .Some(j) = joining()? else { return .None }
+    let done = match j.guide { .Some(g) => place_with(g.device)?.after, .None => 0 }
+    .Some(sync.Progress { done: std.num.min(done, j.total), total: j.total })
+}
+
+/// Says to all who are there that this device wants to be let in.
+priv fn knock(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto } fails { vault.Problem } {
+    let .Some(j) = p.joining.clone() else { return }
+    if j.guide.is_some() { return }
+    for id in p.there.items_view().to_vec() {
+        if !p.greeted.insert(id.clone()) { continue }
+        out.push(Out { to: id.clone(), data: with_kind(JOIN, sealed(j.secret, std.json.encode(j.who), "join|${p.me.device}")?) })
+    }
+}
+
+priv fn take_welcome(mut p: Peer, data: [u8]) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let .Some(j) = p.joining.clone() else { return }
+    if j.guide.is_some() { return }
+    let w = unsealed<Welcome>(j.secret, data[1..data.len()], "welcome|${p.me.device}") catch { vault.Problem { .. } => return }
+    if !p.state.take([w.item.clone()], false)?.refused.is_empty() { return }
+    j.guide = .Some(w.host.clone())
+    j.secrets = w.secrets.clone()
+    vault.Log.set_note("joining", std.json.encode(j))?
+    p.joining = .Some(j)
+    p.has_new_items = true
+}
+
+/// What the one that let this device in has in all.
+priv fn note_total(mut p: Peer, from: str, last: u64) needs { vault.Log } fails { vault.Problem } {
+    let .Some(j) = p.joining.clone() else { return }
+    if !(j.guide is .Some(g) && g.device == from) || j.total == last { return }
+    j.total = last
+    vault.Log.set_note("joining", std.json.encode(j))?
+    p.joining = .Some(j)
+}
+
+pub struct Done { pub keys: Option<vault.Keys> }
+
+/// Once the vault is here: this device's own keys, if it may approve. None as long as it is not.
+pub fn finish_joining(mut s: vault.State) -> Option<Done> needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let .Some(j) = joining()? else { return .None }
+    let .Some(at) = joining_progress()? else { return .None }
+    if at.total == 0 || at.done < at.total || !s.devices.contains(j.who.device) { return .None }
+    let keys: Option<vault.Keys> = .None
+    if !j.secrets.is_empty() {
+        let me = vault.read<vault.Me>(vault.Log.note("me")? ?? "")?
+        let (box, lock) = (vault.unbase64(me.box)?, vault.unbase64(j.secrets)?)
+        let both = crypto.Crypto.unlock(box, lock, std.bytes.of_str("secrets|${me.device}")) catch { e => fail broken(e) }
+        keys = .Some(s.make_own(me, vault.Keys.from_text(vault.base64(both))?)?)
+    }
+    vault.Log.set_note("joining", "")?
+    .Some(Done { keys })
+}

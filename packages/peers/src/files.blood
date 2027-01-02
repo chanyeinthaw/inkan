@@ -22,13 +22,13 @@ priv fn fetch(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs,
 }
 
 priv fn ask_part(mut p: Peer, c: Coming, mut out: Vec<Out>) needs { crypto.Crypto } fails { vault.Problem } {
-    let .Some(l) = p.links.remove(c.from) else { return }
+    let .Some(l) = p.talks.remove(c.from) else { return }
     say(p, mut l, c.from, .Ask { blob: c.blob.clone(), at: c.bytes.len() }, mut out)?
-    p.links.insert(c.from.clone(), l)
+    p.talks.insert(c.from.clone(), l)
     p.coming = .Some(c.clone())
 }
 
-priv fn give_part(p: Peer, mut l: Link, d: vault.Device, blob: str, at: u64, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs } fails { vault.Problem } {
+priv fn give_part(p: Peer, mut l: Talk, d: Other, blob: str, at: u64, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs } fails { vault.Problem } {
     let bytes = if sync.is_blob(blob) { sync.Blobs.get(blob)? ?? [] } else { [] }
     let end = std.num.min(at + PART_BYTES, bytes.len())
     let part: Vec<u8> = if at < end { bytes.slice(at, end) } else { Vec.new<u8>() }

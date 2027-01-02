@@ -7,6 +7,7 @@ pub const BURST: i64 = 500
 priv const GRACE: i64 = 100
 
 /// `budget` is in thousandths of a frame, as of `at`.
+@derive(Copy)
 priv struct Member { priv conn: u64, priv budget: i64, priv at: i64, priv was_told: bool = false }
 
 pub struct Room {
