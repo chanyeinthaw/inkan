@@ -8,3 +8,4 @@ dist
 native/target/
 packages/*/lib/
 apps/*/bin/
+.alchemy
