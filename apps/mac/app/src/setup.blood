@@ -1,21 +1,18 @@
-/// The setup: a new vault with its phrase, Touch ID and how devices reach it, or joining a vault, or its phrase alone.
-/// Connecting, adding an iPhone and changing the address open it again later.
+/// The setup: a new vault with its phrase and Touch ID, joining a vault with a link, or getting one back from a backup.
+/// Connecting the devices and adding one open it again later.
 namespace app
 
 @derive(Copy, Eq)
 pub enum SetupStep {
     Welcome
-    /// The computer that shows a setup code.
-    Other
     Phrase
     Touch
-    /// How devices reach the server on this Mac, and then the steps of it.
+    /// The relay that connects the devices: see connect.blood.
     Reach
-    Connecting
-    /// The code for an iPhone, and the iPhone that scanned it.
+    /// The code for another device, and the device that scanned it.
     Scan
     Newcomer
-    /// The address of a vault to join, then its answer.
+    /// The link from a device that may approve, and then the wait for its owner.
     Join
     Waiting
     /// Let in, while the vault comes.
@@ -27,27 +24,20 @@ pub struct Setup {
     pub step: SetupStep = .Welcome
     /// Whether it shows although this Mac has a vault.
     pub is_open: bool = false
-    /// Whether the new vault is on this Mac.
-    pub is_here: bool = true
-    pub way: Way = .Tailscale
-    /// None until Tailscale was looked at.
-    pub tailscale: Option<tailscale.Look> = .None
-    /// How many steps of connecting are done.
-    pub at: u64 = 0
+    pub way: Way = .Inkan
     pub token: str = ""
-    pub url: str = ""
-    /// The domains of the token, the chosen one, and what comes before it. Together they are `url`.
-    pub domains: Vec<str> = []
-    pub domain: str = ""
-    pub label: str = ""
-    /// What has that address now, once Cloudflare said so.
-    pub found: Option<tunnel.Use> = .None
-    pub is_checking: bool = false
-    pub code: str = ""
+    /// What the token can do, once Cloudflare said so, and which of its accounts is chosen.
+    pub found: Option<cloudflare.Found> = .None
+    pub account: u64 = 0
+    /// What the page where the owner signs in has to give back.
+    pub sign_in: str = ""
     pub link: str = ""
-    /// How much of the vault came, and whether the last try failed.
-    pub progress: sync.Progress = sync.Progress { done: 0, total: 0 }
-    pub is_stuck: bool = false
+    /// This Mac's fingerprint, for the owner to compare.
+    pub mark: str = ""
+    /// How much of the vault came.
+    pub progress: peers.Progress = peers.Progress { done: 0, total: 0 }
+    /// The backup to get the vault back from.
+    pub file: str = ""
     /// That link as a picture, once the window has it.
     pub qr: ui.ImageId = ui.ImageId.none()
     pub error: str = ""
@@ -63,14 +53,10 @@ pub enum SetupMsg {
     Open { to: SetupStep }
     Close
     Way { way: Way }
-    /// Ends the change of the address.
-    EndChange { is_back: bool }
     Token { text: str }
-    Domains
-    Domain { name: str }
-    Label { text: str }
-    Url { text: str }
-    Code { text: str }
+    Account { at: u64 }
+    Link { text: str }
+    PickFile
     Step { to: SetupStep }
     Next
     /// Do not wait for the other device anymore.
@@ -114,7 +100,7 @@ pub fn phrase_update(mut s: App, m: PhraseMsg) needs { std.sys.Random } {
         .Own => s.phrase.is_own = true,
         .Type { text } => s.phrase.typed = text.clone(),
         .Answer { at, text } => s.phrase.answers[at] = text.clone(),
-        .Back => if s.phrase.is_own { s.phrase.is_own = false } else if !s.phrase.asked.is_empty() { s.phrase.asked = [] } else if s.phrase.is_changing { s.phrase = Phrase {} } else { s.setup.step = if s.setup.is_here { .Welcome } else { .Other } },
+        .Back => if s.phrase.is_own { s.phrase.is_own = false } else if !s.phrase.asked.is_empty() { s.phrase.asked = [] } else if s.phrase.is_changing { s.phrase = Phrase {} } else { s.setup.step = .Welcome },
         .Next => {
             // One's own was typed from where it is written down.
             if s.phrase.is_own { if is_whole(s.phrase) && !is_busy(s) { ask_for(mut s, .CheckPhrase { phrase: phrase_text(s.phrase) }) } } else if s.phrase.asked.is_empty() {
@@ -146,50 +132,31 @@ pub fn setup_update(mut s: App, m: SetupMsg) {
     s.setup.error = ""
     match m {
         .New => {
-            s.setup.is_here = true
-            new_phrase(mut s)
+            s.setup.step = .Phrase
+            if s.phrase.words.is_empty() { ask_for(mut s, .NewPhrase) }
         },
         .Open { to } => setup_open(mut s, to),
         .Close => if !is_busy(s) {
             s.setup = Setup {}
-            s.joiner = Joiner {}
+            turn_down(mut s)
         },
-        .Way { way } => if way != s.setup.way {
-            s.setup.way = way
-            s.setup.url = ""
-            if way == .Cloudflare { address_changed(mut s) }
-        },
-        .EndChange { is_back } => if !is_busy(s) { ask_for(mut s, .EndMove { is_back }) },
+        .Way { way } => s.setup.way = way,
         .Token { text } => {
             s.setup.token = text.trim().clone()
-            s.setup.domains = []
-            s.setup.url = ""
+            s.setup.found = .None
             // No token is shorter, so none is asked about while it is typed.
-            if s.setup.token.len() >= 40 { ask_for(mut s, .Domains { token: s.setup.token.clone() }) }
+            if s.setup.token.len() >= 40 { ask_for(mut s, .LookToken { token: s.setup.token.clone() }) }
         },
-        .Domains => s.menu = if s.menu == "domains" { "" } else { "domains" },
-        .Domain { name } => {
-            s.setup.domain = name.clone()
-            s.menu = ""
-            address_changed(mut s)
-        },
-        .Label { text } => {
-            s.setup.label = std.text.ascii_lower_str(text.trim())
-            address_changed(mut s)
-        },
-        .Url { text } => {
-            s.setup.url = text.trim().clone()
-            s.menu = ""
-        },
-        .Code { text } => s.setup.code = text.trim().clone(),
+        .Account { at } => s.setup.account = at,
+        .Link { text } => s.setup.link = text.trim().clone(),
+        .PickFile => s.wishes.push(.PickBackup),
         .Step { to } => {
             s.setup.step = to
-            s.setup.url = ""
             if to == .Recover { s.phrase = Phrase { is_own: true } }
         },
         .Next => setup_next(mut s),
         .Leave => {
-            s.setup = Setup { step: .Join }
+            s.setup = Setup {}
             ask_for(mut s, .Forget)
         },
     }
@@ -197,102 +164,41 @@ pub fn setup_update(mut s: App, m: SetupMsg) {
 
 /// Shows the setup at a step, while there is a vault.
 pub fn setup_open(mut s: App, to: SetupStep) {
-    s.setup = Setup { step: to, is_open: true }
-    if to == .Reach { ask_for(mut s, .LookTailscale) }
+    // What is not in use is what a change leads to.
+    s.setup = Setup { step: to, is_open: true, way: if s.net.url == RELAY { .Cloudflare } else { .Inkan } }
     if to == .Scan { ask_for(mut s, .NewInvite) }
 }
 
-priv fn new_phrase(mut s: App) {
-    s.setup.step = .Phrase
-    if s.phrase.words.is_empty() { ask_for(mut s, .NewPhrase) }
-}
+/// What the setup waits for.
+pub fn setup_tick(mut s: App) { if s.standing == .Joining && s.quietly == 0 && s.jobs.is_empty() { ask_for(mut s, .JoinPoll) } }
 
-/// What the setup waits for, every few seconds.
-pub fn setup_tick(mut s: App) {
-    if s.quietly > 0 || !s.jobs.is_empty() { return }
-    match s.setup.step {
-        .Waiting => ask_for(mut s, .JoinPoll),
-        .Getting => if s.setup.is_stuck { ask_for(mut s, .JoinPoll) },
-        .Reach => if s.setup.way == .Tailscale { ask_for(mut s, .LookTailscale) },
-        .Scan => if !s.setup.link.is_empty() { ask_for(mut s, .LookInvite { link: s.setup.link.clone() }) },
-        _ => {},
-    }
-    if changing(s).is_some() { ask_for(mut s, .SignIns) }
-}
-
-/// The server on this Mac is connected. An iPhone is next, when there is none.
+/// The devices have a relay. Another device is next, when there is none.
 pub fn connected(mut s: App) {
     s.setup = Setup {}
-    if changing(s).is_none() && !s.state.devices.values().any({ d => d.kind == "iphone" && !d.is_removed }) { setup_open(mut s, .Scan) }
-}
-
-/// Puts the address together and has it checked, one at a time.
-pub fn address_changed(mut s: App) {
-    let u = s.setup
-    let url = if u.domain.is_empty() || u.label.is_empty() || u.domains.is_empty() { "" } else { "${u.label}.${u.domain}" }
-    let token = u.token.clone()
-    s.setup.url = url.clone()
-    s.setup.found = .None
-    if url.is_empty() || s.setup.is_checking { return }
-    s.setup.is_checking = true
-    ask_for(mut s, .Check { token, address: url })
-}
-
-/// The computer of the vault that has an address, or empty.
-pub fn owner_of(s: App, address: str) -> str {
-    for p in s.state.points() { if p.urls().any({ u => host_of(u) == host_of(address) }) { return device_name(s, p.device) } }
-    ""
-}
-
-/// Whether there is an address that the server on this Mac can have.
-priv fn has_address(s: App) -> bool {
-    let u = s.setup
-    match u.way {
-        .Tailscale => u.tailscale is .Some(t) && t.stage == .Ready && owner_of(s, t.address).is_empty(),
-        .Cloudflare => !u.url.is_empty() && owner_of(s, u.url).is_empty() && u.found != .Some(tunnel.Use.Tunnel) && u.found != .Some(tunnel.Use.Other),
-        .Own => !u.url.is_empty() && owner_of(s, u.url).is_empty(),
-    }
+    if !s.state.devices.values().any({ d => d.id != s.me && !d.is_removed }) { setup_open(mut s, .Scan) }
 }
 
 priv fn setup_next(mut s: App) {
     if !can_go(s) { return }
-    let url = s.setup.url.clone()
     match s.setup.step {
-        .Welcome | .Phrase | .Connecting | .Scan | .Waiting => {},
-        .Other => {
-            s.setup.is_here = false
-            new_phrase(mut s)
-        },
-        .Touch => {
-            let phrase = phrase_text(s.phrase)
-            if s.setup.is_here { ask_for(mut s, .CreateHere { phrase, name: s.name.clone() }) } else { ask_for(mut s, .Create { url, code: s.setup.code.clone(), phrase, name: s.name.clone() }) }
-        },
-        .Reach => {
-            let page = tailscale_page(s)
-            if !page.is_empty() { return s.wishes.push(.OpenUrl { url: page }) }
-            s.setup.step = .Connecting
-            s.setup.at = 0
-            ask_for(mut s, .Connect { reach: Reach { way: s.setup.way, address: url, token: s.setup.token.clone() }, name: s.name.clone() })
+        .Welcome | .Phrase | .Scan | .Waiting | .Getting => {},
+        .Touch => ask_for(mut s, .Create { phrase: phrase_text(s.phrase), name: s.name.clone() }),
+        .Reach => match s.setup.way {
+            .Inkan => ask_for(mut s, .SignIn { name: s.name.clone() }),
+            .Cloudflare => if chosen_account(s) is .Some(account) { ask_for(mut s, .Connect { token: s.setup.token.clone(), account }) },
         },
         .Newcomer => joiner_update(mut s, .Admit),
-        .Join => ask_for(mut s, .Join { url, name: s.name.clone() }),
-        .Getting => {
-            s.setup.is_stuck = false
-            ask_for(mut s, .JoinPoll)
-        },
-        .Recover => ask_for(mut s, .Recover { url, phrase: phrase_text(s.phrase), name: s.name.clone() }),
+        .Join => ask_for(mut s, .Join { link: s.setup.link.clone(), name: s.name.clone() }),
+        .Recover => ask_for(mut s, .Recover { path: s.setup.file.clone(), phrase: phrase_text(s.phrase), name: s.name.clone() }),
     }
 }
 
 /// Whether the screen's button goes on.
 priv fn can_go(s: App) -> bool {
-    let u = s.setup
-    let has_url = !u.url.is_empty()
-    !is_busy(s) && (match u.step {
-        .Reach => !tailscale_page(s).is_empty() || has_address(s),
-        .Other => has_url && !u.code.is_empty(),
-        .Join => has_url,
-        .Recover => has_url && is_whole(s.phrase),
+    !is_busy(s) && (match s.setup.step {
+        .Reach => s.setup.way == .Inkan || chosen_account(s).is_some(),
+        .Join => !s.setup.link.is_empty(),
+        .Recover => !s.setup.file.is_empty() && is_whole(s.phrase),
         _ => true,
     })
 }
@@ -302,20 +208,16 @@ pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
     v.col("setup", ui.Box { w: .Fill, h: .Fill, pad: pad(24.0, 44.0, 24.0, 20.0) }) { mut v =>
         if s.standing == .Opening { return }
         if s.standing == .Removed { return removed_draw(s, mut v) }
-        // A change goes on until the owner ends it, and nothing else shows.
-        if !s.setup.is_open && changing(s) is .Some(p) { return change_draw(s, mut v, p) }
         if s.setup.step == .Welcome { return welcome_draw(s, mut v) }
         let title = match s.setup.step {
             .Welcome | .Getting => "",
-            .Reach => if is_only_here(s) || s.settings.serving.is_none() { "Connect your devices" } else { "Change address" },
-            .Connecting => "Connecting",
-            .Scan => "Add your iPhone",
+            .Reach => if s.state.relay.is_some() { "Change relay" } else { "Connect your devices" },
+            .Scan => if s.state.devices.values().any({ d => d.kind == "iphone" && !d.is_removed }) { "Add a device" } else { "Add your iPhone" },
             .Newcomer => "Add ${s.joiner.name}?",
-            .Other => "Connect to your server",
             .Phrase => if s.phrase.is_own { "Your phrase" } else if s.phrase.asked.is_empty() { "Recovery phrase" } else { "Check your phrase" },
             .Touch => "Unlock with Touch ID",
-            .Join => "Join your vault",
-            .Waiting => "Scan with your iPhone",
+            .Join => "Join a vault",
+            .Waiting => "Approve this Mac",
             .Recover => "Recover your vault",
         }
         v.row("title", ui.Box { w: .Fill, h: px(48.0), justify: .Center }) { mut v => line(mut v, "t", title, 19.0, SEMIBOLD, k.ink) }
@@ -323,20 +225,21 @@ pub fn setup_draw(s: App, mut v: ui.View<Msg>) {
             match s.setup.step {
                 .Welcome => {},
                 .Reach => reach_draw(s, mut v),
-                .Connecting => connecting_draw(s, mut v),
-                .Scan => scan_draw(s, mut v),
+                .Scan => qr_draw(s, mut v),
                 .Newcomer => newcomer_card(s, mut v),
-                .Other => card(k, mut v, "fields") { mut v =>
-                    setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, |move t| .Setup { m: .Url { text: t } })
-                    setup_field(s, mut v, "code", false, "Setup code", "XXXX-XXXX", s.setup.code, |move t| .Setup { m: .Code { text: t } })
-                },
                 .Phrase => phrase_draw(s, mut v),
                 .Touch => v.col("finger", ui.Box { w: .Fill, align: .Center, pad: pad(0.0, 34.0, 0.0, 0.0) }) { mut v => icon(mut v, "i", I_FINGER, 84.0, k.seal) },
-                .Join => card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, |move t| .Setup { m: .Url { text: t } }) },
-                .Waiting => qr_draw(s, mut v),
+                .Join => framed_field(k, mut v, "link", I_LINK, "Paste the link", s.setup.link, 38.0, |move t| .Setup { m: .Link { text: t } }),
+                .Waiting => waiting_draw(s, mut v),
                 .Getting => getting_draw(s, mut v),
                 .Recover => {
-                    card(k, mut v, "fields") { mut v => setup_field(s, mut v, "address", true, "Address", "vault.example.com", s.setup.url, |move t| .Setup { m: .Url { text: t } }) }
+                    card(k, mut v, "file") { mut v =>
+                        row(k, mut v, "r", true) { mut v =>
+                            line(mut v, "n", "Backup", 13.0, SANS, k.ink)
+                            line_end(mut v, "v", last_part(s.setup.file), 13.0, SANS, k.dim)
+                            small_button(k, mut v, "go", "Choose…", .Setup { m: .PickFile })
+                        }
+                    }
                     words_field(s, mut v)
                 },
             }
@@ -355,22 +258,7 @@ priv fn welcome_draw(s: App, mut v: ui.View<Msg>) {
     }
     v.col("ways", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
         button(k, mut v, "new", "New Vault", 0, .Go, .Fill, true, .Setup { m: .New })
-        button(k, mut v, "have", "I Have a Vault", 0, .No, .Fill, true, .Setup { m: .Step { to: .Join } })
-        // The vault can begin on a server that shows a setup code.
-        v.row("other", ui.Box { w: .Fill, justify: .Center }) { mut v => button(k, mut v, "b", "Another Computer", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Other } }) }
-    }
-}
-
-/// The code that an iPhone scans, and what it needs to reach the vault.
-priv fn scan_draw(s: App, mut v: ui.View<Msg>) {
-    let k = s.look
-    qr_draw(s, mut v)
-    let url = s.setup.link.split("/i/")[0]
-    if url.is_empty() { return }
-    space(mut v, "s", 1.0, 3.0)
-    card(k, mut v, "facts") { mut v =>
-        fact(k, mut v, "address", true, "Address", host_of(url), SANS)
-        if is_tailnet(url) { fact(k, mut v, "needs", false, "iPhone needs", "Tailscale", SANS) }
+        button(k, mut v, "have", "Join a Vault", 0, .No, .Fill, true, .Setup { m: .Step { to: .Join } })
     }
 }
 
@@ -385,22 +273,19 @@ priv fn setup_foot(s: App, mut v: ui.View<Msg>) {
         }
         v.key(.Enter, ui.Mods {}, .Setup { m: .Next })
         match step {
-            .Connecting => return,
-            .Reach | .Newcomer => button(k, mut v, "close", if is_only_here(s) && step == .Reach { "Not Now" } else { "Cancel" }, 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Close }),
+            .Reach => button(k, mut v, "close", if s.state.relay.is_none() { "Not Now" } else { "Cancel" }, 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Close }),
+            .Newcomer => button(k, mut v, "close", "Cancel", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Close }),
             .Scan => button(k, mut v, "close", "Later", 0, .Bare, .Hug, true, .Setup { m: .Close }),
             .Waiting | .Getting => button(k, mut v, "back", "Cancel", 0, .Bare, .Hug, true, .Setup { m: .Leave }),
-            .Touch => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: .Welcome } }),
-            _ => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: if step == .Recover { .Join } else { .Welcome } } }),
+            .Recover => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: .Join } }),
+            _ => button(k, mut v, "back", "Back", 0, .Bare, .Hug, !is_busy(s), .Setup { m: .Step { to: .Welcome } }),
         }
         if step == .Join { button(k, mut v, "phrase", "Use Phrase", 0, .Bare, .Hug, true, .Setup { m: .Step { to: .Recover } }) }
         grow(mut v, "grow")
-        if step == .Waiting || step == .Scan { return button(k, mut v, "copy", "Copy Link", 0, .Go, .Hug, true, .Copy { text: s.setup.link.clone() }) }
-        if step == .Getting {
-            if s.setup.is_stuck { button(k, mut v, "again", "Try Again", 0, .Go, .Hug, true, .Setup { m: .Next }) }
-            return
-        }
-        let label = match step { .Touch => "Turn On", .Recover => "Recover", .Reach => reach_next(s), .Newcomer => "Add", _ => "Continue" }
-        button(k, mut v, "next", label, if step == .Newcomer || (step == .Reach && tailscale_page(s).is_empty()) { I_FINGER } else { 0 }, .Go, .Hug, can_go(s), .Setup { m: .Next })
+        if step == .Waiting || step == .Getting { return }
+        if step == .Scan { return button(k, mut v, "copy", "Copy Link", 0, .Go, .Hug, !s.setup.link.is_empty(), .Copy { text: s.setup.link.clone() }) }
+        let label = match step { .Touch => "Turn On", .Recover => "Recover", .Reach => if is_busy(s) { "Connecting…" } else if s.setup.way == .Inkan { "Sign In" } else { "Turn On" }, .Newcomer => "Add", _ => "Continue" }
+        button(k, mut v, "next", label, if step == .Newcomer { I_FINGER } else { 0 }, .Go, .Hug, can_go(s), .Setup { m: .Next })
     }
 }
 
@@ -433,13 +318,18 @@ priv fn removed_draw(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn setup_field(s: App, mut v: ui.View<Msg>, key: str, is_first: bool, name: str, hint: str, value: str, change: |move str| -> Msg) {
+/// This Mac's fingerprint, which the device with the link shows too.
+priv fn waiting_draw(s: App, mut v: ui.View<Msg>) {
     let k = s.look
-    row(k, mut v, key, is_first) { mut v =>
-        v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", name, 13.0, SANS, k.ink) }
-        field(k, mut v, "in", hint, value, SANS, false, change)
+    v.col("waiting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+        mark(k, mut v, 62.0, s.marks.setup)
+        line(mut v, "m", s.setup.mark, 24.0, MONO, k.ink)
+        trouble_draw(s, mut v)
     }
 }
+
+/// Why the relay does not answer, if it does not.
+priv fn trouble_draw(s: App, mut v: ui.View<Msg>) { line(mut v, "trouble", if s.net.is_connected || s.net.why == 0 { "" } else { s.net.problem() }, 13.0, SANS, s.look.wait) }
 
 /// The words, or three empty places among them, or a box for one's own.
 priv fn phrase_draw(s: App, mut v: ui.View<Msg>) {
@@ -470,6 +360,7 @@ priv fn phrase_draw(s: App, mut v: ui.View<Msg>) {
             }
         }
     }
+    if !p.is_changing { v.row("only", ui.Box { w: .Fill, justify: .Center, pad: pad(0.0, 8.0, 0.0, 0.0) }) { mut v => line(mut v, "t", "Your vault is only on your devices", 13.0, SANS, k.dim) } }
 }
 
 priv fn words_field(s: App, mut v: ui.View<Msg>) {
@@ -486,7 +377,7 @@ priv fn getting_draw(s: App, mut v: ui.View<Msg>) {
     let at = s.setup.progress
     v.col("getting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
         mark(k, mut v, 62.0, s.marks.setup)
-        line(mut v, "t", if s.setup.is_stuck { "Connection lost" } else { "Getting your vault" }, 19.0, SEMIBOLD, k.ink)
+        line(mut v, "t", "Getting your vault", 19.0, SEMIBOLD, k.ink)
         let track = v.style(ui.Style { radius: 3.0, bg: .Some(k.fill), clip_children: true })
         let share = if at.total == 0 { 0.0 } else { at.done.to_f64().to_f32() / at.total.to_f64().to_f32() }
         v.row("bar", ui.Box { style: track, w: px(200.0), h: px(6.0) }) { mut v =>
@@ -494,6 +385,7 @@ priv fn getting_draw(s: App, mut v: ui.View<Msg>) {
             v.rect("fill", ui.Box { style: fill, w: px(200.0 * share), h: px(6.0) })
         }
         line(mut v, "n", if at.total == 0 { "" } else { "${at.done} of ${at.total}" }, 13.0, SANS, k.dim)
+        trouble_draw(s, mut v)
     }
 }
 

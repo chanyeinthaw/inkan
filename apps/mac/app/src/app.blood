@@ -7,7 +7,7 @@ namespace app
 /// `scripts/mac-app.sh` writes the release's version here.
 pub const VERSION: str = "0.0.0"
 
-/// The windows. `Setup` shows until there is a vault, and instead of `Main` when it `is_apart`, and `Pop` hangs from the menu bar.
+/// The windows. `Setup` shows until there is a vault, and instead of `Main` while it `is_open`, and `Pop` hangs from the menu bar.
 @derive(Copy, Eq)
 pub enum Win { Setup, Main, Pop }
 
@@ -22,7 +22,7 @@ pub enum Standing { Opening, New, Joining, Ready, Removed }
 pub struct Shown { pub entry: str, pub values: Vec<Change>, pub until: i64 }
 
 /// What waits for a yes.
-pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, StillYours { id: str }, ClearMade, Forget }
+pub enum Confirm { Erase { id: str }, RemovePasskey { id: str, field: str }, DeleteCollection { name: str }, RemoveDevice { id: str }, ClearMade, Forget }
 
 /// What the window's loop does after an update.
 pub enum Wish {
@@ -60,10 +60,12 @@ pub struct App {
     /// This Mac's id in the vault.
     pub me: str = ""
     pub items: Vec<Item> = []
-    pub is_online: bool = true
-    /// What only this Mac has, and when it had the same as a meeting point last.
+    /// How this Mac stands with its relay, when each device was there last, and whose the Inkan relay is.
+    pub net: peers.Standing = peers.Standing {}
+    pub seen: Map<str, i64> = Map.new<str, i64>()
+    pub account: str = ""
+    /// What only this Mac has.
     pub unsent: Set<str> = []
-    pub synced_at: i64 = 0
 
     pub page: Page = .All
     pub search: str = ""
@@ -80,8 +82,6 @@ pub struct App {
     pub caret: Caret = Caret {}
 
     pub asks: Vec<Ask> = []
-    /// Answers that show before a meeting point has them.
-    pub settling: Vec<Settling> = []
     /// Whether the requests were read once. Those from before raise no alert.
     pub has_asks: bool = false
     /// The request that shows, on the page and in the popover.
@@ -91,13 +91,9 @@ pub struct App {
     pub writes: Option<Shown> = .None
     /// The link that launched the app, until the vault is read.
     pub first_link: str = ""
-    pub link: str = ""
-    pub link_error: str = ""
-
     pub setup: Setup = Setup {}
     pub phrase: Phrase = Phrase {}
     pub joiner: Joiner = Joiner {}
-    pub address: str = ""
     pub settings: Settings = Settings {}
     pub moving: Moving = Moving {}
 
@@ -106,8 +102,6 @@ pub struct App {
     /// And its height, which a right click's menu stays inside.
     pub height: f32 = 620.0
     pub has_window: bool = true
-    /// A new version takes over, and the server goes on meanwhile.
-    pub is_replaced: bool = false
     pub has_pop: bool = false
     /// A short message at the window's foot, usually a failure, and when it goes.
     pub notice: str = ""
@@ -116,11 +110,8 @@ pub struct App {
     pub jobs: Vec<Job> = []
     /// How many jobs are not done, and whether one of them talks to the owner or the network for a button.
     pub running: u64 = 0
-    /// Those that nobody waits for, and how many ended for the owner before they were done.
+    /// Those that nobody waits for.
     pub quietly: u64 = 0
-    pub freed: u64 = 0
-    pub is_syncing: bool = false
-    pub sync_again: bool = false
     pub wishes: Vec<Wish> = []
     /// The secret on the clipboard and when to clear it.
     pub copied: Option<(i64, i64)> = .None
@@ -139,12 +130,6 @@ pub struct App {
     pub readings: Readings = Readings {}
     /// What the last look at the passwords found.
     pub findings: Option<Vec<health.Finding>> = .None
-    /// The request that the extension on this Mac made last.
-    pub bridged: str = ""
-    /// The machines that run a server, and where.
-    pub servers: Vec<sync.Server> = []
-    /// Where each device reached the server on this Mac last, while its address changes.
-    pub sign_ins: Vec<sync.SignIn> = []
 }
 
 pub enum Msg {
@@ -166,7 +151,6 @@ pub enum Msg {
     Clip { text: str }
     Paste
     OpenUrl { url: str }
-    Sync
     Show
     Hide
     CopyField { field: str }
@@ -185,8 +169,6 @@ pub enum Msg {
     Form { m: FormMsg }
     /// A text area moved its caret, and `then` holds what that changed.
     Typed { caret: Caret, then: Vec<Msg> }
-    Link { text: str }
-    /// Something typed or pasted into the popover.
     PopSearch { text: str }
     /// An entry of the popover: copies what people want of it, or opens it where there is no such thing.
     PopPick { id: str }
@@ -202,16 +184,13 @@ pub enum Msg {
     Setup { m: SetupMsg }
     Phrase { m: PhraseMsg }
     Join { m: JoinerMsg }
-    Address { text: str }
-    Point { is_on: bool }
-    PutFirst
     Maker { m: MakerMsg }
     MoreActivity
     CheckHealth
     /// Opens an entry from another page.
     OpenEntry { id: str }
-    /// Starts or stops the server on this Mac.
-    Server { is_on: bool }
+    /// Lets the `inkan` command on this Mac into the vault.
+    AddTerminal
     Settings { m: SettingsMsg }
     Moving { m: MovingMsg }
 }
@@ -225,17 +204,10 @@ pub fn notify(mut s: App, text: str) {
 /// Whether the owner waits for something, so its button does nothing more.
 pub fn is_busy(s: App) -> bool { s.running > 0 }
 
-/// Has a job done. A sync that goes on already is followed by one more.
-pub fn ask_for(mut s: App, move job: Job) {
-    if job is .Sync {
-        if s.is_syncing { s.sync_again = true; return }
-        s.is_syncing = true
-    }
-    s.jobs.push(move job)
-}
+pub fn ask_for(mut s: App, move job: Job) { s.jobs.push(move job) }
 
 /// Jobs that the owner did not ask for do not hold up buttons.
-pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Activity { .. } | .Servers | .Serving | .LookTailscale | .LookInvite { .. } | .SignIns | .Domains { .. } | .Check { .. } }
+pub fn is_quiet(job: Job) -> bool { job is .Weekly { .. } | .Load | .Requests | .JoinPoll | .Newest { .. } | .KeepMade { .. } | .PastMade | .Activity { .. } | .LookToken { .. } | .AddTerminal }
 
 /// Forgets what was opened, and what belongs to the page that showed.
 pub fn leave(mut s: App) {
@@ -244,7 +216,6 @@ pub fn leave(mut s: App) {
     s.form = .None
     s.in_history = false
     s.menu = ""
-    s.address = ""
     s.joiner = Joiner {}
     s.phrase = Phrase {}
     s.moving.at = .Nowhere
@@ -258,38 +229,28 @@ pub fn go(mut s: App, page: Page) {
     if page == .Approvals && ask_now(s).is_none() { s.asking = next_ask(s, "") }
     if page == .Generator { ask_for(mut s, .PastMade) }
     if page == .Activity { ask_for(mut s, .Activity { before: 0 }) }
-    if page == .Settings {
-        ask_for(mut s, .Serving)
-        ask_for(mut s, .Weekly { folder: "" })
-    }
-    if page == .Devices { ask_for(mut s, .Servers) }
+    if page == .Settings { ask_for(mut s, .Weekly { folder: "" }) }
 }
 
 priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSys } {
     match move news {
-        .Loaded { state, me, is_joining, is_let_in, unsent, synced_at } => {
-            let was_new = !(s.standing is .Opening | .Ready)
+        .Loaded { state, me, mark, unsent, account } => {
+            let was_new = s.standing != .Ready
             s.state = state.clone()
             s.me = me.clone()
             s.items = items_of(s.state)
             s.unsent = unsent.clone()
-            s.synced_at = synced_at
-            if s.state.devices.get_view(s.settings.leaving) is .Some(gone) && gone.is_removed {
-                s.settings.leaving = ""
-                next_phrase(mut s)
-            }
+            s.account = account.clone()
             let is_out = s.state.devices.get_view(s.me) is .Some(d) && d.is_removed
-            s.standing = if s.me.is_empty() { .New } else if is_joining { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
-            if s.standing == .Joining && is_let_in {
-                // The app was closed halfway.
-                s.setup.step = .Getting
+            s.standing = if !mark.is_empty() { .Joining } else if s.state.id.is_empty() { .New } else if is_out { .Removed } else { .Ready }
+            if s.standing == .Joining {
+                s.setup.mark = mark.clone()
+                if s.setup.step != .Getting { s.setup.step = .Waiting }
                 ask_for(mut s, .JoinPoll)
-            } else if s.standing == .Joining && s.setup.step != .Waiting { s.setup.step = .Join }
-            if s.standing == .Ready && was_new { 
-                ask_for(mut s, .Sync)
+            }
+            if s.standing == .Ready && was_new {
                 ask_for(mut s, .Requests)
-                ask_for(mut s, .Serving)
-                let is_made_here = s.setup.step == .Touch && s.setup.is_here
+                let is_made_here = s.setup.step == .Touch
                 s.setup = Setup {}
                 s.phrase = Phrase {}
                 if is_made_here { setup_open(mut s, .Reach) }
@@ -297,25 +258,23 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             if !s.first_link.is_empty() { followed(mut s, std.mem.replace<str>(mut s.first_link, "")) }
             if s.shown is .Some(v) && !s.state.entries.contains(v.entry) { s.shown = .None }
         },
+        .Net { now, seen } => {
+            s.net = now.clone()
+            s.seen = seen.clone()
+            // The relay may say it first, when no other device is there to tell.
+            if now.why == relay.SHUT_OUT && s.standing == .Ready { s.standing = .Removed }
+        },
+        .Guests { all } => took_guests(mut s, all),
         .Asked { all } => took_asks(mut s, all.clone()),
         .Words { phrase } => s.phrase.words = phrase.split(" "),
         .PhraseFits => phrase_fits(mut s),
-        .Domains { token, all } => if token == s.setup.token {
-            s.setup.error = if all.is_empty() { "This token has no domains" } else { "" }
-            s.setup.domains = all.clone()
-            s.setup.domain = if all.is_empty() { "" } else { all[0].clone() }
-            if s.setup.label.is_empty() { s.setup.label = tunnel.label_of(s.name) }
-            address_changed(mut s)
+        .Token { token, found } => if token == s.setup.token {
+            s.setup.found = .Some(found.clone())
+            s.setup.account = 0
         },
-        .Checked { address, found } => {
-            s.setup.is_checking = false
-            // It was changed meanwhile.
-            if address != s.setup.url { address_changed(mut s) } else { s.setup.found = found }
-        },
-        .Unsent => ask_for(mut s, .Sync),
-        .JoinLink { link } => {
-            s.setup.link = link.clone()
-            s.setup.step = .Waiting
+        .SignInAt { url, state } => {
+            s.setup.sign_in = state.clone()
+            s.wishes.push(.OpenUrl { url: url.clone() })
         },
         .Opened { entry, purpose, values } => {
             if entry != s.selected { return }
@@ -326,23 +285,14 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.form = .None
             s.selected = id.clone()
         },
-        .Serving { now } => {
-            s.settings.serving = now.clone()
-        },
-        .Tailscale { look } => s.setup.tailscale = .Some(look.clone()),
-        .Connecting { at } => s.setup.at = at,
         .Connected => connected(mut s),
-        .SignIns { all } => s.sign_ins = all.clone(),
         .Invite { link } => s.setup.link = link.clone(),
         .Moved { at } => s.moving.at = at.clone(),
         .BackedUp { at } => s.moving.last = at,
         .Said { text } => notify(mut s, text),
-        .Bridged { id } => s.bridged = id.clone(),
         .Getting { progress } => {
-            s.setup.step = .Getting
             s.setup.progress = progress
-            s.setup.is_stuck = false
-            ask_for(mut s, .JoinPoll)
+            if progress.total > 0 { s.setup.step = .Getting }
         },
         .Activity { items, has_more, is_first } => {
             if is_first { s.readings = Readings { is_loaded: true } }
@@ -350,47 +300,18 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.readings.has_more = has_more
         },
         .Findings { all } => s.findings = .Some(all.clone()),
-        .Servers { all } => s.servers = all.clone(),
         .PastMade { all } => s.maker.past = all.clone(),
         .MadeOpened { id, password } => s.maker.shown = .Some(ShownMade { id: id.clone(), password: password.clone(), until: s.now + 30_000 }),
         .FileAt { path } => s.wishes.push(.ShowFile { path: path.clone() }),
-        .Found { id } => {
-            s.link = ""
-            s.asking = id.clone()
-        },
-        .Settled { id, outcome, hours } => {
-            s.settling.retain { x => x.id != id }
-            s.settling.push(Settling { id: id.clone(), outcome, hours, at: s.now })
-            settle(mut s)
-            if outcome != .Revoked && s.asking == id { s.asking = next_ask(s, id) }
-        },
         .AccessSaved { name } => {
             s.access = .None
             if s.page == .Collections && collection_names(s).contains(name) { s.access = .Some(access_group(s, name)) }
         },
-        .Answered { id } => s.settling.retain { x => x.id != id },
-        .Unsettled { ask } => {
-            s.settling.retain { x => x.id != ask.id() }
-            for a in mut s.asks { if a.id() == ask.id() { a = ask.clone() } }
-            s.asking = ask.id()
-        },
-        .Freed => {
-            s.freed += 1
-            s.running = std.num.max(s.running, 1) - 1
-        },
+        .Answered { id } => if s.asking == id { s.asking = next_ask(s, id) },
         .Written { id, values } => s.writes = .Some(Shown { entry: id.clone(), values: values.clone(), until: s.now + 30_000 }),
-        .Newcomer { link, name, kind, mark } => {
-            // The owner may have closed the code meanwhile.
-            if s.setup.step == .Scan { s.setup.step = .Newcomer } else if !s.joiner.is_open { return }
-            s.joiner = Joiner { link: link.clone(), name: name.clone(), kind: kind.clone(), mark: mark.clone(), can_approve: kind == "iphone" || kind == "mac" }
-        },
         .Admitted => {
             s.joiner = Joiner {}
             if s.setup.step == .Newcomer { s.setup = Setup {} }
-        },
-        .Away { devices } => {
-            s.settings.away = devices.clone()
-            next_phrase(mut s)
         },
         .PhraseChanged => {
             s.phrase = Phrase {}
@@ -400,35 +321,20 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             s.settings.latest = version.clone()
             s.settings.is_looking = false
         },
-        .Replaced => {
-            s.is_replaced = true
-            s.wishes.push(.Quit)
-        },
-        .Online { is_online } => s.is_online = is_online,
-        .Removed => s.standing = .Removed,
+        .Replaced => s.wishes.push(.Quit),
         .Failed { place, message } => failed(mut s, place, message),
-        .Idle { is_quiet } => if is_quiet { s.quietly = std.num.max(s.quietly, 1) - 1 } else if s.freed > 0 { s.freed -= 1 } else { s.running = std.num.max(s.running, 1) - 1 },
+        .Idle { is_quiet } => if is_quiet { s.quietly = std.num.max(s.quietly, 1) - 1 } else { s.running = std.num.max(s.running, 1) - 1 },
     }
 }
 
 priv fn failed(mut s: App, place: Place, message: str) {
     match place {
-        .Notice => {
-            s.settings.leaving = ""
-            notify(mut s, message)
-        },
-        .Setup => {
-            s.setup.error = message.clone()
-            if s.setup.step == .Connecting { s.setup.step = .Reach }
-        },
+        .Notice => notify(mut s, message),
+        .Setup => s.setup.error = message.clone(),
         .Edit => if s.form is .Some(_) { form_failed(mut s, message) } else { notify(mut s, message) },
-        .Link => s.link_error = message.clone(),
         .Join => s.joiner.error = message.clone(),
         .Phrase => s.phrase.error = message.clone(),
-        .Quiet => {
-            s.settings.is_looking = false
-            if s.setup.step == .Getting { s.setup.is_stuck = true }
-        },
+        .Quiet => s.settings.is_looking = false,
     }
 }
 
@@ -438,15 +344,10 @@ pub fn outside(mut s: App, event: str) {
         "bar" => {
             s.has_pop = !s.has_pop
             if s.has_pop {
-                s.link_error = ""
                 s.pop_search = ""
                 s.asking = next_ask(s, "")
-                if s.standing == .Ready {
-                    ask_for(mut s, .Requests)
-                    ask_for(mut s, .Serving)
-                }
-                // Before the setup there is nothing to show there, and nothing can be done while the address changes.
-                if s.standing != .Ready || is_apart(s) { s.has_pop = false; open_window(mut s) }
+                // Before the setup there is nothing to show there.
+                if s.standing != .Ready || s.setup.is_open { s.has_pop = false; open_window(mut s) }
             }
         },
         "away" => s.has_pop = false,
@@ -462,21 +363,26 @@ pub fn open_window(mut s: App) {
     s.wishes.push(.Front)
 }
 
-/// An `inkan://` link was opened. It holds what an `https://` one does.
+/// An `inkan://` link was opened: one to join with, or what the Inkan relay gave after the owner signed in.
 priv fn followed(mut s: App, url: str) {
     if s.standing == .Opening { return s.first_link = url.clone() }
-    if s.standing != .Ready || is_apart(s) { return open_window(mut s) }
-    let link = url.replace("inkan://", "https://")
-    if link.contains("/j/") {
-        go(mut s, .Devices)
-        s.joiner = Joiner { link: link.clone(), is_open: true }
-        ask_for(mut s, .OpenJoin { link })
-        return open_window(mut s)
+    open_window(mut s)
+    let back = "inkan://connect/"
+    if url.starts_with(back) {
+        let parts: Vec<str> = []
+        for p in url.replace(back, "").split("/") {
+            let text = ""
+            std.enc.push_percent_decode_lossy(mut text, p)
+            parts.push(text)
+        }
+        // Only what this app asked for counts.
+        if parts.len() != 4 || s.setup.sign_in.is_empty() || parts[0] != s.setup.sign_in { return }
+        s.setup.sign_in = ""
+        return ask_for(mut s, .UseRelay { room: parts[1].clone(), key: parts[2].clone(), email: parts[3].clone() })
     }
-    s.has_pop = true
-    s.link = link.clone()
-    s.link_error = ""
-    ask_for(mut s, .OpenRequest { link })
+    if s.standing != .New { return }
+    setup_update(mut s, .Step { to: .Join })
+    setup_update(mut s, .Link { text: url.replace("inkan://", "https://") })
 }
 
 priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, logs.Log, ui.desktop.DesktopSys } {
@@ -515,7 +421,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .CopySecret { text } => s.wishes.push(.CopySecret { text: text.clone() }),
         .Clip { text } => s.wishes.push(.Copy { text: text.clone() }),
         .Paste => s.wishes.push(.Paste),
-        .Sync => ask_for(mut s, .Sync),
         .OpenUrl { url } => s.wishes.push(.OpenUrl { url: url.clone() }),
         .Show => if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Show }) },
         .Hide => s.shown = .None,
@@ -544,16 +449,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             s.caret = caret.clone()
             for m in then { update(mut s, m.clone(), mut cmds) }
         },
-        .PopSearch { text } => {
-            s.pop_search = text.clone()
-            s.link_error = ""
-            // A request's link is pasted here too.
-            if (try sync.read_link(text.trim())).is_ok() {
-                s.pop_search = ""
-                s.link = text.trim().clone()
-                ask_for(mut s, .OpenRequest { link: s.link.clone() })
-            }
-        },
+        .PopSearch { text } => s.pop_search = text.clone(),
         .PopPick { id } => {
             let found: Option<Item> = .None
             for i in s.items { if i.id == id { found = .Some(i.clone()) } }
@@ -569,12 +465,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .PopGo { page } => {
             go(mut s, page)
             open_window(mut s)
-        },
-        .Link { text } => {
-            s.link = text.trim().clone()
-            s.link_error = ""
-            // A whole link is pasted, not typed.
-            if (try sync.read_link(s.link)).is_ok() { ask_for(mut s, .OpenRequest { link: s.link.clone() }) }
         },
         .Access { edit } => access_update(mut s, edit),
         .Omit { id } => for i in 0..s.asks.len() { if s.asks[i].id() == s.asking { flip_id(mut s.asks[i].omitted, id) } },
@@ -594,9 +484,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         .Setup { m } => setup_update(mut s, m),
         .Phrase { m } => phrase_update(mut s, m),
         .Join { m } => joiner_update(mut s, m),
-        .Address { text } => s.address = text.clone(),
-        .Point { is_on } => if !is_busy(s) { ask_for(mut s, .Point { id: serving_part(s, s.selected), name: device_name(s, s.selected), url: if is_on { server_url(s, serving_part(s, s.selected)) } else { "" } }) },
-        .PutFirst => if !is_busy(s) { ask_for(mut s, .PutFirst { id: serving_part(s, s.selected), name: device_name(s, s.selected) }) },
         .Maker { m } => maker_update(mut s, m),
         .MoreActivity => if !s.readings.items.is_empty() { ask_for(mut s, .Activity { before: s.readings.items[s.readings.items.len() - 1].seen.at }) },
         .CheckHealth => if !is_busy(s) { ask_for(mut s, .Health) },
@@ -604,7 +491,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             go(mut s, .All)
             s.selected = id.clone()
         },
-        .Server { is_on } => if !is_busy(s) { ask_for(mut s, if is_on { .Resume } else { .Pause }) },
+        .AddTerminal => ask_for(mut s, .AddTerminal),
         .Moving { m } => moving_update(mut s, m),
         .Settings { m } => settings_update(mut s, m),
     }
@@ -621,10 +508,6 @@ priv fn confirmed(mut s: App) {
         .Some(.RemovePasskey { id, field }) => ask_for(mut s, .RemoveField { id: id.clone(), field: field.clone() }),
         .Some(.ClearMade) => ask_for(mut s, .ClearMade),
         .Some(.RemoveDevice { id }) => ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) }),
-        .Some(.StillYours { id }) => {
-            s.settings.leaving = id.clone()
-            ask_for(mut s, .RemoveDevice { id: id.clone(), name: device_name(s, id) })
-        },
         .Some(.Forget) => ask_for(mut s, .Forget),
         .None => {},
     }
@@ -691,7 +574,7 @@ priv fn detail(s: App, mut v: ui.View<Msg>) {
     match s.page {
         .Approvals => ask_detail(s, mut v),
         .Collections => if s.access is .Some(f) { access_draw(s, mut v, f) },
-        .Devices => device_detail(s, mut v),
+        .Devices => devices_draw(s, mut v),
         .Generator => maker_draw(s, mut v),
         .Activity => activity_draw(s, mut v),
         .Health => health_draw(s, mut v),
@@ -722,7 +605,6 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
         .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),
-        .StillYours { id } => ("Cannot reach ${device_name(s, id)}. Is it still yours?", "Remove"),
         .Forget => ("Forget this vault on this Mac?", "Forget"),
     }
     let shade = v.style(ui.Style { bg: .Some(k.veil), overlay: true })
@@ -735,7 +617,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
                 v.on_click(.Ignore)
                 paragraph(mut v, "t", title, 14.5, SEMIBOLD, k.ink)
                 v.row("acts", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                    if what is .StillYours { .. } { button(k, mut v, "no", "Yes", 0, .No, .Fill, true, .Settings { m: .Mine }) } else { button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask) }
+                    button(k, mut v, "no", "Cancel", 0, .No, .Fill, true, .Unask)
                     button(k, mut v, "yes", yes, 0, .Danger, .Fill, true, .Confirmed)
                 }
             }

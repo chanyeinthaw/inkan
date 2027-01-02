@@ -73,7 +73,7 @@ pub fn Driver.is_on(d: Driver) -> bool { !d.steps.is_empty() }
 pub fn Driver.goes_on(mut d: Driver, mut s: App, win: Win, mut r: ui.app.Runner<Win, Msg>) -> bool needs { std.sys.Clock, ui.WindowHost } {
     // With no screen there is no frame clock, so send the ticks a display would.
     post(mut r, win, [Posted { kind: 1 }])
-    d.quiet = if s.running == 0 && s.quietly == 0 && s.freed == 0 && s.standing != .Opening { d.quiet + 1 } else { 0 }
+    d.quiet = if s.running == 0 && s.quietly == 0 && s.standing != .Opening { d.quiet + 1 } else { 0 }
     if d.quiet <= 8 || std.sys.Clock.now() < d.resume_at { return true }
     d.quiet = 0
     if d.next == d.steps.len() { return false }

@@ -5,6 +5,7 @@ Package {
     src: "src"
     deps: [
         Dep { name: "approval", caps: [.Clock] }
+        Dep { name: "cloudflare", caps: [.Clock] }
         Dep { name: "codes" }
         Dep { name: "crypto" }
         Dep { name: "db", caps: [.Clock] }
@@ -14,13 +15,13 @@ Package {
         Dep { name: "keys" }
         Dep { name: "logins", caps: [.Random] }
         Dep { name: "native", allow_ffi: true }
+        Dep { name: "peers", caps: [.Clock] }
+        Dep { name: "relay", caps: [.Clock] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "svg" }
         Dep { name: "imports", caps: [.Random] }
         Dep { name: "logs", caps: [.Clock, .Fs] }
         Dep { name: "sync", caps: [.Clock] }
-        Dep { name: "tailscale", caps: [.Fs, .Process] }
-        Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.desktop", allow_ffi: true }

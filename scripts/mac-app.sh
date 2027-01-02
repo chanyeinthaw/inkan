@@ -34,10 +34,9 @@ if [ "$(uname -s)" = Linux ]; then entry=stage; else entry=main; fi
 cp -r apps/mac/main apps/mac/stage "$stage/"
 # Only what the app uses.
 mkdir "$stage/packages"
-for p in approval codes commands crypto db fetch health host imports keys logins logs native sync tailscale tunnel updates vault; do cp -r "packages/$p" "$stage/packages/"; done
+for p in approval cloudflare codes commands crypto db fetch health host imports keys logins logs native peers relay sync updates vault; do cp -r "packages/$p" "$stage/packages/"; done
 sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" apps/mac/app/src/app.blood >"$stage/app/src/app.blood"
-grants=$(sed -n '/grants: \[/,/^    \]/p' workspace.blood)
-printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/svg", "pkg/xml", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n%s\n}\n' "$grants" >"$stage/workspace.blood"
+printf 'Workspace { members: ["packages/*", "app", "main", "stage", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/svg", "pkg/xml", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/app", "pkg/ui/desktop"]\n}\n' >"$stage/workspace.blood"
 
 bin=apps/mac/bin
 rm -rf "$bin/assets"
@@ -96,7 +95,7 @@ if [ ! -d "$fonts" ]; then
   mv "$fonts.tmp/out" "$fonts"
   rm -rf "$fonts.tmp"
 fi
-for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg apps/mac/blank.svg icons/color/backups.svg icons/color/browser.svg icons/color/files.svg icons/color/schedules.svg icons/color/secrets.svg apps/ios/icons/color/trash.svg; do cp "$f" "$bin/assets/"; done
+for f in "$fonts"/* apps/mac/icons.ttf icons/app/icon.svg icons/app/glyph.svg apps/mac/blank.svg icons/color/backups.svg icons/color/browser.svg icons/color/files.svg icons/color/schedules.svg icons/color/secrets.svg apps/ios/icons/color/trash.svg apps/relay/dist/relay.js; do cp "$f" "$bin/assets/"; done
 (cd "$stage" && "$blood" pkg lock >/dev/null && "$blood" build --release "$entry.main" -o "$root/$bin/inkan-mac")
 
 if [ "$(uname -s)" = Darwin ]; then

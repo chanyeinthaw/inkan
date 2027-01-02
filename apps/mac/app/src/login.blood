@@ -1,0 +1,27 @@
+/// Coming back to the menu bar at login, so that the other devices find this Mac.
+namespace app
+
+/// The argument that starts the app in the menu bar, without a window.
+pub const MENU_BAR: str = "--menu-bar"
+
+priv fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Has launchd open the app at each login. Does nothing for a program that is not in an app.
+pub fn stay_at_login() needs { logs.Log, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let app = bundle()
+    if app.is_empty() { return }
+    let folder = "${std.sys.Env.var("HOME") ?? ""}/Library/LaunchAgents"
+    let text = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+      <key>Label</key><string>app.inkan.menu</string>
+      <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>-j</string><string>${xml(app)}</string><string>--args</string><string>$MENU_BAR</string></array>
+      <key>RunAtLoad</key><true/>
+    </dict></plist>
+    """
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("$folder/app.inkan.menu.plist", text)?
+    } catch { e => logs.Log.error("Cannot open at login: $e") }
+}

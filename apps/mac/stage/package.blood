@@ -1,4 +1,4 @@
-/// The app with made-up data and a meeting point of its own, for checks without a Mac: it draws itself into PNGs.
+/// The app with made-up data and a pretend relay, for checks without a Mac: it draws itself into PNGs.
 Package {
     name: "stage"
     src: "src"
@@ -18,7 +18,9 @@ Package {
         Dep { name: "sync", caps: [.Clock] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.desktop", allow_ffi: true }
-        Dep { name: "tailscale", caps: [.Fs, .Process] }
-        Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "vault", caps: [.Clock] }
+        Dep { name: "fetch" }
+        Dep { name: "peers", caps: [.Clock] }
+        Dep { name: "relay", caps: [.Clock] }
+        Dep { name: "vault", caps: [.Clock] }
     ]
 }

@@ -27,23 +27,18 @@ pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { logs.Log, ui.desktop.De
         for o in s.asks { if o.id() == a.id() { old = .Some(o.clone()) } }
         // What was chosen for it stays.
         if a.ticket.outcome == .Waiting && old is .Some(o) { all[i].hours = o.hours; all[i].omitted = o.omitted.clone() }
-        if old.is_none() && a.id() != s.bridged && s.has_asks && a.is_waiting(s.now) && !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
+        if old.is_some() || !s.has_asks || !a.is_waiting(s.now) { continue }
+        // The owner is at the browser on this Mac, so Touch ID shows at once.
+        if is_beside(s, a) { ask_for(mut s, .Answer { ask: a, hours: .Some(0) }) } else if !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
     }
     s.has_asks = true
     s.asks = all
-    settle(mut s)
 }
 
-/// An answer that no meeting point may have yet.
-pub struct Settling { pub id: str, pub outcome: sync.Outcome, pub hours: u64, pub at: i64 }
-
-/// Shows requests as the owner just answered them.
-pub fn settle(mut s: App) {
-    for a in mut s.asks { for x in s.settling { if x.id == a.id() {
-        a.ticket.outcome = x.outcome
-        a.ticket.hours = x.hours
-        a.ticket.answered_at = x.at
-    } } }
+/// Whether the browser on this Mac asks for one thing.
+priv fn is_beside(s: App, a: Ask) -> bool {
+    let r = a.ticket.request
+    (r.want == "read" || r.want == "write") && s.state.devices.get_view(r.device) is .Some(d) && d.kind == "extension" && d.through == s.me
 }
 
 /// The square of a device.
@@ -51,15 +46,10 @@ pub fn device_face(kind: str) -> Face {
     Face { icon: match kind { "mac" => I_LAPTOP, "iphone" => I_DEVICES, "extension" => I_GLOBE, _ => I_SERVER } }
 }
 
-priv fn link_field(s: App, mut v: ui.View<Msg>, h: f32) {
-    framed_field(s.look, mut v, "link", I_LINK, "Paste request link", s.link, h, |move t| .Link { text: t })
-    if !s.link_error.is_empty() { paragraph(mut v, "wrong", s.link_error, 12.0, SANS, s.look.seal) }
-}
-
 pub fn ask_list(s: App, mut v: ui.View<Msg>) {
     let k = s.look
-    v.row("top", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-        link_field(s, mut v, 30.0)
+    v.row("top", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: pad(8.0, 0.0, 0.0, 0.0) }) { mut v =>
+        line_fill(mut v, "t", "Approvals", 13.0, SEMIBOLD, k.ink)
         list_add(k, mut v, .Access { edit: .New { from: "" } })
     }
     v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
@@ -257,7 +247,7 @@ pub fn pop_size(s: App) -> ui.Size {
         HEAD + 13.0 + members_height(a) + values_height(writes_now(s, a).len()) + values_height(match a.told { .Some(x) => x.lines.len(), .None => 0 }) + facts.to_f64().to_f32() * ROW + 1.0 + foot
     } else {
         let found = std.num.max(pop_entries(s).len(), 1).to_f64().to_f32() * ENTRY
-        34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(active_sessions(s).len()) } else { 0.0 }) + (if s.link_error.is_empty() { 0.0 } else { 38.0 }) + 8.0 + found + 8.0 + 34.0 + (if s.settings.serving.is_some() { 34.0 } else { 0.0 })
+        34.0 + (if s.pop_search.is_empty() { rows_height(waiting_of(s).len()) + rows_height(active_sessions(s).len()) } else { 0.0 }) + 8.0 + found + 8.0 + 34.0
     }
     ui.Size { w: POP_WIDTH, h: inside + 28.0 + (if s.notice.is_empty() { 0.0 } else { 26.0 }) }
 }
@@ -268,10 +258,7 @@ pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
     v.col("pop", ui.Box { style: st, w: .Fill, h: .Fill, pad: pad_xy(14.0, 14.0) }) { mut v =>
         v.key(.Escape, ui.Mods {}, .ClosePop)
         if ask_now(s) is .Some(a) { ask_draw(s, mut v, a, true) } else {
-            v.col("find", ui.Box { w: .Fill, h: px(if s.link_error.is_empty() { 34.0 } else { 72.0 }), gap: 4.0 }) { mut v =>
-                framed_field(k, mut v, "search", I_SEARCH, "Search", s.pop_search, 34.0, |move t| .PopSearch { text: t })
-                if !s.link_error.is_empty() { paragraph(mut v, "wrong", s.link_error, 12.0, SANS, k.seal) }
-            }
+            framed_field(k, mut v, "search", I_SEARCH, "Search", s.pop_search, 34.0, |move t| .PopSearch { text: t })
             if s.pop_search.is_empty() {
                 ask_rows(s, mut v, "Requests", waiting_of(s), false)
                 ask_rows(s, mut v, "Sessions", active_sessions(s), true)
@@ -279,14 +266,6 @@ pub fn pop_draw(s: App, mut v: ui.View<Msg>) {
             space(mut v, "gap", 1.0, 8.0)
             entries_draw(s, mut v)
             space(mut v, "gap2", 1.0, 8.0)
-            if s.settings.serving is .Some(now) {
-                v.row("server", ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .Center, pad: pad_xy(6.0, 0.0) }) { mut v =>
-                    let dot = v.style(ui.Style { radius: 3.5, bg: .Some(if now.is_running { k.ok } else { k.dim }) })
-                    v.rect("dot", ui.Box { style: dot, w: px(7.0), h: px(7.0) })
-                    line_fill(mut v, "t", if now.is_running { "Server running" } else { "Server stopped" }, 13.0, SANS, k.ink)
-                    small_button(k, mut v, "turn", if now.is_running { "Stop" } else { "Start" }, .Server { is_on: !now.is_running })
-                }
-            }
             v.row("foot", ui.Box { w: .Fill, h: px(34.0), gap: 8.0, align: .End }) { mut v =>
                 small_button(k, mut v, "open", "Open Inkan", .PopGo { page: .All })
                 grow(mut v, "g")

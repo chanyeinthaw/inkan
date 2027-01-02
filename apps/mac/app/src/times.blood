@@ -51,3 +51,9 @@ pub fn left(s: App, until: i64) -> str {
     let minutes = std.num.max((until - s.now + 59_999) / 60_000, 1)
     if minutes < 60 { "$minutes min" } else if minutes < 48 * 60 { "${(minutes + 30) / 60} h" } else { "${(minutes + 720) / 1440} days" }
 }
+
+/// How long ago something was: `2 h ago`.
+pub fn ago(s: App, at: i64) -> str {
+    let minutes = std.num.max((s.now - at) / 60_000, 0)
+    if minutes < 1 { "just now" } else if minutes < 60 { "$minutes min ago" } else if minutes < 48 * 60 { "${minutes / 60} h ago" } else { "${minutes / 1440} days ago" }
+}

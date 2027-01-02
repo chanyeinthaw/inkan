@@ -1,0 +1,92 @@
+/// Choosing the relay that connects the devices: Inkan's, or one on the owner's own Cloudflare account.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Way { Inkan, Cloudflare }
+
+/// How many devices the Inkan relay takes.
+pub const MOST_DEVICES: u64 = 5
+
+priv fn way_name(way: Way) -> str { match way { .Inkan => "Inkan relay", .Cloudflare => "My Cloudflare" } }
+
+/// An address without its scheme.
+pub fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "") }
+
+/// What a relay is called.
+pub fn relay_name(url: str) -> str { if url == RELAY { way_name(.Inkan) } else if url.ends_with(".workers.dev") { way_name(.Cloudflare) } else { host_of(url) } }
+
+/// The Cloudflare account that gets the relay, once the token may put one there.
+pub fn chosen_account(s: App) -> Option<cloudflare.Account> { match s.setup.found { .Some(f) => if f.is_ready() { f.accounts.get_cloned(s.setup.account) } else { .None }, .None => .None } }
+
+/// Both relays, of which the chosen one is open.
+pub fn reach_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    for way in [Way.Inkan, Way.Cloudflare] {
+        let on = s.setup.way == way
+        // What floats over the card must not end at its edge.
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(k.raise), border: .Some(if on { k.ink } else { k.edge }), border_w: if on { 2.0 } else { 1.0 } })
+        v.col(way_name(way), ui.Box { style: st, w: .Fill, pad: pad_xy(2.0, 2.0) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: px(44.0), gap: 13.0, align: .Center, pad: pad_xy(13.0, 0.0) }) { mut v =>
+                if !is_busy(s) { v.on_click(.Setup { m: .Way { way } }) }
+                match way { .Inkan => mark(k, mut v, 22.0, s.marks.setup), .Cloudflare => icon(mut v, "i", I_CLOUD, 20.0, k.ink) }
+                line(mut v, "l", way_name(way), 14.0, MEDIUM, k.ink)
+            }
+            if !on { return }
+            match way {
+                .Inkan => {
+                    fact(k, mut v, "reads", false, "It can read", "Nothing", SANS)
+                    fact(k, mut v, "stores", false, "It stores", "Nothing of your vault", SANS)
+                    fact(k, mut v, "devices", false, "Devices", "Up to $MOST_DEVICES", SANS)
+                },
+                .Cloudflare => cloudflare_draw(s, mut v),
+            }
+        }
+    }
+}
+
+priv fn cloudflare_draw(s: App, mut v: ui.View<Msg>) {
+    let k = s.look
+    let u = s.setup
+    row(k, mut v, "token", false) { mut v =>
+        v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "API token", 13.0, SANS, k.ink) }
+        field(k, mut v, "in", "Paste your token", u.token, SANS, true, |move t| .Setup { m: .Token { text: t } })
+        if u.found is .Some(f) { if f.is_ready() { icon(mut v, "ok", I_CHECK, 15.0, k.ok) } else { lacks_draw(k, mut v, f) } }
+    }
+    if u.found is .Some(f) && f.is_ready() && chosen_account(s) is .Some(a) {
+        if f.accounts.len() == 1 { fact(k, mut v, "account", false, "Account", a.name, SANS) } else {
+            row_button(k, mut v, "account", false, .Menu { name: "accounts" }) { mut v =>
+                line(mut v, "n", "Account", 13.0, SANS, k.ink)
+                line_end(mut v, "v", a.name, 13.0, SANS, k.dim)
+                icon(mut v, "i", I_SORT, 14.0, k.dim)
+            }
+            if s.menu == "accounts" { menu(k, mut v, 260.0, [Choice { label: f.accounts[i].name.clone(), is_on: i == u.account, msg: .Setup { m: .Account { at: i } } } for i in 0..f.accounts.len()]) }
+        }
+        if !a.address().is_empty() { fact(k, mut v, "address", false, "Address", a.address(), SANS) }
+    }
+    fact(k, mut v, "devices", false, "Devices", "No limit", SANS)
+}
+
+/// What a token can do and what it lacks, under the pointer.
+priv fn lacks_draw(k: Look, mut v: ui.View<Msg>, f: cloudflare.Found) {
+    v.col("lacks", ui.Box { w: px(18.0) }) { mut v =>
+        let at = v.scope_id()
+        v.on_click(.Ignore)
+        icon(mut v, "i", I_ALERT, 16.0, k.seal)
+        if !v.hover_within(at) { return }
+        v.row("anchor", ui.Box { w: .Fill, h: px(0.0), justify: .End }) { mut v =>
+            let top = v.style(ui.Style { overlay: true })
+            v.col("float", ui.Box { style: top, w: px(220.0), min_w: 220.0, pad: pad(0.0, 6.0, 0.0, 0.0) }) { mut v =>
+                let st = v.style(ui.Style { radius: 10.0, bg: .Some(k.raise), border: .Some(k.edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.2 })
+                v.col("list", ui.Box { style: st, w: .Fill, gap: 4.0, pad: pad_xy(11.0, 9.0) }) { mut v =>
+                    for i in 0..f.checks.len() {
+                        let c = f.checks[i]
+                        v.row_ix(i, ui.Box { w: .Fill, h: px(20.0), gap: 8.0, align: .Center }) { mut v =>
+                            icon(mut v, "i", if c.is_ok { I_CHECK } else { I_X }, 13.0, if c.is_ok { k.ok } else { k.seal })
+                            line_fill(mut v, "t", c.name, 12.0, SANS, k.ink)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

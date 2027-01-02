@@ -1,14 +1,14 @@
-/// Approving what the browser extension on this Mac asks for, with Touch ID and without the way through a meeting point.
+/// What the browser extension on this Mac gets straight from the app: a link into the vault, and the list of sessions.
 ///
 /// Chrome starts this program for each message (see `bridge`), and that passes it to the app over a socket. Neither has
-/// to be trusted: the extension's device signs what it asks for, and the answer is locked to that request.
+/// to be trusted: the extension's device signs what it asks about sessions, and the owner lets a new browser in.
 namespace app
 
 /// Chrome's name for the extension, which follows from `key` in its manifest. Chrome lets no other one in.
 priv const EXTENSION: str = "imekajblagempipibkdnfggocohooijp"
 pub const ORIGIN: str = "chrome-extension://$EXTENSION/"
 priv const HOST: str = "app.inkan.bridge"
-/// Until Touch ID is over. A request is good for no longer either.
+/// Until Touch ID is over.
 priv const PATIENCE: u64 = 300_000
 priv const MOST: u64 = 1_048_576
 
@@ -34,7 +34,7 @@ pub fn introduce_bridge(program: str, user: str) needs { std.sys.Fs } {
 }
 
 @derive(std.Json)
-priv struct Reply { @std.Json(omit_empty) priv sessions: Option<Vec<SessionRow>> = .None, @std.Json(omit_empty) priv answer: Option<vault.Signed> = .None, @std.Json(omit_empty) priv error: str = "" }
+priv struct Reply { @std.Json(omit_empty) priv sessions: Option<Vec<SessionRow>> = .None, @std.Json(omit_empty) priv link: str = "", @std.Json(omit_empty) priv error: str = "" }
 
 /// What Chrome starts: takes one message from it, asks the app, and gives the answer back.
 pub fn bridge(home: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
@@ -63,80 +63,49 @@ priv fn read_message(input: std.os.Fd) -> str needs { std.os.Libc } {
     }
 }
 
-/// Listens for the bridge while the app runs, and answers one request after the other, as there is one finger.
-pub fn bridge_task(path: str, home: str, news: std.sync.Channel<News>) needs { Enclave, Native, crypto.Crypto, host.Ffi, host.Local, sync.Wire, std.sys.Clock, logs.Log } {
+/// Listens for the bridge while the app runs, and answers one after the other, as there is one finger.
+pub fn bridge_task(path: str, home: str, news: std.sync.Channel<News>) needs { Enclave, Native, crypto.Crypto, host.Ffi, host.Local, relay.Lines, std.sys.Clock, logs.Log } {
     host.Local.start(socket_of(home)) catch { host.Failure { message, .. } => return logs.Log.error(message) }
     while host.Local.next() is .Some(q) {
-        let reply = try { provide { host.Sqlite(path, false), db.Log } { reply_to(news, q.text) } } catch { e => {
+        let reply = try { provide { host.Sqlite(path, false), db.Log, db.Desk } { reply_to(news, q.text) } } catch { e => {
             logs.Log.error("The vault does not open: $e")
             Reply { error: "The vault does not open" }
         } }
         // The browser may have given up.
         host.Local.answer(q.id, std.json.encode(reply)) ?? ()
-        if reply.answer is .Some(signed) { pass_on(path, news, signed) }
     }
 }
 
-priv fn reply_to(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } {
-    approve_here(news, text) catch { vault.Problem { message } | sync.Trouble { message, .. } => Reply { error: message } }
-}
-
-priv fn approve_here(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    if (try vault.read<ManageSessions>(text)).ok() is .Some(m) { return manage_sessions(news, m.manage)? }
-    let signed = vault.read<sync.Carried>(text)?.signed
-    let me = need_me()?
-    let s = vault.load()?
-    let _ = sync.run(mut s, me) catch { t => if t.is_offline() { false } else { fail t } }
-    let r = approval.read_request(s, signed)?
-    let is_browser = s.devices.get_view(r.device) is .Some(d) && d.kind == "extension"
-    if (r.want != "read" && r.want != "write") || !is_browser { fail vault.problem("This cannot be approved this way") }
-    if r.at + approval.WAIT_MS < vault.now() { fail vault.problem("This request is too old") }
-    // The list of requests needs no alert for it.
-    tell(news, .Bridged { id: r.id.clone() })
-    let a = ask_of(s, sync.Ticket { request: r.clone(), at: r.at, outcome: .Waiting })
-    let site = if r.site.is_empty() { "" } else { " for ${r.site}" }
-    let reason = if r.want == "write" { "let ${a.device} change ${changed_fields(r)} of ${a.title}" } else { "give ${a.title} to ${a.device}$site" }
-    let keys = keys_for(mut s, me, reason)?
-    Reply { answer: .Some(approval.approve(mut s, me, keys, r, 0)?) }
-}
-
-/// A meeting point learns of the answer too, so that it shows on all devices and can be revoked there.
-priv fn pass_on(path: str, news: std.sync.Channel<News>, signed: vault.Signed) needs { Native, crypto.Crypto, host.Ffi, sync.Wire, std.sys.Clock, logs.Log } {
-    try { provide { host.Sqlite(path, false), db.Log } {
-        let s = vault.load()?
-        let me = need_me()?
-        // What was approved to be written goes first.
-        let _ = sync.run(mut s, me)?
-        let _ = sync.call<sync.Carried, sync.Empty>(s, me, "answer", sync.Carried { signed: signed.clone() })?
-        tell_asks(news, mut s, me)?
-    } } catch {
-        vault.Problem { message } | sync.Trouble { message, .. } => logs.Log.error("No meeting point knows of an approval: $message"),
-        e => logs.Log.error("The vault does not open: $e"),
-    }
-}
-
+/// A message from the extension: it wants a link to join with, or it manages sessions.
 @derive(std.Json)
-priv struct ManageSessions { priv manage: vault.Signed }
+priv struct Message { priv join: bool = false, priv manage: Option<vault.Signed> = .None }
+
+priv fn reply_to(news: std.sync.Channel<News>, text: str) -> Reply needs { Enclave, Native, crypto.Crypto, relay.Lines, sync.Desk, vault.Log, std.sys.Clock } {
+    try {
+        let m = vault.read<Message>(text)?
+        let _ = need_me()?
+        if m.join { Reply { link: peers.invite(true)?.text() } } else if m.manage is .Some(signed) { manage_sessions(news, signed)? } else { fail vault.problem("Update Inkan") }
+    } catch { vault.Problem { message } => Reply { error: message } }
+}
 
 @derive(std.Json)
 priv struct SessionRow { priv id: str, priv command: str, priv device: str, priv at: i64, priv until: i64, priv want: str, priv titles: Vec<str>, priv state: str = "approved" }
 
-priv fn manage_sessions(news: std.sync.Channel<News>, signed: vault.Signed) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
+priv fn manage_sessions(news: std.sync.Channel<News>, signed: vault.Signed) -> Reply needs { Enclave, Native, crypto.Crypto, vault.Log, relay.Lines, sync.Desk, std.sys.Clock } fails { vault.Problem } {
     let (s, me) = (vault.load()?, need_me()?)
-    let _ = sync.run(mut s, me)?
     let id = vault.read<approval.Manage>(signed.text)?.device
     let .Some(d) = s.devices.get_view(id) else { fail vault.problem("Unknown browser") }
     let q = vault.verify<approval.Manage>(d.sign, "sessions", signed)?
     if d.is_removed || d.kind != "extension" || q.vault != s.id || !vault.is_time(q.at) || q.at + PATIENCE.to_i64() < vault.now() || q.at > vault.now() + PATIENCE.to_i64() { fail vault.problem("Invalid browser request") }
     if !q.end.is_empty() {
-        let (t, _) = sync.session(mut s, me, q.end)?
-        let a = ask_of(s, t)
+        let a = ask_of(s, peers.active(s, q.end)?)
         let _ = keys_for(mut s, me, "end session ${a.title} on ${a.device}")?
-        sync.revoke_request(mut s, me, q.end)?
-        tell_asks(news, mut s, me)?
+        peers.revoke(s, me, q.end)?
+        relay.Lines.poke()
+        tell_asks(news, s)?
     }
     let rows: Vec<SessionRow> = []
-    for t in sync.tickets(mut s, me)? {
+    for t in peers.tickets(s)? {
         if t.request.is_session() && t.is_active(vault.now()) {
             let a = ask_of(s, t)
             rows.push(SessionRow { id: a.id(), command: a.title.clone(), device: a.device.clone(), at: t.at, until: t.until(), want: t.request.want.clone(), titles: [x.title.clone() for x in a.details] })

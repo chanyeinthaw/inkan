@@ -1,6 +1,7 @@
 /// The work that may wait: for the network, for Touch ID or for the disk. The window's loop sends a `Job`, one of a
 /// few tasks does it, and `News` come back. Every job reads the vault from the log, so none can be out of date for
-/// long, and nothing here is kept between two.
+/// long, and nothing here is kept between two. `follow` keeps the vault alike with the other devices, and a job that
+/// wrote something wakes it.
 namespace app
 
 /// One field to write. Only some are stored in the open: see `vault.is_open_field`.
@@ -12,22 +13,16 @@ pub struct Change { pub name: str, pub value: str, pub kind: str = "" }
 pub enum Purpose { Show, Edit }
 
 pub enum Job {
-    /// Has the server on this Mac run, and run this version.
-    Resume
-    Pause
     /// Reads what there is on this Mac.
     Load
-    Sync
     NewPhrase
     CheckPhrase { phrase: str }
-    Domains { token: str }
-    /// Whether a tunnel can have this address.
-    Check { token: str, address: str }
-    /// Starts a vault on a server on this Mac that only this Mac reaches, or on the one at `url` that shows `code`.
-    CreateHere { phrase: str, name: str }
-    Create { url: str, code: str, phrase: str, name: str }
-    Recover { url: str, phrase: str, name: str }
-    Join { url: str, name: str }
+    /// Starts a vault on this Mac.
+    Create { phrase: str, name: str }
+    /// Gets the vault back from a backup.
+    Recover { path: str, phrase: str, name: str }
+    /// Uses a link from a device that may approve.
+    Join { link: str, name: str }
     JoinPoll
     /// Forgets a vault that this Mac was removed from, or does not want to join anymore.
     Forget
@@ -44,21 +39,14 @@ pub enum Job {
     OpenFile { id: str, file: str, name: str }
     RemoveField { id: str, field: str }
     Requests
-    OpenRequest { link: str }
     /// Without `hours` it is denied.
     Answer { ask: Ask, hours: Option<u64> }
     /// Shows what a request would write.
     OpenWrites { ask: Ask }
     Revoke { ask: Ask }
-    OpenJoin { link: str }
-    Admit { link: str, name: str, can_approve: bool }
+    Admit { device: str, name: str, can_approve: bool }
     RemoveDevice { id: str, name: str }
-    /// Makes a computer a meeting point, or ends that when `url` is empty.
-    Point { id: str, name: str, url: str }
-    PutFirst { id: str, name: str }
     ChangePhrase { phrase: str }
-    /// Looks which computers do not answer, before the phrase is changed.
-    Away
     /// Remembers a password that was copied from the generator.
     KeepMade { password: str }
     PastMade
@@ -67,22 +55,17 @@ pub enum Job {
     Health
     OpenMade { id: str }
     ClearMade
-    Servers
-    /// Whether a server runs on this Mac.
-    Serving
-    /// What Tailscale on this Mac is like.
-    LookTailscale
-    /// Has devices reach the server on this Mac that way, and runs one if there is none. Where others use another address
-    /// already, that one goes on until `EndMove`.
-    Connect { reach: Reach, name: str }
-    /// Ends the address from before, or with `is_back` the new one.
-    EndMove { is_back: bool }
-    /// Which devices reached the server on this Mac, and where.
-    SignIns
-    /// A code that lets a device ask to join, and whether one did.
+    /// What a Cloudflare API token can do.
+    LookToken { token: str }
+    /// Puts a relay on the owner's Cloudflare account, and has the devices use it.
+    Connect { token: str, account: cloudflare.Account }
+    /// Makes the page where the owner signs in to the Inkan relay, which answers with `UseRelay`.
+    SignIn { name: str }
+    UseRelay { room: str, key: str, email: str }
+    /// A link that lets a device ask to join.
     NewInvite
-    LookInvite { link: str }
-    StopServing
+    /// Lets the `inkan` command on this Mac into the vault.
+    AddTerminal
     ReadImport { path: str }
     AddImport { path: str }
     UndoImport { ids: Vec<str> }
@@ -98,68 +81,54 @@ pub enum Job {
 
 /// Which screen shows a failure. The others show it as a notice.
 @derive(Copy, Eq)
-pub enum Place { Notice, Setup, Edit, Link, Join, Phrase, Quiet }
+pub enum Place { Notice, Setup, Edit, Join, Phrase, Quiet }
 
 pub enum News {
-    /// The vault as it is now, and this Mac's id in it. Both are empty before there is one.
-    Loaded { state: vault.State, me: str, is_joining: bool, is_let_in: bool, unsent: Set<str>, synced_at: i64 }
-    /// An approver let this Mac in, and this much of the vault is here.
-    Getting { progress: sync.Progress }
+    /// The vault as it is now, and this Mac's id in it. Both are empty before there is one. `mark` is this Mac's fingerprint
+    /// while it waits to be let in, and `account` whose the Inkan relay is.
+    Loaded { state: vault.State, me: str, mark: str, unsent: Set<str>, account: str }
+    /// How this Mac stands with its relay, and when each device was there last.
+    Net { now: peers.Standing, seen: Map<str, i64> }
+    Getting { progress: peers.Progress }
+    /// The devices that came with a link and wait for the owner.
+    Guests { all: Vec<Guest> }
     Asked { all: Vec<Ask> }
     Words { phrase: str }
     PhraseFits
-    Domains { token: str, all: Vec<str> }
-    /// `found` is none when Cloudflare did not say.
-    Checked { address: str, found: Option<tunnel.Use> }
-    /// Something was written here that no meeting point has.
-    Unsent
-    /// Show this to a device that may approve.
-    JoinLink { link: str }
+    Token { token: str, found: cloudflare.Found }
+    SignInAt { url: str, state: str }
     Opened { entry: str, purpose: Purpose, values: Vec<Change> }
     PastMade { all: Vec<vault.PastMade> }
     Activity { items: Vec<sync.Activity>, has_more: bool, is_first: bool }
     Findings { all: Vec<health.Finding> }
     MadeOpened { id: str, password: str }
-    /// The extension on this Mac asked for this, and Touch ID shows for it.
-    Bridged { id: str }
     Moved { at: Move }
     BackedUp { at: i64 }
     /// Something went well, in words.
     Said { text: str }
-    Serving { now: Option<Serving> }
-    Tailscale { look: tailscale.Look }
-    /// How many steps of `Connect` are done.
-    Connecting { at: u64 }
     Connected
-    SignIns { all: Vec<sync.SignIn> }
     Invite { link: str }
-    Servers { all: Vec<sync.Server> }
     CopyThis { text: str }
     Saved { id: str }
     FileAt { path: str }
-    Found { id: str }
-    /// The owner said yes, so an answer shows before a meeting point has it.
-    Settled { id: str, outcome: sync.Outcome, hours: u64 }
-    /// A meeting point has the answer, or it did not work and `ask` still waits.
     AccessSaved { name: str }
     Answered { id: str }
-    Unsettled { ask: Ask }
-    /// What is left of the job goes on behind the owner's back.
-    Freed
     Written { id: str, values: Vec<Change> }
-    Newcomer { link: str, name: str, kind: str, mark: str }
     Admitted
     PhraseChanged
-    Away { devices: Vec<str> }
     Latest { version: str }
     /// The new version is in place, and waits for this one to end.
     Replaced
-    Online { is_online: bool }
-    Removed
     Failed { place: Place, message: str }
     /// The job is done, after all of its other news.
     Idle { is_quiet: bool }
 }
+
+/// A device that wants to join, and the fingerprint that the owner compares.
+pub struct Guest { pub device: str, pub name: str, pub kind: str, pub mark: str }
+
+/// Where decrypted files go, and what came with the app.
+pub struct Folders { pub opened: str, pub assets: str }
 
 pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
     let _ = d.try_send(move news)
@@ -168,50 +137,43 @@ pub fn tell(d: std.sync.Channel<News>, move news: News) needs { Native } {
 
 pub fn database(home: str) -> str { "$home/inkan.db" }
 
-/// Does jobs until the app ends. `opened` is the folder for decrypted files.
-pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, opened: str) needs { host.Ffi, logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// Does jobs until the app ends.
+pub fn do_jobs(jobs: std.sync.Channel<Job>, d: std.sync.Channel<News>, folders: Folders) needs { host.Ffi, logs.Log, Enclave, Native, crypto.Crypto, fetch.Http, relay.Lines, vault.Log, sync.Blobs, sync.Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let place = place_of(job)
         let quiet = is_quiet(job)
-        do_job(d, opened, job) catch {
-            sync.Trouble { message, status } => {
-                logs.Log.warn(message)
-                let t = sync.Trouble { message: message.clone(), status }
-                if t.is_removed() { tell(d, .Removed) } else {
-                    if t.is_offline() { tell(d, .Online { is_online: false }) }
-                    tell(d, .Failed { place, message })
-                }
-            },
-            vault.Problem { message } | crypto.Failure { message } | updates.Failure { message } => {
-                logs.Log.warn(message)
-                tell(d, .Failed { place, message })
-            },
-        }
+        do_job(d, folders, job) catch { vault.Problem { message } | crypto.Failure { message } | updates.Failure { message } | cloudflare.Failure { message } => {
+            logs.Log.warn(message)
+            tell(d, .Failed { place, message })
+        } }
         tell(d, .Idle { is_quiet: quiet })
     }
 }
 
 priv fn place_of(job: Job) -> Place {
     match job {
-        .Weekly { .. } | .Load | .Sync | .Requests | .JoinPoll | .Newest { .. } | .Servers | .Serving | .LookTailscale | .LookInvite { .. } | .SignIns => .Quiet,
-        .NewPhrase | .Domains { .. } | .Connect { .. } | .NewInvite | .CreateHere { .. } | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
+        .Weekly { .. } | .Load | .Requests | .JoinPoll | .Newest { .. } => .Quiet,
+        .NewPhrase | .LookToken { .. } | .Connect { .. } | .SignIn { .. } | .UseRelay { .. } | .NewInvite | .Create { .. } | .Recover { .. } | .Join { .. } => .Setup,
         .CheckPhrase { .. } | .ChangePhrase { .. } => .Phrase,
         .Save { .. } => .Edit,
-        .OpenRequest { .. } => .Link,
-        .OpenJoin { .. } => .Join,
+        .Admit { .. } => .Join,
         _ => .Notice,
     }
 }
 
-pub fn need_me() -> vault.Me needs { vault.Log } fails { sync.Trouble } {
-    let .Some(me) = sync.me()? else { fail sync.Trouble { message: "This Mac is not in a vault" } }
+pub fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
+    let .Some(me) = sync.me()? else { fail vault.problem("This Mac is not in a vault") }
     me
 }
 
-priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
+/// The note of whose the Inkan relay is, on the Mac where the owner signed in.
+priv const ACCOUNT: str = "account"
+
+priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native, crypto.Crypto, vault.Log } fails { vault.Problem } {
     let me = match sync.me()? { .Some(m) => m.device.clone(), .None => "" }
-    tell(d, .Loaded { state: state.clone(), me, is_joining: sync.is_joining()?, is_let_in: sync.is_let_in()?, unsent: sync.unsent()?, synced_at: sync.synced_at()? })
+    let mark = match peers.joining_as()? { .Some(who) => who.mark()?, .None => "" }
+    tell(d, .Loaded { state: state.clone(), me, mark, unsent: sync.unsent()?, account: vault.Log.note(ACCOUNT)? ?? "" })
 }
 
 /// The secrets of the phrase that counts now, after asking the owner. This Mac keeps its own keys, which lead to them.
@@ -226,76 +188,45 @@ priv fn own_keys(mut s: vault.State, me: vault.Me, reason: str) -> vault.Keys ne
     own
 }
 
-/// Sends what was just written, and has the vault that came back shown.
-priv fn send(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, sync.Blobs, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
-    let _ = sync.run(mut s, me)?
-    sync.mark_synced()?
-    sync.send_files(s, me)?
-    tell(d, .Online { is_online: true })
+/// Shows what was just written here, and has the others get it.
+priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, relay.Lines, vault.Log } fails { vault.Problem } {
+    relay.Lines.poke()
     tell_state(d, s)?
 }
 
-/// Shows what was just written here. The loop has it sent.
-priv fn wrote(d: std.sync.Channel<News>, s: vault.State) needs { Native, vault.Log } fails { sync.Trouble } {
-    tell_state(d, s)?
-    tell(d, .Unsent)
-}
-
-priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ffi, logs.Log, Enclave, Native, Station, crypto.Crypto, fetch.Http, vault.Log, sync.Blobs, sync.Wire, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sync.Trouble, vault.Problem, crypto.Failure, updates.Failure } {
+priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { host.Ffi, Enclave, Native, crypto.Crypto, fetch.Http, relay.Lines, vault.Log, sync.Blobs, sync.Desk, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { vault.Problem, crypto.Failure, updates.Failure, cloudflare.Failure } {
     match job {
-        .Resume => {
-            Station.resume()?
-            tell(d, .Serving { now: Station.serving()? })
-        },
-        .Pause => {
-            Station.pause()?
-            tell(d, .Serving { now: Station.serving()? })
-        },
         .Load => tell_state(d, vault.load()?)?,
-        .Sync => {
-            let s = vault.load()?
-            send(d, mut s, need_me()?)?
-        },
         .NewPhrase => tell(d, .Words { phrase: crypto.Crypto.new_phrase()? }),
         .CheckPhrase { phrase } => {
             let _ = vault.phrase_keys(phrase)?
             tell(d, .PhraseFits)
         },
-        .Domains { token } => tell(d, .Domains { token: token.clone(), all: Station.domains(token)? }),
-        .Check { token, address } => tell(d, .Checked { address: address.clone(), found: (try Station.use_of(token, address)).ok() }),
-        .CreateHere { phrase, name } => {
-            let keys = vault.phrase_keys(phrase)?
-            let started = Station.start(ONLY_HERE, false)?
-            let s = make(started.url, started.code, keys, name) catch { t => {
-                Station.stop()?
-                fail t
-            } }
-            tell(d, .Serving { now: Station.serving()? })
-            tell_state(d, s)?
-        },
-        .Create { url, code, phrase, name } => tell_state(d, make(sync.clean_url(url)?, code, vault.phrase_keys(phrase)?, name)?)?,
-        .Recover { url, phrase, name } => {
-            let keys = vault.phrase_keys(phrase)?
-            let made = sync.recover(sync.clean_url(url)?, keys, name, "mac")?
+        .Create { phrase, name } => {
+            let made = peers.create(vault.phrase_keys(phrase)?, name, "mac")?
             Enclave.keep(made.own)?
-            tell_state(d, made.state)?
+            wrote(d, made.state)?
         },
-        .Join { url, name } => tell(d, .JoinLink { link: sync.start_joining(sync.clean_url(url)?, name, "mac")? }),
+        .Recover { path, phrase, name } => {
+            let made = peers.recover(path, vault.phrase_keys(phrase)?, name, "mac")?
+            Enclave.keep(made.own)?
+            wrote(d, made.state)?
+        },
+        .Join { link, name } => {
+            let _ = peers.start_joining(peers.read_link(link)?, name, "mac")?
+            wrote(d, vault.State.new())?
+        },
         .JoinPoll => {
             let s = vault.load()?
-            match sync.join_step(mut s)? {
-                .Waiting => {},
-                .Getting { progress } => tell(d, .Getting { progress }),
-                .Done { done } => {
-                    if done.keys is .Some(keys) { Enclave.keep(keys)? }
-                    tell_state(d, s)?
-                },
-            }
+            if peers.finish_joining(mut s)? is .Some(done) {
+                if done.keys is .Some(keys) { Enclave.keep(keys)? }
+                wrote(d, s)?
+            } else if peers.joining_progress()? is .Some(progress) { tell(d, .Getting { progress }) }
         },
         .Forget => {
             sync.forget()?
             Enclave.forget()?
-            tell_state(d, vault.State.new())?
+            wrote(d, vault.State.new())?
         },
         .Save { id, changes } => {
             let (s, me) = (vault.load()?, need_me()?)
@@ -308,63 +239,43 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let (s, me) = (vault.load()?, need_me()?)
             let keys = keys_for(mut s, me, if purpose == .Edit { "edit $title" } else { "show $title" })?
             let values = opened(s, keys, entry, "")?
-            note_own(d, me, entry, [c.name.clone() for c in values])?
+            note_own(s, me, entry, [c.name.clone() for c in values])?
             tell(d, .Opened { entry: entry.clone(), purpose, values })
         },
         .KeepMade { password } => {
             vault.keep_made(vault.load()?, password)?
             tell(d, .PastMade { all: vault.past_made()? })
         },
-        .Serving => tell(d, .Serving { now: Station.serving()? }),
-        .LookTailscale => tell(d, .Tailscale { look: Station.tailscale() }),
-        .Connect { reach, name } => {
-            let s = vault.load()?
-            connect(d, mut s, need_me()?, reach, name)?
-            tell(d, .Serving { now: Station.serving()? })
-            send(d, mut s, need_me()?)?
-            tell(d, .Connected)
-        },
-        .EndMove { is_back } => {
+        .LookToken { token } => tell(d, .Token { token: token.clone(), found: cloudflare.look(token)? }),
+        .Connect { token, account } => {
             let (s, me) = (vault.load()?, need_me()?)
-            let server = s.twin(me.device) ?? ""
-            let .Some(p) = s.point(server) else { return }
-            if p.was.is_empty() { return }
-            if !is_back && !sync.not_moved(s, p, sync.sign_ins(s, me, server)?).is_empty() { fail vault.problem("Some devices still use the old address") }
-            let (stays, ends) = if is_back { (p.was.clone(), p.url.clone()) } else { (p.url.clone(), p.was.clone()) }
-            s.set_point(keys_for(mut s, me, if is_back { "keep the old address" } else { "turn off the old address" })?, server, stays)?
-            // The others hear of it while both lead here.
-            send(d, mut s, me)?
-            let dropped = try Station.drop(ends)
-            Station.lead(stays)?
-            tell(d, .Serving { now: Station.serving()? })
-            if dropped is .Err(e) { fail e }
+            // First, so that nothing is made when the owner says no.
+            let keys = relay_keys(mut s, me)?
+            let code = std.sys.Fs.read("${folders.assets}/relay.js") catch { std.sys.IoError { .. } => fail vault.problem("The relay's program is missing. Install Inkan again") }
+            let made = cloudflare.make(token, account, code)?
+            for _ in 0..30u64 {
+                if cloudflare.is_there(made.url) { break }
+                pause(2000)
+            }
+            use_relay(d, mut s, keys, peers.Room { url: made.url, room: made.room, key: made.key }, "")?
         },
-        .SignIns => {
+        .SignIn { name } => {
+            let state = vault.new_id()?
+            let title = ""
+            std.enc.push_percent(mut title, name, .Component)
+            tell(d, .SignInAt { url: "$RELAY/connect#$state/${vault.load()?.id}/$title", state })
+        },
+        .UseRelay { room, key, email } => {
             let (s, me) = (vault.load()?, need_me()?)
-            tell(d, .SignIns { all: sync.sign_ins(s, me, s.twin(me.device) ?? "")? })
+            let keys = relay_keys(mut s, me)?
+            use_relay(d, mut s, keys, peers.Room { url: RELAY, room: room.clone(), key: key.clone() }, email)?
         },
-        .NewInvite => tell(d, .Invite { link: sync.new_invite(vault.load()?)? }),
-        .LookInvite { link } => {
-            let (s, me, asked) = (vault.load()?, need_me()?, sync.link_of_invite(link))
-            let to = sync.read_link(asked)?
-            let who = sync.open_join(s, me, to) catch { t => if t.status == 404 { return } else { fail t } }
-            tell_newcomer(d, asked, who)?
+        .NewInvite => {
+            let link = peers.invite()?.text()
+            relay.Lines.poke()
+            tell(d, .Invite { link })
         },
-        .StopServing => {
-            let .Some(now) = Station.serving()? else { return tell(d, .Serving { now: .None }) }
-            let (s, me) = (vault.load()?, need_me()?)
-            if s.twin(me.device) is .Some(server) && s.point(server).is_some() { s.set_point(keys_for(mut s, me, "stop the server on this Mac")?, server, "")? }
-            Station.stop()?
-            // A tunnel is kept for when it is turned on again, because it takes a token to make.
-            if is_tailnet(now.url) { Station.drop(now.url)? }
-            wrote(d, s)?
-            tell(d, .Serving { now: .None })
-        },
-        .Servers => {
-            let s = vault.load()?
-            let me = need_me()?
-            tell(d, .Servers { all: sync.servers(s, me)? })
-        },
+        .AddTerminal => add_terminal(peers.invite(true)?.text())?,
         .PastMade => tell(d, .PastMade { all: vault.past_made()? }),
         .OpenMade { id } => {
             let s = vault.load()?
@@ -372,9 +283,8 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .MadeOpened { id: id.clone(), password: vault.open_made(s, keys, id)? })
         },
         .Activity { before } => {
-            let (s, me) = (vault.load()?, need_me()?)
-            sync.send_seen(s, me)?
-            let (items, has_more) = sync.activity(s, me, sync.Lookup { before })?
+            let s = vault.load()?
+            let (items, has_more) = sync.activity(s, sync.Lookup { before })?
             tell(d, .Activity { items, has_more, is_first: before == 0 })
         },
         .Health => {
@@ -389,7 +299,7 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         .CopyField { entry, title, field } => {
             let (s, me) = (vault.load()?, need_me()?)
             let keys = keys_for(mut s, me, "copy from $title")?
-            note_own(d, me, entry, [field.clone()])?
+            note_own(s, me, entry, [field.clone()])?
             for c in opened(s, keys, entry, field)? { tell(d, .CopyThis { text: if field == "otp" { code_now(c.value).0 } else { c.value.clone() } }) }
         },
         .SetTrashed { id, is_trashed } => {
@@ -416,15 +326,16 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
                 s.set_collection(me, keys, vault.Collection { name: form.title.trim(), devices: form.devices.clone() }, form.members)?
                 wrote(d, s)?
             } else if form.ticket is .Some(t) {
-                sync.edit_session(mut s, me, keys, t, approval.session_reads(s, form.members, t.request.reads)?, form.hours)?
+                peers.edit_session(mut s, me, keys, t, approval.session_reads(s, form.members, t.request.reads)?, form.hours)?
             } else {
                 let .Some(device) = form.devices.get_cloned(0) else { fail vault.problem("Choose a computer") }
                 let p = approval.invite(s, me, device, form.title.trim(), approval.session_reads(s, form.members, [])?, form.hours)?
-                let _ = sync.send_request(mut s, me, p)?
-                sync.approve_request(mut s, me, keys, p.request, form.hours)?
+                peers.ask(s, p)?
+                peers.approve(mut s, me, keys, p.request, form.hours)?
             }
+            relay.Lines.poke()
             tell(d, .AccessSaved { name: form.title.trim() })
-            tell_asks(d, mut s, me)?
+            tell_asks(d, s)?
         },
         .SetAgents { id, title, agents } => {
             // Letting a device read by itself takes the keys of what it may read.
@@ -448,8 +359,8 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             let s = vault.load()?
             let me = need_me()?
             let keys = keys_for(mut s, me, "open $name")?
-            note_own(d, me, id, ["file:$file"])?
-            tell(d, .FileAt { path: keep_open(folder, file, name, sync.read_file(s, me, keys, id, file)?)? })
+            note_own(s, me, id, ["file:$file"])?
+            tell(d, .FileAt { path: keep_open(folders.opened, file, name, sync.read_file(s, keys, id, file)?)? })
         },
         .RemoveField { id, field } => {
             let s = vault.load()?
@@ -458,37 +369,22 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .Requests => {
             let s = vault.load()?
-            tell_asks(d, mut s, need_me()?)?
-        },
-        .OpenRequest { link } => {
-            let s = vault.load()?
-            let me = need_me()?
-            let t = sync.open_request(mut s, me, sync.read_link(link)?)?
-            // What it asks for may be newer than what is here.
-            let _ = sync.run(mut s, me)?
-            tell_state(d, s)?
-            tell_asks(d, mut s, me)?
-            tell(d, .Found { id: t.request.id.clone() })
+            tell_asks(d, s)?
+            tell_guests(d, s)?
         },
         .Answer { ask, hours } => {
-            let me = need_me()?
-            let s = vault.load()?
+            let (s, me) = (vault.load()?, need_me()?)
             let r = ask.ticket.request.clone()
             if r.is_session() || r.want == "expand" { r.reads.retain { x => !ask.omitted.contains(x.entry) } }
-            let keys: Option<vault.Keys> = .None
-            if hours.is_some() {
-                keys = .Some(keys_for(mut s, me, reason_of(ask, hours ?? 0))?)
+            if hours is .Some(n) {
+                peers.approve(mut s, me, keys_for(mut s, me, reason_of(ask, n))?, r, n)?
+                wrote(d, s)?
+            } else {
+                peers.deny(s, me, r)?
+                relay.Lines.poke()
             }
-            tell(d, .Settled { id: r.id.clone(), outcome: if hours.is_some() { .Approved } else { .Denied }, hours: hours ?? 0 })
-            tell(d, .Freed)
-            let done = try { if keys is .Some(k) { sync.approve_request(mut s, me, k, r, hours ?? 0)? } else { sync.deny_request(mut s, me, r)? } }
-            if done is .Err(t) {
-                tell(d, .Unsettled { ask: ask.clone() })
-                fail t
-            }
-            if hours.is_some() { tell_state(d, s)? }
+            tell_asks(d, s)?
             tell(d, .Answered { id: r.id.clone() })
-            tell_asks(d, mut s, me)?
         },
         .OpenWrites { ask } => {
             let s = vault.load()?
@@ -497,31 +393,16 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             tell(d, .Written { id: r.id.clone(), values: written_values(s, keys, r)? })
         },
         .Revoke { ask } => {
-            let me = need_me()?
             let s = vault.load()?
-            let id = ask.id()
-            tell(d, .Settled { id: id.clone(), outcome: .Revoked, hours: 0 })
-            tell(d, .Freed)
-            let done = try sync.revoke_request(mut s, me, id)
-            if done is .Err(t) {
-                tell(d, .Unsettled { ask: ask.clone() })
-                fail t
-            }
-            tell(d, .Answered { id })
-            tell_asks(d, mut s, me)?
+            peers.revoke(s, need_me()?, ask.id())?
+            relay.Lines.poke()
+            tell_asks(d, s)?
         },
-        .OpenJoin { link } => {
-            let s = vault.load()?
-            tell_newcomer(d, link, sync.open_join(s, need_me()?, sync.read_link(link)?)?)?
-        },
-        .Admit { link, name, can_approve } => {
-            let s = vault.load()?
-            let me = need_me()?
-            let keys = keys_for(mut s, me, "add $name")?
+        .Admit { device, name, can_approve } => {
+            let (s, me) = (vault.load()?, need_me()?)
+            peers.admit(mut s, me, keys_for(mut s, me, "add $name")?, device, can_approve)?
+            wrote(d, s)?
             tell(d, .Admitted)
-            tell(d, .Freed)
-            sync.approve_join(mut s, me, keys, sync.read_link(link)?, can_approve)?
-            tell_state(d, s)?
             tell(d, .Said { text: "$name was added" })
         },
         .RemoveDevice { id, name } => {
@@ -529,25 +410,12 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
             s.remove_device(keys_for(mut s, need_me()?, "remove $name")?, id)?
             wrote(d, s)?
         },
-        .Point { id, name, url } => {
-            let to = if url.is_empty() { "" } else { sync.clean_url(url)? }
-            let s = vault.load()?
-            s.set_point(keys_for(mut s, need_me()?, if to.is_empty() { "end $name as a meeting point" } else { "make $name a meeting point" })?, id, to)?
-            wrote(d, s)?
-        },
-        .PutFirst { id, name } => {
-            let s = vault.load()?
-            s.put_first(keys_for(mut s, need_me()?, "use $name first")?, id)?
-            wrote(d, s)?
-        },
-        .Away => tell(d, .Away { devices: sync.away(vault.load()?) }),
         .ChangePhrase { phrase } => {
             let new = vault.phrase_keys(phrase)?
-            let me = need_me()?
-            let s = vault.load()?
-            sync.change_phrase(mut s, me, own_keys(mut s, me, "change the recovery phrase")?, new)?
+            let (s, me) = (vault.load()?, need_me()?)
+            s.change_phrase(me, own_keys(mut s, me, "change the recovery phrase")?, new)?
+            wrote(d, s)?
             tell(d, .PhraseChanged)
-            send(d, mut s, me)?
         },
         .ReadImport { path } => {
             let found = read_import(path)?
@@ -577,14 +445,14 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
         },
         .SaveBackup { path } => {
             let s = vault.load()?
-            let done = sync.save_backup(s, need_me()?, path)?
+            let done = sync.save_backup(s, path)?
             tell(d, .BackedUp { at: sync.last_backup()? })
             tell(d, .Said { text: if done.missing > 0 { "Saved without ${done.missing} files, which could not be fetched" } else { "Saved ${done.entries} entries" } })
         },
         .Weekly { folder: into } => {
             if !into.is_empty() {
                 let s = vault.load()?
-                let _ = sync.save_weekly(s, need_me()?, into)?
+                let _ = sync.save_weekly(s, into)?
             }
             tell(d, .BackedUp { at: sync.last_backup()? })
         },
@@ -613,59 +481,33 @@ priv fn do_job(d: std.sync.Channel<News>, folder: str, job: Job) needs { host.Ff
     }
 }
 
-/// Runs the server on this Mac at an address, and has the vault's devices hear of it. What was set up goes again when
-/// that fails.
-priv fn connect(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me, reach: Reach, name: str) needs { logs.Log, Enclave, Native, Station, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
-    let server = s.twin(me.device) ?? ""
-    let before = match Station.serving()? { .Some(now) => now.url.clone(), .None => "" }
-    let is_move = s.point(server) is .Some(p) && p.url != ONLY_HERE
-    if is_move { let _ = s.movable(server)? }
-    if reach.way != .Tailscale { is_unused(s, server, sync.clean_url(reach.address)?)? }
-    let keys = keys_for(mut s, me, if is_move { "change the address" } else { "connect your devices" })?
-    tell(d, .Connecting { at: 0 })
-    let url = Station.prepare(reach)?
-    try {
-        is_unused(s, server, url)?
-        tell(d, .Connecting { at: 1 })
-        if before.is_empty() {
-            let link = Station.join(Invite { url: sync.point_now(s)?, id: s.id.clone(), name: name.clone() })?
-            if !link.is_empty() { sync.approve_join(mut s, me, keys, sync.read_link(link)?, false)? }
-            server = Station.joined()?
-            let _ = Station.start(url, true)?
-            let _ = sync.run(mut s, me)?
-        } else { Station.lead(url)? }
-        tell(d, .Connecting { at: 2 })
-        Station.reached(url, reach.way != .Own)?
-        if is_move { s.move_point(keys, server, url)? } else { s.set_point(keys, server, url)? }
-    } catch { t => {
-        // Why it failed is what the owner has to know, whether or not this works.
-        undo_connect(before, url) catch { e => logs.Log.error(e.message) }
-        fail t
-    } }
-}
+/// The address of the Inkan relay.
+pub const RELAY: str = "https://relay.inkan.satslab.xyz"
 
-priv fn undo_connect(before: str, url: str) needs { Station } fails { vault.Problem } {
-    if before.is_empty() { Station.stop()? } else { Station.lead(before)? }
-    if url != before { Station.drop(url)? }
-}
+priv fn relay_keys(mut s: vault.State, me: vault.Me) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } { keys_for(mut s, me, if s.relay.is_some() { "change the relay" } else { "connect your devices" })? }
 
-/// Another meeting point's address would be taken from it, and its own is no change.
-priv fn is_unused(s: vault.State, server: str, url: str) fails { vault.Problem } {
-    for p in s.points() {
-        if !p.urls().any({ u => host_of(u) == host_of(url) }) { continue }
-        fail vault.problem(if p.device == server { "This Mac has this address already" } else { "Another meeting point has this address. Choose another" })
+/// Has all devices use a relay, and returns once this Mac does.
+priv fn use_relay(d: std.sync.Channel<News>, mut s: vault.State, keys: vault.Keys, r: peers.Room, account: str) needs { Native, crypto.Crypto, relay.Lines, vault.Log, std.sys.Clock, std.tasks.Tasks } fails { vault.Problem } {
+    peers.use_relay(mut s, keys, r)?
+    vault.Log.set_note(ACCOUNT, account)?
+    wrote(d, s)?
+    for _ in 0..50u64 {
+        if peers.way()? is .Some(w) && w.room == r.room { break }
+        pause(100)
     }
+    tell(d, .Connected)
 }
 
-priv fn tell_newcomer(d: std.sync.Channel<News>, link: str, who: vault.Introduction) needs { Native, crypto.Crypto } fails { vault.Problem } {
-    tell(d, .Newcomer { link: link.clone(), name: who.name.clone(), kind: who.kind.clone(), mark: vault.fingerprint(vault.unbase64(who.sign)?)? })
-}
+priv fn pause(ms: u64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms.to_i64())) ?? () }
 
-/// Starts a vault, and puts its secrets behind Touch ID.
-priv fn make(url: str, code: str, keys: vault.Keys, name: str) -> vault.State needs { Enclave, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
-    let made = sync.create(url, code, keys, name, "mac")?
-    Enclave.keep(made.own)?
-    made.state
+/// Has the `inkan` command, which is this same program, join with a link. It ends once the owner let it in.
+priv fn add_terminal(link: str) needs { std.sys.Process } fails { vault.Problem } {
+    let c = std.sys.command(std.sys.Process.self_path() ?? "")
+    c.args = ["join", link.clone()]
+    let done = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => fail vault.problem("Cannot run inkan") }
+    if done.status is .Code { code: 0 } { return }
+    let lines = done.stderr.trim().lines()
+    fail vault.problem(if lines.is_empty() { "inkan did not join" } else { lines[lines.len() - 1] })
 }
 
 priv fn text_of(c: Change) -> vault.Text { vault.text_of(c.name, c.value, c.kind) }
@@ -679,15 +521,16 @@ priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { 
     s.set_value(me, vault.new_id()?, entry, field, vault.Value { open: .Some("") })?
 }
 
-pub fn tell_asks(d: std.sync.Channel<News>, mut s: vault.State, me: vault.Me) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble } {
-    let found = sync.tickets(mut s, me)?
-    tell(d, .Asked { all: [ask_of(s, t) for t in found] })
+pub fn tell_asks(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } { tell(d, .Asked { all: [ask_of(s, t) for t in peers.tickets(s)?] }) }
+
+priv fn tell_guests(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    tell(d, .Guests { all: [Guest { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), mark: g.mark()? } for g in peers.guests(s)?] })
 }
 
-/// Notes that the owner opened something here, and has it sent.
-priv fn note_own(d: std.sync.Channel<News>, me: vault.Me, entry: str, fields: Vec<str>) needs { Native, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    sync.note_seen(me, [sync.Seen { entry: entry.clone(), at: vault.now(), how: "owner", fields: fields.clone() }])?
-    tell(d, .Unsent)
+/// Notes that the owner opened something here, for the others to see.
+priv fn note_own(s: vault.State, me: vault.Me, entry: str, fields: Vec<str>) needs { crypto.Crypto, relay.Lines, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    sync.note_seen(s, me, [sync.Seen { entry: entry.clone(), at: vault.now(), how: "owner", fields: fields.clone() }])?
+    relay.Lines.poke()
 }
 
 /// The encrypted fields of an entry, or only the one named `field`. Files stay closed.
@@ -704,52 +547,38 @@ priv fn opened(s: vault.State, keys: vault.Keys, entry: str, field: str) -> Vec<
     out
 }
 
-/// Waits for changes at a meeting point and fetches them, until the app ends.
-pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.tasks.Tasks } {
-    let news: u64 = 0
-    // A connection also ends when the Mac sleeps or changes its network, so the first try after that comes at once, and
-    // only when that fails too is the server unreachable.
-    let pause: i64 = 1
-    loop {
-        if std.tasks.scope_cancelled() { return }
-        let heard = try { Option.Some(follow_once(d, news, pause > 1)?) } catch {
-            sync.Trouble { message, status } => {
-                let t = sync.Trouble { message, status }
-                if t.is_removed() { tell(d, .Removed) } else if t.is_offline() && pause > 1 { tell(d, .Online { is_online: false }) }
-                Option<u64>.None
-            },
-            vault.Problem { .. } => Option<u64>.None,
-        }
-        if heard is .Some(n) {
-            // 0 says that there is no vault yet.
-            if n == 0 { std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return } }
-            news = n
-            pause = 1
-            continue
-        }
-        std.tasks.sleep(std.time.seconds(pause)) catch { std.tasks.Cancelled {} => return }
-        pause = if pause == 1 { 5 } else { std.num.min(pause * 2, 60) }
+/// Keeps the vault alike with the other devices until the app ends, and lets others on this Mac reach it.
+pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, logs.Log, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() {
+        follow_one(d) catch { vault.Problem { message } => {
+            logs.Log.error(message)
+            pause(5000)
+        } }
     }
 }
 
-/// One wait. Answers the number of the news it saw, or 0 when there is no vault yet.
-priv fn follow_once(d: std.sync.Channel<News>, news: u64, was_off: bool) -> u64 needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
-    let .Some(me) = sync.me()? else { return 0 }
-    let s = vault.load()?
-    if s.id.is_empty() || sync.is_joining()? { return 0 }
-    // What was written while the connection was gone goes first.
-    if was_off {
-        let _ = sync.run(mut s, me)?
-        sync.mark_synced()?
-        tell(d, .Online { is_online: true })
-        tell_state(d, s)?
+/// Goes on for as long as this Mac is the same device.
+priv fn follow_one(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    // Without a vault there is nothing to do until a job makes or joins one.
+    let .Some(me) = sync.me()? else { let _ = relay.Lines.next(60_000); return }
+    let live = peers.Live.open_door(me, true)?
+    let event = relay.Event.Quiet
+    while sync.me()? is .Some(x) && x.device == me.device {
+        live.take(event)?
+        let (items, letters, standing) = live.take_news()?
+        if items { tell_state(d, live.peer.state)? }
+        if letters {
+            tell_asks(d, live.peer.state)?
+            tell_guests(d, live.peer.state)?
+        }
+        if standing is .Some(now) {
+            let seen: Map<str, i64> = Map.new<str, i64>()
+            for id in live.peer.state.devices.keys() { seen.insert(id.clone(), peers.seen_at(id)?) }
+            tell(d, .Net { now, seen })
+        }
+        event = relay.Lines.next(live.wait_ms())
     }
-    let (has_changed, heard) = sync.wait_changes(mut s, me, news)?
-    sync.mark_synced()?
-    tell(d, .Online { is_online: true })
-    if has_changed { tell_state(d, s)? }
-    if heard != news { tell_asks(d, mut s, me)? }
-    heard
+    live.close()
 }
 
 priv fn read_import(path: str) -> imports.Found needs { host.Ffi, std.sys.Fs } fails { vault.Problem } {
@@ -758,17 +587,11 @@ priv fn read_import(path: str) -> imports.Found needs { host.Ffi, std.sys.Fs } f
     imports.read(files) catch { imports.Unreadable { message } => fail vault.Problem { message } }
 }
 
-priv fn open_backup(mut s: vault.State, path: str) -> sync.Backup needs { Enclave, crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+priv fn open_backup(mut s: vault.State, path: str) -> sync.Backup needs { Enclave, crypto.Crypto, vault.Log, std.sys.Fs, std.sys.Clock } fails { vault.Problem } {
     let keys = keys_for(mut s, need_me()?, "open the backup")?
     let .Some(b) = sync.open_backup(s, path, keys)? else { fail vault.problem("This backup is from another vault. Restore it in Inkan on your iPhone, which asks for its phrase") }
     b
 }
-
-/// An address without its scheme.
-pub fn host_of(url: str) -> str { url.replace("https://", "").replace("http://", "") }
-
-/// Whether an address is in a tailnet.
-pub fn is_tailnet(url: str) -> bool { host_of(url).split(":")[0].ends_with(".ts.net") }
 
 /// The app's bundle, or empty when the program runs on its own.
 pub fn bundle() -> str needs { std.sys.Process } {

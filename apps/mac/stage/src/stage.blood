@@ -1,48 +1,55 @@
-/// The app with a vault, a meeting point and an enclave that are not real.
+/// The app with a vault, a relay, a Cloudflare account and an enclave that are not real.
 ///
-/// `INKAN_STAGE` is `new` for a Mac without a vault, `join` for one beside a vault, `write` for a request to write, `empty` for
-/// a vault without anything, `phrase` for one whose phrase was just changed, `move` for one with more devices whose address can change, and else there are entries and requests. `JOIN` in the script becomes the link of a phone that wants to join. `INKAN_SCRIPT` and
-/// `INKAN_SHOT` drive it: see `drive.blood` of the app.
+/// `INKAN_STAGE` is `new` for a Mac without a vault, `alone` for a vault without a relay, `empty` for one without anything,
+/// `away` when no other device is there, `move` while the relay changes, `full` for an Inkan relay without room, `guest` for a
+/// phone that wants to join, `write` for a request to write, and else there are entries and requests. `LINK` in the script
+/// becomes a link. `INKAN_SCRIPT` and `INKAN_SHOT` drive it: see `drive.blood` of the app.
 namespace stage
 
-priv const URL: str = "https://vault.example.com"
-/// Where the meeting point is when its address changes.
-priv const MOVED: str = "https://oxygen.tailnet.ts.net:7900"
-/// A meeting point that does not answer.
-priv const AWAY: str = "https://neon.example.com"
-priv const CODE: str = "K7QX-M2PD"
 priv const PHRASE: str = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+priv const OWN: str = "https://inkan.mika.workers.dev"
+/// The relay's key, which is not secret here.
+priv const KEY: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-priv fn host_file(home: str) -> str { "$home/point.db" }
+/// A relay where the devices `there` are, and nobody says anything.
+layer Lines(there: Vec<str>): relay.Lines needs { std.sys.Clock, std.tasks.Tasks } {
+    let events: std.sync.Mutex<Vec<relay.Event>> = std.sync.Mutex.new([])
 
-/// The meeting point, which is `sync.Host` over a database of its own.
-layer Point(home: str, me: vault.Introduction): sync.Wire needs { crypto.Crypto, host.Ffi, std.sys.Clock, std.tasks.Tasks } {
-    let desk: std.sync.Mutex<Option<sync.Host>> = std.sync.Mutex.new(.None)
-
-    fn call(url: str, call: str, token: str, sent: [u8], _ms: u64) -> sync.Answer fails { sync.Offline } {
-        if url == AWAY { fail sync.Offline { message: "Cannot reach $url" } }
-        let body = std.text.from_utf8_lossy(sent)
-        // A meeting point holds this back until there is news.
-        for _ in 0..50u64 {
-            let a = answer(desk, home, me, call, token, body) catch { _ => fail sync.Offline { message: "The stage broke" } }
-            if call != "wait" || a.status != 200 { return a }
-            let asked = std.json.decode<sync.Wait>(body) catch { std.json.Bad { .. } => return a }
-            let news = std.json.decode<sync.News>(std.text.from_utf8_lossy(a.body)) catch { std.json.Bad { .. } => return a }
-            if news.has_items || news.news != asked.news { return a }
-            std.tasks.sleep(std.time.millis(100)) ?? ()
+    fn open(line: u64, url: str, _room: str, device: str, _pass: str) {
+        // The room in this program, which stays empty.
+        if url.contains("127.0.0.1") { return }
+        let key = vault.unbase64(KEY) ?? []
+        let room = relay.Room.open(key, 0, Set.new())
+        for i in 0..there.len() { let _ = room.enter(i, there[i], relay.pass_of(key, there[i]), vault.now()) }
+        events.with { mut all =>
+            all.push(.Opened { line })
+            for x in room.enter(1000, device, relay.pass_of(key, device), vault.now()) { if x is .Send { conn, frame } && conn == 1000 { all.push(.Frame { line, data: frame.clone() }) } }
         }
-        answer(desk, home, me, call, token, body) catch { _ => fail sync.Offline { message: "The stage broke" } }
     }
+    fn send(_line: u64, _data: [u8]) {}
+    fn end(_line: u64) {}
+    fn listen(_port: u32) -> bool { false }
+    fn shut(_line: u64, _why: u32) {}
+    fn next(ms: u64) -> relay.Event {
+        for _ in 0..ms / 50 + 1 {
+            let one = events.with { mut all => (try all.remove(0)).ok() }
+            if one is .Some(e) { return e }
+            std.tasks.sleep(std.time.millis(50)) ?? ()
+        }
+        .Quiet
+    }
+    fn poke() { events.with { mut all => all.push(.Poked) } }
 }
 
-priv fn answer(desk: std.sync.Mutex<Option<sync.Host>>, home: str, me: vault.Introduction, call: str, token: str, body: str) -> sync.Answer needs { crypto.Crypto, host.Ffi, std.sys.Clock } fails { sql.Error, vault.Problem } {
-    desk.with { mut held =>
-        provide { host.Sqlite(host_file(home), false), db.Log, db.Desk } {
-            let h = match std.mem.replace<Option<sync.Host>>(mut held, .None) { .Some(h) => h, .None => sync.Host.open(me, "0.0.0", CODE)? }
-            let a = h.handle(call, token, body)
-            held = .Some(h)
-            a
-        }
+/// Cloudflare with one account. A token that begins with `lacks` may only read.
+layer Cloudflare: fetch.Http {
+    fn send(r: fetch.Request) -> fetch.Response fails { fetch.Failure } {
+        let lacks = r.headers.any({ h => h.1.contains("lacks") })
+        let (status, body): (i64, str) = if r.url.contains("accounts?") { (200, "{\"result\":[{\"id\":\"a1\",\"name\":\"Mika\"}]}") }
+            else if r.url.ends_with("/workers/subdomain") { (200, "{\"result\":{\"subdomain\":\"mika\"}}") }
+            else if r.url.contains("no-such-script") { (if lacks { 403 } else { 404 }, "{}") }
+            else { (200, "{\"result\":[]}") }
+        fetch.Response { status, url: r.url.clone(), headers: [], body: std.bytes.of_str(body) }
     }
 }
 
@@ -53,24 +60,6 @@ layer Drawer(home: str): app.Enclave needs { std.sys.Fs } {
     fn forget() fails { vault.Problem } { std.sys.Fs.remove("$home/keys") ?? () }
 }
 
-/// `url` is where the server on this Mac is.
-layer Station(url: str): app.Station {
-    fn domains(_token: str) -> Vec<str> fails { vault.Problem } { ["example.com", "example.org"] }
-    fn use_of(_token: str, address: str) -> tunnel.Use fails { vault.Problem } { if address == "www.example.com" { .Other } else { .Free } }
-    fn start(_url: str, _is_joined: bool) -> app.Started fails { vault.Problem } { app.Started { url: url.clone(), code: CODE } }
-    fn stop() fails { vault.Problem } {}
-    fn resume() fails { vault.Problem } {}
-    fn pause() fails { vault.Problem } {}
-    fn serving() -> Option<app.Serving> fails { vault.Problem } { .Some(app.Serving { url: url.clone(), is_running: true }) }
-    fn join(_to: app.Invite) -> str fails { vault.Problem } { "" }
-    fn joined() -> str fails { vault.Problem } { "" }
-    fn tailscale() -> tailscale.Look { tailscale.Look { stage: .Ready, address: MOVED } }
-    fn prepare(_reach: app.Reach) -> str fails { vault.Problem } { MOVED }
-    fn reached(_url: str, _is_new: bool) fails { vault.Problem } {}
-    fn drop(_url: str) fails { vault.Problem } {}
-    fn lead(_url: str) fails { vault.Problem } {}
-}
-
 priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: Vec<(str, str)>) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let texts: Vec<vault.Text> = [vault.Text { field: "kind", text: kind.clone() }, vault.Text { field: "title", text: title.clone() }]
     for f in fields { texts.push(vault.Text { field: f.0.clone(), text: f.1.clone(), open: if f.0 == "number" { .Some("•••• 4242") } else if f.0 == vault.KEY_FILE { .Some(std.json.encode(keys.note_of(f.1))) } else { .None } }) }
@@ -79,33 +68,67 @@ priv fn entry(mut s: vault.State, me: vault.Me, kind: str, title: str, fields: V
 
 /// Has the machine `it` ask for something, and answers the request. `hours` approves it. With more than one secret it is
 /// a session.
-priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+priv fn ask(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, reads: Vec<approval.Read>, writes: Vec<approval.Write>, command: str, hours: Option<u64>) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let p = approval.ask(s, it, reads, writes, command, "~/Projects/atlas", "")?
     if hours.is_some() || reads.len() > 1 || command.starts_with("inkan otp") {
         p.request.want = if command.starts_with("inkan otp") { approval.CODE } else { "session" }
         p.signed = vault.sign(vault.unbase64(it.sign)?, "request", p.request)?
     }
-    let token = sync.sign_in(URL, it.device, vault.unbase64(it.sign)?)?
-    let _ = sync.call_at<sync.Carried, sync.Empty>(URL, "ask", token, sync.Carried { signed: p.signed })?
-    if hours is .Some(n) { sync.approve_request(mut s, me, keys, p.request, n)? }
+    peers.ask(s, p)?
+    if hours is .Some(n) { peers.approve(mut s, me, keys, p.request, n)? }
+}
+
+/// Another device of the vault.
+priv struct Other { priv me: vault.Me, priv name: str, priv kind: str, priv is_beside: bool = false }
+
+priv fn others(stage: str) -> Vec<Other> needs { crypto.Crypto } fails { vault.Problem } {
+    let all = [Other { me: vault.new_me()?, name: "silicon", kind: "cli" }, Other { me: vault.new_me()?, name: "iPhone", kind: "iphone" }, Other { me: vault.new_me()?, name: "Chrome", kind: "extension", is_beside: true }]
+    if stage == "full" { for name in ["neon", "argon"] { all.push(Other { me: vault.new_me()?, name: name.clone(), kind: "cli" }) } }
+    all
+}
+
+/// Has the devices use a relay, and this Mac learn of it.
+priv fn use_relay(mut s: vault.State, me: vault.Me, keys: vault.Keys, url: str) needs { crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    peers.use_relay(mut s, keys, peers.Room { url: url.clone(), room: vault.new_id()?, key: KEY })?
+    let live = peers.Live.open(me, true)?
+    live.take(.Quiet)?
+    live.close()
+}
+
+/// A phone with a link asks to be let in.
+priv fn knock() needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let link = peers.invite()?
+    let phone = vault.Me { device: link.way.device.clone(), ..vault.new_me()? }
+    let who = vault.introduce(phone, "iPhone", "iphone")?
+    sync.Desk.put("join", who.device, vault.now(), std.json.encode(who))?
 }
 
 /// Fills the vault with what the mockups show.
-priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.sys.Env } fails { sync.Trouble, vault.Problem } {
+priv fn fill(stage: str, all: Vec<Other>) needs { app.Enclave, relay.Lines, sync.Blobs, sync.Desk, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let keys = vault.phrase_keys(PHRASE)?
-    let made = sync.create(URL, CODE, keys, "oxygen", "mac")?
+    let made = peers.create(keys, "oxygen", "mac")?
     app.Enclave.keep(made.own)?
     let s = made.state
-    if (std.sys.Env.var("INKAN_STAGE") ?? "") == "empty" { return }
     let .Some(me) = sync.me()? else { return }
-    if (std.sys.Env.var("INKAN_STAGE") ?? "") == "phrase" {
-        let signer = s.current_keys(me, made.own)?
-        let gone = vault.introduce(vault.new_me()?, "neon", "cli")?
-        s.add_device(signer, gone, false)?
-        s.set_point(signer, gone.device, AWAY)?
-        sync.change_phrase(mut s, me, made.own, vault.phrase_keys(crypto.Crypto.new_phrase() catch { e => fail vault.problem(e.message) })?)?
-        return
+    if stage == "alone" { return }
+    for x in all {
+        if stage == "guest" && x.kind == "iphone" { continue }
+        s.add_device(keys, vault.introduce(x.me, x.name, x.kind)?, x.kind == "iphone", if x.is_beside { me.device } else { "" })?
+        // A real device says by itself what it can do.
+        s.acknowledge(x.me)?
     }
+    use_relay(mut s, me, keys, if stage == "move" { OWN } else { app.RELAY })?
+    if stage == "move" { use_relay(mut s, me, keys, app.RELAY)? }
+    vault.Log.set_note("account", "mika@example.com")?
+    if stage == "guest" { knock()? }
+    if stage != "empty" { entries(mut s, me, keys, all[0].me, stage)? }
+    vault.Log.settle([x.id.clone() for x in vault.Log.unsent(10_000)?])?
+    // Nobody was there since.
+    if stage == "away" { for title in ["Hetzner", "Fastmail"] { let _ = entry(mut s, me, "login", title, [("username", "mika"), ("password", "x")])? } }
+}
+
+/// What is in the vault, and what silicon, which is `it`, asked for.
+priv fn entries(mut s: vault.State, me: vault.Me, keys: vault.Keys, it: vault.Me, stage: str) needs { sync.Blobs, sync.Desk, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let github = entry(mut s, me, "login", "GitHub", [("urls", "github.com"), ("username", "mika@example.com"), ("password", "first"), ("otp", "otpauth://totp/GitHub:mika?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")])?
     s.set(me, github, vault.Text { field: "password", text: "hV7!qRt2mZ-xKw94bE@u" })?
     let _ = entry(mut s, me, "login", "Cloudflare", [("urls", "cloudflare.com"), ("username", "mika@example.com"), ("password", "x")])?
@@ -130,18 +153,17 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     let _ = entry(mut s, me, "login", "Linear", [("urls", "linear.app"), ("username", "mika"), ("password", "password1")])?
     let _ = entry(mut s, me, "login", "Notion", [("urls", "notion.so"), ("username", "mika"), ("password", "password1")])?
     let _ = sync.add_file(mut s, me, github, "recovery-codes.txt", std.bytes.of_str("1234-5678\n"))?
-    let _ = sync.run(mut s, me)?
     let of_all = approval.reads_of(s, token, [])?
     for id in [aws.clone(), github.clone()] { for r in approval.reads_of(s, id, [])? { of_all.push(r.clone()) } }
     s.set_collection(me, keys, vault.Collection { name: "Deploy", devices: [it.device.clone()] }, [token.clone(), aws.clone()])?
     s.set_collection(me, keys, vault.Collection { name: "Local" }, [postgres.clone(), token.clone()])?
     ask(mut s, me, keys, it, of_all, [], "Fleet", .Some(168))?
-    sync.note_seen(me, [
+    sync.note_seen(s, me, [
         sync.Seen { entry: github.clone(), at: vault.now() - 120_000, how: "owner", fields: ["password"] }
         sync.Seen { entry: postgres.clone(), at: vault.now() - 90_000_000, how: "owner", fields: ["value"] }
     ])?
     ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "Fix checkout", .Some(1))?
-    if (std.sys.Env.var("INKAN_STAGE") ?? "") == "write" {
+    if stage == "write" {
         ask(mut s, me, keys, it, [], approval.writes_of(s, github, [vault.Text { field: "password", text: "newer-password" }, vault.Text { field: "urls", text: "github.example" }])?, "inkan set github", .None)?
     } else {
         ask(mut s, me, keys, it, approval.reads_of(s, postgres, [])?, [], "psql", .None)?
@@ -150,55 +172,23 @@ priv fn fill(it: vault.Me) needs { app.Enclave, sync.Blobs, crypto.Crypto, vault
     }
 }
 
-/// Has another device in the vault, which `is_moved` when it can reach the new address.
-priv fn add(home: str, name: str, kind: str, is_moved: bool) needs { host.Ffi, app.Enclave, crypto.Crypto, sync.Wire, std.sys.Clock } fails { sync.Trouble, vault.Problem, sql.Error } {
-    let file = "$home/$name.db"
-    provide { host.Sqlite(file, false) } { db.prepare()? }
-    let link = provide { host.Sqlite(file, false), db.Log } { sync.start_joining(URL, name, kind)? }
-    provide { host.Sqlite(app.database(home), false), db.Log } {
-        let s = vault.load()?
-        let .Some(me) = sync.me()? else { return }
-        sync.approve_join(mut s, me, app.keys_for(mut s, me, "")?, sync.read_link(link)?, false)?
-    }
-    provide { host.Sqlite(file, false), db.Log } {
-        let s = vault.State.new()
-        let _ = sync.finish_joining(mut s)?
-        let .Some(me) = sync.me()? else { return }
-        let _ = sync.run(mut s, me)?
-        if is_moved { let _ = sync.sign_in(MOVED, me.device, vault.unbase64(me.sign)?)? }
-    }
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, logs.None, host.Ffi, host.Http, host.Local.Live, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, native.Ffi, native.Crypto, logs.None, host.Ffi, Cloudflare, host.Local.Live, app.Native, ui.WindowHost, ui.desktop.DesktopSys } {
         let stage = std.sys.Env.var("INKAN_STAGE") ?? ""
         let home = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/inkan-stage-${std.sys.Clock.wall().ns}"
         std.sys.Fs.create_dir_mode(home, 0o700) catch { std.sys.IoError { .. } => return 1 }
         try {
-            let it = vault.new_me()?
-            let machine = vault.introduce(it, if stage == "move" { "oxygen" } else { "silicon" }, "cli")?
-            provide { host.Sqlite(host_file(home), false) } { db.prepare()? }
             provide { host.Sqlite(app.database(home), false) } { db.prepare()? }
-            // Another device's log.
-            let beside = "$home/beside.db"
-            provide { host.Sqlite(beside, false) } { db.prepare()? }
-            provide { Point(home, machine), Drawer(home), Station(if stage == "new" { app.ONLY_HERE } else { URL }), sync.Folder("$home/files") } {
-                let script = std.sys.Env.var("INKAN_SCRIPT") ?? ""
-                if stage != "new" { provide { host.Sqlite(if stage == "join" { beside } else { app.database(home) }, false), db.Log } { fill(it)? } }
-                // A real server says by itself what it can do.
-                if stage == "move" { provide { host.Sqlite(app.database(home), false), db.Log } {
-                    let s = vault.load()?
-                    s.acknowledge(it)?
-                    if sync.me()? is .Some(me) { let _ = sync.run(mut s, me)? }
-                } }
-                if stage == "move" { for d in [("iPhone", "iphone", true), ("silicon", "cli", true), ("neon", "cli", false)] { add(home, d.0, d.1, d.2)? } }
-                if script.contains("JOIN") {
-                    provide { host.Sqlite(beside, false), db.Log } { script = script.replace("JOIN", sync.start_joining(URL, "iPhone", "iphone")?) }
-                }
+            let all = provide { host.Sqlite(app.database(home), false), db.Log } { others(stage)? }
+            let there: Vec<str> = if stage == "away" || stage == "move" { [all[0].me.device.clone()] } else { [x.me.device.clone() for x in all] }
+            if stage == "away" { there = [] }
+            provide { Lines(there), Drawer(home), sync.Folder("$home/files") } {
+                if stage != "new" { provide { host.Sqlite(app.database(home), false), db.Log, db.Desk } { fill(stage, all)? } }
+                let script = (std.sys.Env.var("INKAN_SCRIPT") ?? "").replace("LINK", peers.Link { way: peers.Way { url: app.RELAY, room: vault.new_id()?, device: vault.new_id()?, pass: "pass" }, secret: KEY }.text())
                 app.run(home, "apps/mac/bin/assets", false, app.Driver.of(script, std.sys.Env.var("INKAN_SHOT") ?? ""))
             }
         } catch {
-            vault.Problem { message } | sync.Trouble { message, .. } => {
+            vault.Problem { message } => {
                 std.sys.Stdio.eprintln(message)
                 1
             },

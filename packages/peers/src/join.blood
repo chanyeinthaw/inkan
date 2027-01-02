@@ -119,6 +119,9 @@ pub fn start_joining(l: Link, name: str, kind: str) -> vault.Introduction needs 
 /// Whether this device has a link and not yet the vault.
 pub fn is_joining() -> bool needs { vault.Log } fails { vault.Problem } { joining()?.is_some() }
 
+/// Who this device said it is, until it has the vault.
+pub fn joining_as() -> Option<vault.Introduction> needs { vault.Log } fails { vault.Problem } { match joining()? { .Some(j) => .Some(j.who.clone()), .None => .None } }
+
 priv fn joining() -> Option<Joining> needs { vault.Log } fails { vault.Problem } {
     let text = vault.Log.note("joining")? ?? ""
     if text.is_empty() { .None } else { .Some(vault.read<Joining>(text)?) }
