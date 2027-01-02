@@ -81,6 +81,9 @@ nonisolated struct Core: Sendable {
     /// Has it connect at once, because somebody looks.
     func wake() async throws { try await run("relay.wake") }
 
+    /// Ends the connection until `wake`, so that the others see that this iPhone is gone.
+    func rest() async throws { try await run("relay.rest") }
+
     /// Frees the place of a device that is not online. It stays in the vault.
     func freePlace(_ id: String) async throws { try await run("relay.free", ["device": id]) }
 

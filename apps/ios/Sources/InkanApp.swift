@@ -55,7 +55,7 @@ private struct Home: View {
             await vault.refresh()
             await vault.run()
         }
-        .onChange(of: scene) { _, now in if now == .active { Task { await vault.pull() } } }
+        .onChange(of: scene) { _, now in Task { if now == .active { await vault.pull() } else if now == .background { await vault.rest() } } }
         .onOpenURL { url in vault.linkAction.run { try vault.open(link: url.absoluteString) } }
     }
 }

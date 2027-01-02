@@ -35,6 +35,8 @@ pub struct Live {
     /// The relay that this program is for others on the same computer.
     priv door: Option<relay.Door> = .None
     priv last_line: u64
+    /// Whether it has no connection on purpose, until somebody looks again.
+    priv is_resting: bool = false
     /// What was told last of how it stands.
     priv told: Option<Standing> = .None
 }
@@ -147,7 +149,7 @@ pub fn Live.wait_ms(l: Live) -> u64 needs { std.sys.Clock } {
     std.num.clamp(until - now, 0i64, IDLE_MS).to_u64()
 }
 
-/// Note that somebody looks at this device now.
+/// Note that somebody looks at this device now, or that nobody does anymore.
 priv const AWAKE: str = "awake"
 
 /// Has the engine connect at once, and not after its pause, because somebody opened the app or asked for news.
@@ -156,9 +158,26 @@ pub fn wake() needs { relay.Lines, vault.Log } fails { vault.Problem } {
     relay.Lines.poke()
 }
 
-priv fn Live.wake_up(mut l: Live) needs { vault.Log } fails { vault.Problem } {
-    if (vault.Log.note(AWAKE)? ?? "").is_empty() { return }
+/// Ends the connections until `wake`, because the system stops the program soon. So the others see at once that it is gone.
+pub fn rest() needs { relay.Lines, vault.Log } fails { vault.Problem } {
+    vault.Log.set_note(AWAKE, "no")?
+    relay.Lines.poke()
+}
+
+priv fn Live.wake_up(mut l: Live) needs { crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let note = vault.Log.note(AWAKE)? ?? ""
+    if note.is_empty() { return }
     vault.Log.set_note(AWAKE, "")?
+    l.is_resting = note == "no"
+    if l.is_resting {
+        for i in 0..l.routes.len() {
+            let line = l.routes[i].line
+            if line == 0 || l.routes[i].is_here { continue }
+            let _ = l.ended(i, 0)?
+            relay.Lines.end(line)
+        }
+        return
+    }
     for i in 0..l.routes.len() { l.routes[i].next_at = 0 }
 }
 
@@ -267,6 +286,7 @@ priv fn Live.flush(mut l: Live) needs { relay.Lines, std.sys.Clock } {
 }
 
 priv fn Live.connect(mut l: Live) needs { relay.Lines, std.sys.Clock } {
+    if l.is_resting { return }
     let now = vault.now()
     for i in 0..l.routes.len() {
         let r = l.routes[i].clone()

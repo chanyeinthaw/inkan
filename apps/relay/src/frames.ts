@@ -16,6 +16,7 @@ export const Why = {
   full: 4005,
   tooFast: 4008,
   badFrame: 4009,
+  silent: 4010,
 } as const
 
 const SEND = 1

@@ -36,8 +36,8 @@ const CAME: u8 = 5;
 /// Where the numbers of connections from others begin, far above those of the program.
 const OTHERS: u64 = 1 << 62;
 
-/// Milliseconds: when a quiet connection is pinged, and when it counts as dead.
-const QUIET: u64 = 30_000;
+/// Milliseconds: how often a connection is pinged, and when a quiet one counts as dead.
+const BEAT: u64 = 30_000;
 const DEAD: u64 = 45_000;
 const MAX_MESSAGE: usize = 4 << 20;
 
@@ -156,7 +156,8 @@ async fn run(line: u64, address: String, protocols: String, orders: mpsc::Unboun
     match timeout(Duration::from_secs(15), opening).await {
         Ok(Ok(socket)) => {
             tell(OPENED, line, &[]);
-            talk(line, socket, pulse, orders).await
+            // The relay sees when it answered a text, and not when it answered a real ping. So it knows who is still there.
+            talk(line, socket, Message::text("ping"), pulse, orders).await
         }
         Ok(Err(why)) => why,
         Err(_) => 0,
@@ -167,8 +168,8 @@ fn config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE))
 }
 
-/// Passes messages both ways until the connection ends, and answers why it did.
-async fn talk<S: AsyncRead + AsyncWrite + Unpin>(line: u64, socket: WebSocketStream<S>, pulse: Arc<Pulse>, mut orders: mpsc::UnboundedReceiver<Message>) -> u32 {
+/// Passes messages both ways until the connection ends, and answers why it did. `ping` is what it pings with.
+async fn talk<S: AsyncRead + AsyncWrite + Unpin>(line: u64, socket: WebSocketStream<S>, ping: Message, pulse: Arc<Pulse>, mut orders: mpsc::UnboundedReceiver<Message>) -> u32 {
     let (mut sink, mut source) = socket.split();
     pulse.heard.store(now(), Relaxed);
 
@@ -205,17 +206,16 @@ async fn talk<S: AsyncRead + AsyncWrite + Unpin>(line: u64, socket: WebSocketStr
         }
     };
     let watching = async {
-        let mut before = 0;
+        let mut pinged_at = 0;
         loop {
             beat.tick().await;
-            let heard = pulse.heard.load(Relaxed);
-            let quiet = now().saturating_sub(heard);
-            if quiet >= DEAD {
+            let now = now();
+            if now.saturating_sub(pulse.heard.load(Relaxed)) >= DEAD {
                 return 0;
             }
-            if quiet >= QUIET && before != heard {
-                before = heard;
-                let _ = pings.send(Message::Ping(Bytes::new()));
+            if now.abs_diff(pinged_at) >= BEAT {
+                pinged_at = now;
+                let _ = pings.send(ping.clone());
             }
         }
     };
@@ -242,7 +242,7 @@ async fn greet(line: u64, stream: TcpStream, orders: mpsc::UnboundedReceiver<Mes
     let watched = Watched { stream, pulse: pulse.clone() };
     let socket = timeout(Duration::from_secs(5), accept_hdr_async_with_config(watched, read, Some(config()))).await.ok()?.ok()?;
     tell(CAME, line, asked.as_bytes());
-    Some(talk(line, socket, pulse, orders).await)
+    Some(talk(line, socket, Message::Ping(Bytes::new()), pulse, orders).await)
 }
 
 /// Listens on `port` of this computer alone, until the program ends.

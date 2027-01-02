@@ -59,6 +59,9 @@ type First = Omit<Kept, 'in'> & Readonly<{ in: ReadonlyArray<string | Place> }>
 const refilled = (member: Member, now: number) =>
   Math.min(Frames.BURST * 1000, member.budget + Math.max(now - member.at, 0))
 
+/** Devices ping every 30 s at least. One that did not for this long is gone, as an app that its iPhone put to sleep. */
+const SILENT_MS = 75_000
+
 const memberOf = (socket: Cloudflare.WebSocket) => socket.deserializeAttachment<Member>()
 
 export default class Room extends Cloudflare.DurableObject<Room>()(
@@ -106,7 +109,11 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       })
 
       /** Takes a device out and tells the others. What it was is forgotten first, so that its end is told once. */
-      const end = Effect.fn(function* (socket: Cloudflare.WebSocket, why: number) {
+      const end = Effect.fn(function* (
+        socket: Cloudflare.WebSocket,
+        why: number,
+        seenAt = Date.now(),
+      ) {
         const member = memberOf(socket)
         socket.serializeAttachment(null)
         yield* socket.close(why, '')
@@ -115,11 +122,27 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           yield* other.socket.send(Frames.left(member.device))
         const { in: inside } = yield* kept
         if (inside.some(place => place.id === member.device))
-          yield* keep({ in: changed(inside, member.device, { seenAt: Date.now() }) })
+          yield* keep({ in: changed(inside, member.device, { seenAt }) })
+      })
+
+      /**
+       * Ends the connections, or those of one device, from which nothing came for too long. Nobody tells a room that
+       * sleeps, so it looks when somebody comes or sends something there.
+       */
+      const sweep = Effect.fn(function* (device?: string) {
+        for (const socket of yield* state.getWebSockets(device)) {
+          const member = memberOf(socket)
+          // Older apps ping in a way that leaves no time here.
+          const pinged = yield* state.getWebSocketAutoResponseTimestamp(socket.ws)
+          if (!member || !pinged) continue
+          const heardAt = Math.max(pinged.getTime(), member.at)
+          if (Date.now() - heardAt > SILENT_MS) yield* end(socket, Frames.Why.silent, heardAt)
+        }
       })
 
       /** Takes the place of a device that is not there. It may come back while there is one. */
       const free = Effect.fn(function* (device: string) {
+        yield* sweep(device)
         const { in: inside } = yield* kept
         const isThere = (yield* state.getWebSockets(device)).some(memberOf)
         if (isThere || !inside.some(place => place.id === device)) return
@@ -139,6 +162,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         }),
         /** For the account's page. */
         places: Effect.fn(function* () {
+          yield* sweep()
           const { in: inside, most } = yield* kept
           const there = new Set(
             (yield* state.getWebSockets()).flatMap(s => memberOf(s)?.device ?? []),
@@ -155,6 +179,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           const [, , room = '', device = ''] = new URL(request.url, 'https://relay').pathname.split(
             '/',
           )
+          yield* sweep()
           const { in: inside, out, most, isClosed } = yield* kept
           const now = Date.now()
           const before = yield* state.getWebSockets(device)
@@ -229,6 +254,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           if (!said) return yield* end(socket, Frames.Why.badFrame)
           if (said.kind === 'send') {
             if (said.to === member.device) return
+            yield* sweep(said.to)
             for (const to of yield* state.getWebSockets(said.to))
               if (memberOf(to)) yield* to.send(Frames.from(member.device, said.data))
             return

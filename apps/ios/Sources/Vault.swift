@@ -138,6 +138,20 @@ final class Vault {
         await refreshRequests()
     }
 
+    /// Says goodbye once the last action reached the others, because iOS stops the app soon after it is put away.
+    func rest() async {
+        let stay = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(stay) }
+        if let last {
+            await last.value
+            try? await Task.sleep(for: .seconds(5))
+        }
+        guard UIApplication.shared.applicationState == .background else { return }
+        try? await core.rest()
+        // The engine does it on its own thread.
+        try? await Task.sleep(for: .seconds(1))
+    }
+
     /// Keeps the vault alike with the other devices, and shows what changed, until the app ends.
     func run() async {
         guard !isRunning else { return }

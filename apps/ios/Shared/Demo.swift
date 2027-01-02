@@ -238,7 +238,7 @@ nonisolated final class Demo: Engine, @unchecked Sendable {
             guests = []
             devices.append(Device(id: Self.guest.device, name: "athena", kind: .mac, fingerprint: "7F2A 91C4", isApprover: input["can_approve"] as? Bool ?? false, isThis: false, seenAt: .now))
         case "device.remove": devices.removeAll { $0.id == id || $0.through == id }
-        case "relay.wake": return try json([String: String]())
+        case "relay.wake", "relay.rest": return try json([String: String]())
         case "relay.sign_in": return try json(SignIn(page: URL(string: "\(Relay.inkan)/connect")!, state: "s1", secret: "c1"))
         case "relay.look":
             let isEnough = text("token").hasPrefix("good")

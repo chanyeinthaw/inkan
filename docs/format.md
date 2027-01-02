@@ -176,7 +176,7 @@ Every frame is a binary message of up to 1 MiB: a byte that says what it is, the
 | `6` taken, most | How many devices have a place, where there are only so many |
 | `7` devices | Those that have one. Follows `6` |
 
-A device may send 500 frames at full speed and then one a second. The relay ends a connection with 4000 when the same device connected again, 4001 for a wrong pass or a closed room, 4003 when the device was shut out, 4005 when all places are taken, 4008 when it sent too fast and 4009 for a frame that no device sends.
+A device may send 500 frames at full speed and then one a second. The relay ends a connection with 4000 when the same device connected again, 4001 for a wrong pass or a closed room, 4003 when the device was shut out, 4005 when all places are taken, 4008 when it sent too fast 4009 for a frame that no device sends, and 4010 when nothing came for 75 seconds. So a device says `ping` as text every 30 seconds, and the relay answers `pong`. It looks for silent ones when a device comes or gets something.
 
 A relay stores for each room the ids of the devices that were shut out. Where places are limited, it also stores of each device that has one its id, kind, fingerprint and when it was there last. Inkan's relay also stores for each account its room, the SHA-256 of the vault's id, the plan and when it was made. An account has one room for one vault.
 
