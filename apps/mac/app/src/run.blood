@@ -226,8 +226,9 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
             if q.side > 0 { let _ = r.with_window(.Setup) { mut sh => s.setup.qr = sh.upload_image(qr_pixels(q), q.side * 8, q.side * 8) } }
             r.invalidate_all()
         }
-        if r.window(.Main) is .Some(info) && info.w != s.width && info.w > 0.0 {
+        if r.window(.Main) is .Some(info) && (info.w != s.width || info.h != s.height) && info.w > 0.0 {
             s.width = info.w
+            s.height = info.h
             r.invalidate_all()
         }
         let now_waiting = waiting(s)

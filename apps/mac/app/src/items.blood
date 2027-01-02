@@ -86,6 +86,8 @@ pub fn title_now(s: App) -> str { entry_title(s.state, s.selected) }
 /// What the `+` makes on a page.
 pub fn kind_of_page(page: Page) -> str { match page { .Cards => "card", .Notes => "note", .Secrets => "secret", .Keys => "key", _ => "login" } }
 
+priv fn kind_icon(kind: str) -> u32 { match kind { "card" => I_CARD, "note" => I_NOTE, "secret" => I_SECRETS, "key" => I_KEY, _ => I_GLOBE } }
+
 pub fn kind_name(kind: str) -> str { match kind { "card" => "Card", "note" => "Note", "secret" => "Secret", "key" => "Key", _ => "Login" } }
 
 /// What the `+` offers where there is a choice.
@@ -209,7 +211,7 @@ pub fn list_column(s: App, mut v: ui.View<Msg>) {
                         framed_field(k, mut v, "search", I_SEARCH, "Search", s.search, 30.0, |move t| .Search { text: t })
                         if s.page != .Trash { list_add(k, mut v, if s.page == .All || s.page == .Secrets { .Menu { name: "new" } } else { .Form { m: .New { kind: kind_of_page(s.page) } } }) }
                     }
-                    if s.menu == "new" { menu(k, mut v, 140.0, [(kind_name(n), false, .Form { m: .New { kind: n.clone() } }) for n in new_kinds(s.page)]) }
+                    if s.menu == "new" { menu(k, mut v, 140.0, [Choice { label: kind_name(n), icon: kind_icon(n), msg: .Form { m: .New { kind: n.clone() } } } for n in new_kinds(s.page)]) }
                 }
                 entry_rows(s, mut v)
             },
@@ -225,6 +227,12 @@ priv fn entry_rows(s: App, mut v: ui.View<Msg>) {
         for item in s.items {
             if !is_on(s.page, item) || !item.words.contains(words) { continue }
             sent_row(s.look, mut v, n, face_in(s, item.id), item.title, item.note, item.id == s.selected, s.unsent.contains(item.id), .Select { id: item.id.clone() })
+            v.on_input_masked(ui.InputMask.of(.Down)) { move event =>
+                match event.kind {
+                    .Down { button, .. } => if button == .Right { .Send(.Context { id: item.id.clone(), x: event.rect.x + event.x, y: event.rect.y + event.y }) } else { .Pass },
+                    _ => .Pass,
+                }
+            }
             n += 1
         }
         if n == 0 && !words.is_empty() { nothing(s.look, mut v, "Nothing found") }

@@ -112,7 +112,7 @@ priv fn cloudflare_draw(s: App, mut v: ui.View<Msg>) {
             line_fill(mut v, "v", u.domain, 13.0, SANS, k.ink)
             icon(mut v, "i", I_SORT, 14.0, k.dim)
         }
-        if s.menu == "domains" { menu(k, mut v, 260.0, [(a.clone(), a == u.domain, .Setup { m: .Domain { name: a.clone() } }) for a in u.domains]) }
+        if s.menu == "domains" { menu(k, mut v, 260.0, [Choice { label: a.clone(), is_on: a == u.domain, msg: .Setup { m: .Domain { name: a.clone() } } } for a in u.domains]) }
         setup_field(s, mut v, "label", false, "Name", "inkan", u.label, |move t| .Setup { m: .Label { text: t } })
         if !u.url.is_empty() {
             let (said, color) = use_said(s)

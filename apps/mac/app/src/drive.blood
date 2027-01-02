@@ -1,6 +1,7 @@
 /// Drives a window with no screen, for checks. `INKAN_SCRIPT` is a list of steps split by `;`:
 ///
 ///   click X Y      press and release at a point
+///   right X Y      press and release the right button there
 ///   hover X Y      move the pointer there
 ///   type TEXT      type into the focused field
 ///   key NAME       enter, tab, escape, backspace, left, right, up, down or one letter; `cmd-` and `shift-` hold those
@@ -37,6 +38,8 @@ priv fn step_events(step: str) -> Vec<Posted> {
     match words[0] {
         "hover" => [Posted { kind: 3, a: x, b: y }],
         "click" => [Posted { kind: 3, a: x, b: y }, Posted { kind: 4, a: x, b: y }, Posted { kind: 5, a: x, b: y }],
+        // The button is in the bits above those of the keys.
+        "right" => [Posted { kind: 3, a: x, b: y }, Posted { kind: 4, mods: 1 << 16, a: x, b: y }, Posted { kind: 5, mods: 1 << 16, a: x, b: y }],
         "type" => [Posted { kind: 7, a: c.to_i32() } for c in step["type ".len()..].chars()],
         "key" => {
             let name = if words.len() > 1 { words[1].clone() } else { "" }

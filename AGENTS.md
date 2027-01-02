@@ -39,4 +39,4 @@
 
 - `icons` holds the icons that all apps share, taken from blob-1. `icons/app` has the app's own icon and its one-colour glyph.
 - `docs/mockups` holds the agreed designs of the iPhone app, Mac app and extension. `python3 docs/mockups/setup.py` and `approvals.py` beside it draw them again.
-- Red is only for the seal and what waits for the owner.
+- Red is only for the seal, what waits for the owner, and what takes something away.

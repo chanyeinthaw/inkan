@@ -129,16 +129,51 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
                     icon(mut v, "i", I_CHEVRON, 14.0, k.dim)
                 }
             }
-            if s.menu == "collections" { menu(k, mut v, 240.0, [(n.clone(), e.collections().any({ c => c.name == n }), .InCollection { name: n.clone() }) for n in collection_names(s)]) }
+            if s.menu == "collections" { menu(k, mut v, 240.0, [Choice { label: n.clone(), is_on: e.collections().any({ c => c.name == n }), msg: .InCollection { name: n.clone() } } for n in collection_names(s)]) }
             if s.menu == "agents" { menu(k, mut v, 240.0, agents_choices(s, e)) }
         }
         files_draw(s, mut v, e)
     }
 }
 
-priv fn actions(is_trashed: bool, id: str) -> Vec<(str, bool, Msg)> {
-    if is_trashed { return [("Put Back", false, .Trash { on: false }), ("Erase", false, .Ask { what: .Erase { id: id.clone() } })] }
-    [("Edit", false, .Form { m: .Edit }), ("Add File", false, .AddFile), ("Move to Trash", false, .Trash { on: true })]
+priv fn actions(is_trashed: bool, id: str) -> Vec<Choice> {
+    if is_trashed {
+        return [
+            Choice { label: "Put Back", icon: I_RESTORE, msg: .Trash { on: false } }
+            Choice { label: "Erase", icon: I_TRASH, is_grave: true, msg: .Ask { what: .Erase { id: id.clone() } } }
+        ]
+    }
+    [
+        Choice { label: "Edit", icon: I_PENCIL, msg: .Form { m: .Edit } }
+        Choice { label: "Add File", icon: I_CLIP, msg: .AddFile }
+        Choice { label: "Move to Trash", icon: I_TRASH, is_grave: true, msg: .Trash { on: true } }
+    ]
+}
+
+/// What a right click on an entry offers, where the pointer is or as near as the window has room.
+pub fn context_menu(s: App, mut v: ui.View<Msg>) {
+    let .Some(e) = s.state.entries.get_view(s.selected) else { return }
+    let lines: Vec<Choice> = []
+    if !e.is_trashed() {
+        let site = e.open("urls").trim()
+        if !site.is_empty() { lines.push(Choice { label: "Open Website", icon: I_GLOBE, msg: .OpenUrl { url: full_url(site.lines()[0]) } }) }
+        if !e.open("username").is_empty() { lines.push(Choice { label: "Copy Username", icon: I_USER, msg: .Copy { text: e.open("username") } }) }
+        for name in [main_field(e.open("kind")), "otp"] {
+            if !name.is_empty() && is_sealed(e, name) { lines.push(Choice { label: "Copy ${field_label(name)}", icon: field_icon(name), msg: .CopyField { field: name.clone() } }) }
+        }
+    }
+    for x in actions(e.is_trashed(), e.id) { lines.push(x.clone()) }
+    let w: f32 = 180.0
+    let h = lines.len().to_f64().to_f32() * 28.0 + 16.0
+    let (x, y) = (std.num.min(s.menu_x, s.width - w - 8.0), std.num.min(s.menu_y, s.height - h - 8.0))
+    v.col("context", ui.Box { w: .Fill, h: .Fill, pad: pad(x, y, 0.0, 0.0) }) { mut v => v.col("at", ui.Box { w: px(w) }) { mut v => menu(s.look, mut v, w, lines) } }
+}
+
+priv fn field_icon(name: str) -> u32 { if name == "otp" { I_CODES } else if name == "number" { I_CARD } else if name == vault.KEY_FILE { I_KEY } else { I_SECRETS } }
+
+priv fn full_url(typed: str) -> str {
+    let url = typed.trim()
+    if url.contains("://") { url.clone() } else { "https://$url" }
 }
 
 /// Whether a field has something in it.
@@ -208,7 +243,7 @@ priv fn sites_draw(k: Look, mut v: ui.View<Msg>, urls: str) {
         for i in 0..lines.len() {
             let url = lines[i].trim().clone()
             v.row_ix(i, ui.Box { w: .Hug, h: px(22.0), align: .Center }) { mut v =>
-                v.on_click(.OpenUrl { url: if url.contains("://") { url.clone() } else { "https://$url" } })
+                v.on_click(.OpenUrl { url: full_url(url) })
                 line(mut v, "t", host_of(url), 13.0, SANS, k.ink)
             }
         }
@@ -271,16 +306,16 @@ pub fn agents_text(s: App, agents: str) -> str {
 }
 
 /// Asking once, or devices that need not ask. Those can be several.
-priv fn agents_choices(s: App, e: vault.Entry) -> Vec<(str, bool, Msg)> {
+priv fn agents_choices(s: App, e: vault.Entry) -> Vec<Choice> {
     let free = vault.unattended(e.open("agents"))
     let reset = if e.collections().any({ c => !c.devices.is_empty() }) { "Clear direct access" } else { "Ask" }
-    let out: Vec<(str, bool, Msg)> = [(reset, free.is_empty(), .Agents { agents: "ask" })]
+    let out = [Choice { label: reset, is_on: free.is_empty(), msg: .Agents { agents: "ask" } }]
     for d in s.state.devices.values() {
         if d.is_removed || d.is_approver { continue }
         let is_free = free.contains(d.id)
         let next = [x.clone() for x in free if x != d.id]
         if !is_free { next.push(d.id.clone()) }
-        out.push(("Unattended on ${d.name}", is_free, .Agents { agents: if next.is_empty() { "ask" } else { "unattended:${std.text.join(next, ",")}" } }))
+        out.push(Choice { label: "Unattended on ${d.name}", is_on: is_free, msg: .Agents { agents: if next.is_empty() { "ask" } else { "unattended:${std.text.join(next, ",")}" } } })
     }
     out
 }

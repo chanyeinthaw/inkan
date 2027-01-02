@@ -73,6 +73,9 @@ pub struct App {
     pub in_history: bool = false
     /// The dropdown that is open, or empty.
     pub menu: str = ""
+    /// Where the menu of a right click is, in the main window.
+    pub menu_x: f32 = 0.0
+    pub menu_y: f32 = 0.0
     pub confirm: Option<Confirm> = .None
     pub caret: Caret = Caret {}
 
@@ -100,6 +103,8 @@ pub struct App {
 
     /// The main window's width, for text that is laid out here.
     pub width: f32 = 980.0
+    /// And its height, which a right click's menu stays inside.
+    pub height: f32 = 620.0
     pub has_window: bool = true
     /// A new version takes over, and the server goes on meanwhile.
     pub is_replaced: bool = false
@@ -150,6 +155,8 @@ pub enum Msg {
     Search { text: str }
     Select { id: str }
     Menu { name: str }
+    /// A right click on an entry, which chooses it too.
+    Context { id: str, x: f32, y: f32 }
     CloseMenus
     CloseWindow
     ClosePop
@@ -486,6 +493,15 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             s.selected = id.clone()
         },
         .Menu { name } => s.menu = if s.menu == name { "" } else { name.clone() },
+        .Context { id, x, y } => {
+            if id != s.selected {
+                leave(mut s)
+                s.selected = id.clone()
+            }
+            s.menu = "entry"
+            s.menu_x = x
+            s.menu_y = y
+        },
         .CloseWindow => {
             s.has_window = false
             s.shown = .None
@@ -646,6 +662,7 @@ priv fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
                 }
                 shortcuts(s, mut v)
                 if !s.menu.is_empty() { close_on_press(mut v) }
+                if s.menu == "entry" { context_menu(s, mut v) }
             },
         }
         if win != .Pop && s.confirm is .Some(what) { confirm_draw(s, mut v, what) }

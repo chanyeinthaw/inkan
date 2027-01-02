@@ -198,17 +198,17 @@ struct EntryPage: View {
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         if entry.isTrashed {
-            Button("Restore") { vault.act { $0.entry(entry.id) { $0.isTrashed = false } } _: { try await $0.untrash(entry.id) } }
-            Button("Erase", role: .destructive) { isErasing = true }
+            Button("Restore", image: ImageResource(name: "line-restore", bundle: .main)) { vault.act { $0.entry(entry.id) { $0.isTrashed = false } } _: { try await $0.untrash(entry.id) } }
+            Button("Erase", image: ImageResource(name: "line-trash", bundle: .main), role: .destructive) { isErasing = true }
         } else {
-            Button("Edit") {
+            Button("Edit", image: ImageResource(name: "line-pencil", bundle: .main)) {
                 action.run {
                     let names = sealed(entry)
                     sheet = .edit(names.isEmpty ? [:] : try await vault.read(entry.id, names, reason: "Edit \(entry.title)"))
                 }
             }
-            Button("Add File") { isImporting = true }
-            Button("Move to Trash", role: .destructive) { vault.act { $0.entry(entry.id) { $0.isTrashed = true } } _: { try await $0.trash(entry.id) } }
+            Button("Add File", image: ImageResource(name: "line-clip", bundle: .main)) { isImporting = true }
+            Button("Move to Trash", image: ImageResource(name: "line-trash", bundle: .main), role: .destructive) { vault.act { $0.entry(entry.id) { $0.isTrashed = true } } _: { try await $0.trash(entry.id) } }
         }
     }
 }
