@@ -28,8 +28,13 @@ pub fn took_asks(mut s: App, move all: Vec<Ask>) needs { logs.Log, ui.desktop.De
         // What was chosen for it stays.
         if a.ticket.outcome == .Waiting && old is .Some(o) { all[i].hours = o.hours; all[i].omitted = o.omitted.clone() }
         if old.is_some() || !s.has_asks || !a.is_waiting(s.now) { continue }
-        // The owner is at the browser on this Mac, so Touch ID shows at once.
-        if is_beside(s, a) { ask_for(mut s, .Answer { ask: a, hours: .Some(0) }) } else if !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
+        // The owner is at the browser on this Mac, so Touch ID shows at once. For a change they see first what it is.
+        let is_near = is_beside(s, a)
+        if is_near && a.ticket.request.want == "read" { ask_for(mut s, .Answer { ask: a, hours: .Some(0) }) } else if is_near && !s.has_pop && !s.setup.is_open {
+            s.has_pop = true
+            s.asking = a.id()
+            s.writes = .None
+        } else if !s.has_pop { raise_alert(a.title, "${a.device}${if a.ticket.request.command.is_empty() { "" } else { " · ${a.ticket.request.command}" }}") }
     }
     s.has_asks = true
     s.asks = all

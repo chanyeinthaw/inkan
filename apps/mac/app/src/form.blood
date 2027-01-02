@@ -22,6 +22,8 @@ pub struct Form {
     pub making: u64 = 0
     pub options: logins.Options = logins.Options {}
     pub is_sliding: bool = false
+    /// Until it is saved nothing more goes in.
+    pub is_saving: bool = false
     pub error: str = ""
 }
 
@@ -115,6 +117,7 @@ pub fn form_edit(mut s: App, values: Vec<Change>) {
 pub fn form_failed(mut s: App, message: str) {
     let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
     f.error = message.clone()
+    f.is_saving = false
     s.form = .Some(f)
 }
 
@@ -155,6 +158,7 @@ pub fn form_update(mut s: App, m: FormMsg, mut _cmds: ui.Cmds<Msg>) needs { std.
         _ => {},
     }
     let .Some(f) = std.mem.replace<Option<Form>>(mut s.form, .None) else { return }
+    if f.is_saving { return s.form = .Some(f) }
     match m {
         .Type { name, text } => {
             set(mut f, name, text)
@@ -244,7 +248,10 @@ priv fn form_save(mut s: App) {
     if f.kind == "key" && (value_of(f.fields, vault.KEY_FILE) ?? "").trim().is_empty() { f.error = "Choose the key file" }
     if (value_of(f.fields, "title") ?? "").trim().is_empty() { f.error = "Give it a name" }
     if !f.error.is_empty() || !changes.is_empty() {
-        if f.error.is_empty() { ask_for(mut s, .Save { id: f.id.clone(), changes }) }
+        if f.error.is_empty() {
+            f.is_saving = true
+            ask_for(mut s, .Save { id: f.id.clone(), changes })
+        }
         s.form = .Some(f)
     }
 }

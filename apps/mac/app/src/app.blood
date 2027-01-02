@@ -149,7 +149,6 @@ pub enum Msg {
     OpenWindow
     Copy { text: str }
     CopySecret { text: str }
-    Clip { text: str }
     Paste
     OpenUrl { url: str }
     Show
@@ -282,7 +281,8 @@ priv fn took(mut s: App, move news: News) needs { logs.Log, ui.desktop.DesktopSy
             if purpose == .Edit { form_edit(mut s, values) } else { s.shown = .Some(Shown { entry: entry.clone(), values: values.clone(), until: s.now + 30_000 }) }
         },
         .CopyThis { text } => s.wishes.push(.CopySecret { text: text.clone() }),
-        .Saved { id } => {
+        // Another form may be open by now.
+        .Saved { id } => if s.form is .Some(f) && f.is_saving {
             s.form = .None
             s.selected = id.clone()
         },
@@ -332,7 +332,7 @@ priv fn failed(mut s: App, place: Place, message: str) {
     match place {
         .Notice => notify(mut s, message),
         .Setup => s.setup.error = message.clone(),
-        .Edit => if s.form is .Some(_) { form_failed(mut s, message) } else { notify(mut s, message) },
+        .Edit => if s.form is .Some(f) && f.is_saving { form_failed(mut s, message) } else { notify(mut s, message) },
         .Join => s.joiner.error = message.clone(),
         .Phrase => s.phrase.error = message.clone(),
         .Quiet => s.settings.is_looking = false,
@@ -413,7 +413,6 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             notify(mut s, "Copied")
         },
         .CopySecret { text } => s.wishes.push(.CopySecret { text: text.clone() }),
-        .Clip { text } => s.wishes.push(.Copy { text: text.clone() }),
         .Paste => s.wishes.push(.Paste),
         .OpenUrl { url } => s.wishes.push(.OpenUrl { url: url.clone() }),
         .Show => if !is_busy(s) { ask_for(mut s, .Open { entry: s.selected.clone(), title: title_now(s), purpose: .Show }) },

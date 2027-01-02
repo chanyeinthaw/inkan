@@ -182,6 +182,9 @@ priv fn tell_state(d: std.sync.Channel<News>, state: vault.State) needs { Native
 /// The secrets of the phrase that counts now, after asking the owner. This Mac keeps its own keys, which lead to them.
 pub fn keys_for(mut s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } { s.current_keys(me, own_keys(mut s, me, reason)?)? }
 
+/// Fails when this Mac cannot keep keys, before there is a vault that only they open.
+priv fn try_keeping() needs { Enclave } fails { vault.Problem } { Enclave.keep(vault.Keys { vault: [], owner: [] })? }
+
 /// This Mac's own keys, after asking the owner. One from before approvers had their own gets them here.
 priv fn own_keys(mut s: vault.State, me: vault.Me, reason: str) -> vault.Keys needs { Enclave, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let keys = Enclave.open(reason)?
@@ -206,16 +209,19 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
             tell(d, .PhraseFits)
         },
         .Create { phrase, name } => {
+            try_keeping()?
             let made = peers.create(vault.phrase_keys(phrase)?, name, "mac")?
             Enclave.keep(made.own)?
             wrote(d, made.state)?
         },
         .Recover { path, phrase, name } => {
+            try_keeping()?
             let made = peers.recover(path, vault.phrase_keys(phrase)?, name, "mac")?
             Enclave.keep(made.own)?
             wrote(d, made.state)?
         },
         .Join { link, name } => {
+            try_keeping()?
             let _ = peers.start_joining(peers.read_link(link)?, name, "mac")?
             wrote(d, vault.State.new())?
         },
@@ -451,7 +457,14 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
         },
         .SaveBackup { path } => {
             let s = vault.load()?
-            let done = sync.save_backup(s, path)?
+            // The panel asked before it takes the place of a file, which stays until the new one is whole.
+            let new = "$path.new"
+            std.sys.Fs.remove(new) ?? ()
+            let done = sync.save_backup(s, new)?
+            std.sys.Fs.rename(new, path) catch { std.sys.IoError { .. } => {
+                std.sys.Fs.remove(new) ?? ()
+                fail vault.problem("Cannot write $path")
+            } }
             tell(d, .BackedUp { at: sync.last_backup()? })
             tell(d, .Said { text: if done.missing > 0 { "Saved without ${done.missing} files, which could not be fetched" } else { "Saved ${done.entries} entries" } })
         },

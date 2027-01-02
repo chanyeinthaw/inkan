@@ -264,8 +264,6 @@ priv fn show(home: str, assets: str, bell: i32, jobs: std.sync.Channel<Job>, new
                 .PickExport => if pick_file() is .Some(path) { ask_for(mut s, .ReadImport { path }) },
                 .PickBackup => if pick_file() is .Some(path) { if s.standing == .Ready { ask_for(mut s, .ReadBackup { path }) } else { s.setup.file = path } },
                 .PickBackupPlace => if pick_place("Inkan ${std.time.format_rfc3339(std.sys.Clock.wall())[0..10]}.inkan") is .Some(path) {
-                    // The panel asked before it takes the place of a file.
-                    std.sys.Fs.remove(path) ?? ()
                     ask_for(mut s, .SaveBackup { path })
                 },
                 .PickBackupFolder => if pick_folder() is .Some(path) {

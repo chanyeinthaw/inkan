@@ -300,7 +300,7 @@ priv fn edit(event: ui.InputEvent, c: Caret, box: Drawn) -> Edit {
     }
 }
 
-/// A box that grows with its text. `change` sends the new text.
+/// A box that grows with its text, which is always a secret. `change` sends the new text.
 pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, width: f32, change: |move str| -> Msg) {
     let k = s.look
     let f = font(SIZE, SANS)
@@ -344,8 +344,8 @@ pub fn area(s: App, mut v: ui.View<Msg>, spec: Area, width: f32, change: |move s
             .Take => .Take,
             .Keep { caret } => .Send(.Typed { caret: caret.clone(), then: [] }),
             .Change { caret } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone())] }),
-            .Cut { caret, text } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone()), .Clip { text: text.clone() }] }),
-            .Copy { text } => .Send(.Clip { text: text.clone() }),
+            .Cut { caret, text } => .Send(.Typed { caret: caret.clone(), then: [change(caret.value.clone()), .CopySecret { text: text.clone() }] }),
+            .Copy { text } => .Send(.CopySecret { text: text.clone() }),
             .Paste => .Send(.Paste),
         }
     }
