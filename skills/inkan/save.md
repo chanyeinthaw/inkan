@@ -10,7 +10,7 @@ inkan insert atlas/postgres --env < .env       # several values of one secret, a
 - Name it `service/what-it-is`, in lowercase with hyphens. Look with `inkan ls` first, because the same name changes what is there.
 - Values that are used together are one secret, such as a host, user and password. Others are separate.
 - Add `--hint` for what it is for and `--format` for what it looks like. Both are public, so never put a part of the value there.
-- A new secret is saved at once. A change waits for approval: `inkan insert atlas/postgres:PGPASSWORD` changes or adds one value.
+- A new secret is saved at once, up to 100 a day on one computer. Above that the owner is asked, so save many with one `inkan insert --json`. A change waits for approval: `inkan insert atlas/postgres:PGPASSWORD` changes or adds one value.
 - After you save a `.env` file, ask before you delete it.
 - `inkan generate NAME --words 5` makes a password of words, for what a person has to type.
 

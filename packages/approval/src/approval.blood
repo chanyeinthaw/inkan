@@ -114,10 +114,15 @@ pub fn ask(s: vault.State, me: vault.Me, reads: Vec<Read>, writes: Vec<Write>, c
     Pending { request, signed, secret: vault.base64(secret) }
 }
 
+/// Fails when no approver knows what `name` in `vault.CAN` is about.
+priv fn need_approver(s: vault.State, name: str) fails { vault.Problem } {
+    let cannot = s.cannot(name)
+    if !s.devices.values().any({ d => !d.is_removed && d.is_approver && !cannot.contains(d.id) }) { fail vault.problem("Update Inkan on your iPhone or Mac first") }
+}
+
 /// Asks for the one-time code that `read` makes. The approver makes it, so that its secret stays there.
 pub fn ask_code(s: vault.State, me: vault.Me, read: Read, command: str, folder: str) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
-    let cannot = s.cannot("codes")
-    if !s.devices.values().any({ d => !d.is_removed && d.is_approver && !cannot.contains(d.id) }) { fail vault.problem("Update Inkan on your iPhone or Mac first") }
+    need_approver(s, "codes")?
     let p = ask(s, me, [read.clone()], [], command, folder, "")?
     p.request.want = CODE
     p.signed = vault.sign(vault.unbase64(me.sign)?, "request", p.request)?

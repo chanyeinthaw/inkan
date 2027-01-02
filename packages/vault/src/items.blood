@@ -51,8 +51,8 @@ pub enum Body {
 }
 
 /// What this version can do that others may have to know. `carry` is to keep a `Newer` item, and `keys` to show an entry of the
-/// kind `key`, and `codes` to ask for a code alone. A name is never used again for something else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
-pub const CAN: [str; 3] = ["carry", "keys", "codes"]
+/// kind `key`, `codes` to ask for a code alone, and `adds` to ask to add many entries. A name is never used again for something else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
+pub const CAN: [str; 4] = ["carry", "keys", "codes", "adds"]
 
 /// What a field holds: text that anyone with the log can read, encrypted text, or both.
 @derive(std.Json)

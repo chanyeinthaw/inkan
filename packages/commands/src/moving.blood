@@ -7,7 +7,7 @@ priv fn ask_yes(question: str) -> bool needs { std.os.Libc, std.sys.Stdio } fail
 }
 
 /// `inkan import FILE`
-priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+priv fn import(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let file = w.need(0, "the file that the other program exported")?
     let bytes = std.sys.Fs.read(file) catch { _ => fail failure("Cannot read $file") }
     let files = host.files_in(file, bytes) catch { e => fail failure("$file is damaged") }
@@ -24,6 +24,7 @@ priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi
         if !std.sys.Stdio.is_tty(0) { fail failure("Add --yes to import them") }
         if !ask_yes("Import $total?")? { return }
     }
+    need_room(mut h, dir, total, args)?
     let is_terminal = std.sys.Stdio.is_tty(2)
     for i in 0..total {
         let _ = imports.add(mut h.s, h.me, plan.fresh[i], found.app)?

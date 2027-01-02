@@ -15,6 +15,8 @@ pub enum Act {
     Remove { device: str }
     /// Makes a session end `hours` from now. `title` is its name, which has to be right.
     Extend { session: str, title: str, hours: u64 }
+    /// Lets the device add so many entries at once, which it does itself after the answer.
+    Add { count: u64 }
 }
 
 /// What a request does, in words that come from the vault and not from the device that asks. `is_grave` marks what
@@ -34,8 +36,14 @@ pub fn ask_to(s: vault.State, me: vault.Me, acts: Vec<Act>, command: str, folder
     p
 }
 
+/// Asks to add more entries than a device may by itself.
+pub fn ask_to_add(s: vault.State, me: vault.Me, count: u64, command: str, folder: str) -> Pending needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    need_approver(s, "adds")?
+    ask_to(s, me, [.Add { count }], command, folder)?
+}
+
 priv fn Act.kind(a: Act) -> str {
-    match a { .Restore { .. } => "restore", .Erase { .. } => "erase", .Collect { .. } => "collect", .Allow { .. } => "allow", .Remove { .. } => "remove", .Extend { .. } => "extend" }
+    match a { .Restore { .. } => "restore", .Erase { .. } => "erase", .Collect { .. } => "collect", .Allow { .. } => "allow", .Remove { .. } => "remove", .Extend { .. } => "extend", .Add { .. } => "add" }
 }
 
 /// The entry that it is about, or nothing.
@@ -56,6 +64,7 @@ priv fn Act.is_whole(a: Act) -> bool {
         .Allow { device, entry, collection, .. } => vault.is_id(device) && if entry.is_empty() { is_name(collection) } else { vault.is_id(entry) && collection.is_empty() },
         .Remove { device } => vault.is_id(device),
         .Extend { session, title, hours } => vault.is_id(session) && is_name(title) && hours > 0 && hours <= MAX_HOURS,
+        .Add { count } => count > 0,
     }
 }
 
@@ -63,7 +72,7 @@ priv fn Act.is_whole(a: Act) -> bool {
 priv fn are_plain(acts: Vec<Act>) -> bool {
     if acts.is_empty() || acts.len() > MOST_ACTS { return false }
     let kind = acts[0].kind()
-    if (kind == "remove" || kind == "extend") && acts.len() > 1 { return false }
+    if (kind == "remove" || kind == "extend" || kind == "add") && acts.len() > 1 { return false }
     acts.all({ a => a.kind() == kind && a.is_whole() })
 }
 
@@ -127,10 +136,11 @@ pub fn Request.told(r: Request, s: vault.State) -> Option<Told> {
         },
         .Remove { device } => Told { title: "Remove ${device_in(s, device)} from the vault", lines: [x.name.clone() for x in s.devices.values() if x.through == device && !x.is_removed], verb: "Remove Device", is_grave: true },
         .Extend { title, hours, .. } => Told { title: "Make ${shown(title)} longer", lines: ["Ends $hours ${if hours == 1 { "hour" } else { "hours" }} from now"], verb: "Extend" },
+        .Add { count } => Told { title: "Add ${counted(count)}", lines: ["A computer asks for more than 100 in a day"], verb: "Add" },
     })
 }
 
-/// Does what changes the vault itself. `Extend` is done in `peers`.
+/// Does what changes the vault itself. `Extend` is done in `peers`, and `Add` by the device that asks.
 pub fn Act.apply(a: Act, mut s: vault.State, me: vault.Me, keys: vault.Keys) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     match a {
         .Restore { entry, field, version } => s.restore(me, entry, field, version)?,
@@ -163,6 +173,6 @@ pub fn Act.apply(a: Act, mut s: vault.State, me: vault.Me, keys: vault.Keys) nee
             if device == me.device || (s.devices.get_view(me.device) is .Some(mine) && mine.through == device) { fail vault.problem("Use another device to remove this one") }
             s.remove_device(keys, device)?
         },
-        .Extend { .. } => {},
+        .Extend { .. } | .Add { .. } => {},
     }
 }

@@ -118,6 +118,7 @@ priv fn insert_many(mut h: Here, args: Vec<str>, dir: str) needs { crypto.Crypto
         new.push((x.name.clone(), kind, [vault.Text { field: t.field.clone(), text: t.text.clone(), open: t.open.clone() } for t in texts if !t.text.is_empty()]))
     }
     refuse_input(wrong, true)?
+    need_room(mut h, dir, new.len(), args)?
     for n in new {
         let texts: Vec<vault.Text> = [vault.Text { field: t.field.clone(), text: t.text.clone(), open: t.open.clone() } for t in n.2]
         if !texts.any({ t => t.field == "title" }) { texts.push(vault.Text { field: "title", text: n.0.clone() }) }

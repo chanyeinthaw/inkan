@@ -135,3 +135,18 @@ priv fn wait_answer(mut h: Here, dir: str, r: approval.Request, since: u64) -> a
         }
     }
 }
+
+/// How many entries a computer may add in a day by itself. What is added stays in the log of every device for good, so a
+/// program that goes on and on has to stop somewhere.
+priv const ADDS: u64 = 100
+priv const DAY_MS: i64 = 86_400_000
+
+/// Asks the owner before `count` more entries are added, if that is more than `ADDS` in a day.
+priv fn need_room(mut h: Here, dir: str, count: u64, args: Vec<str>) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let since = vault.now() - DAY_MS
+    let added = [e.id.clone() for e in h.s.entries.values() if e.fields.values().any({ f => f.versions.any({ v => v.id == e.id && v.by == h.me.device && v.at > since }) })].len()
+    if count == 0 || added + count <= ADDS { return }
+    let why = purpose(inkan_line(args))
+    let _ = ask_with(mut h, dir, approval.ask_to_add(h.s, h.me, count, why.command, why.folder)?)?
+    h.s = vault.load()?
+}

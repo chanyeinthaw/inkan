@@ -275,7 +275,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.sign)?}\n")?
         },
-        "import" => import(mut h, w, dir)?,
+        "import" => import(mut h, w, args, dir)?,
         "export" => export(mut h, w, args, dir)?,
         _ => {
             let file = w.need(0, "a file to write")?
@@ -448,6 +448,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     texts.push(vault.Text { field: "kind", text: kind })
     texts.push(vault.Text { field: "key", text: name.clone() })
     if !w.has("--title") { texts.push(vault.Text { field: "title", text: name.clone() }) }
+    need_room(mut h, dir, 1, args)?
     let _ = h.s.add(h.me, texts)?
     note("Saved $name")
 }

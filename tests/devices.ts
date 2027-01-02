@@ -216,6 +216,12 @@ const freePort = () =>
 
 // ---- Steps ----
 
+/** As many new entries, for `inkan insert --json`. */
+const manyRows = (count: number, name: string) =>
+  JSON.stringify(
+    Array.from({ length: count }, (_, i) => ({ name: `${name}/${i}`, values: { value: 'v' } })),
+  )
+
 const started = Date.now()
 async function step(name: string, work: () => Promise<void>) {
   await work()
@@ -818,6 +824,18 @@ try {
     assert.equal(made.code, 0, made.err)
     await all()
     assert.match((await readOn(phone, keys, 'json/words')) ?? '', /^(\w+-){4}\w+$/)
+  })
+
+  await step('a computer adds 100 entries in a day, and asks for more', async () => {
+    const asks = inkan('laptop', ['insert', '--json'], { input: manyRows(101, 'no') })
+    const asked = await waiting()
+    assert.equal(asked.told?.title, 'Add 101 entries')
+    await phone.call('request.answer', { id: asked.id, is_approved: false, hours: 0 })
+    assert.notEqual((await asks).code, 0)
+    assert.doesNotMatch((await inkan('laptop', ['ls'])).out, /no\//)
+    await allowed(['insert', '--json'], manyRows(101, 'many'))
+    assert.match((await inkan('laptop', ['ls'])).out, /many\/100/)
+    assert.equal((await allowed(['insert', 'many/more'], 'v')).told?.title, 'Add 1 entry')
   })
 
   await step('the trash, older versions and files work from the command line', async () => {

@@ -16,13 +16,13 @@ Nothing but the log is stored. Every command and every call of an app reads all 
 
 An app's refresh is several actions: `status`, `entries` and `devices`. `inkan find` here includes a sync with a program on the same computer.
 
-**How:** store the folded state beside the log with the place of the last item in it, and apply only the items after that. Apps could also keep it in memory between calls.
+**How:** keep the state in memory in the programs that go on running, the apps and the daemon, with the log's id and the place of the last item in it. `vault.load` then applies only the items after that, and folds all of the log again when the id changed or an item went. Peers keep a state already, but fold all of it again after each change. A command starts anew each time, and could ask the daemon.
 
 **Careful:**
 
-- A wrong state shows wrong data, and nobody would notice. It has to be made again from the log when it does not fit, such as after a new version of Inkan, a changed `log id`, or items that were removed.
-- The state is the same in whichever order items came, and the simulation checks that. It should then also compare the stored state with a fold of the whole log after every move.
-- It holds what the log holds, so it is encrypted to the same degree and needs no other protection.
+- A wrong state shows wrong data, and nobody would notice. `State.settles` puts another item in place of one with the same id, and `Restore` can come before what it brings back: both need the whole log.
+- The state is the same in whichever order items came, and the simulation checks that. It should then also compare the kept state with a fold of the whole log after every move.
+- A state on disk would hold all but the signatures, and has to be written again after each change. So it gains less, and it gets old with a new version of Inkan.
 
 ## One device that keeps what a removed approver signed
 

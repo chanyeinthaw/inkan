@@ -87,6 +87,7 @@ A device keeps an item that it cannot read, and passes it on, when an approver s
 | `carry` | Keeps items that it cannot read |
 | `keys` | Shows entries of the kind `key`. Nobody adds one before all iPhones have it, because an older iPhone app then shows no entry at all |
 | `codes` | Answers a request that wants a `code`. A device asks for one once an approver has it |
+| `adds` | Answers an `act` that asks to `add`. A device asks for one once an approver has it |
 
 A new name is for what an older version would do wrong, and is not used before the devices that have to know it have said it. What concerns encryption, signatures, the phrase, removals or who may write what has no name. It raises the protocol number, which keeps older versions out.
 
@@ -246,7 +247,7 @@ A session answer binds `scope` to the approved field versions. Its expiry is `at
 
 For an invitation the owner signs as `issuer`. The owner locks the session private key to the target device in `delivery` with context `session|<vault>|<request id>|<device>`. The file of a session under 24 hours holds a token for the keeper, which has the session private key in memory. That of a longer one holds the key. Ending a session reaches a device when it is connected. Until then, or until it expires, the session goes on there.
 
-An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last two there is only one. The approver does it from what the vault is then, and after that answers.
+An `act` request, which only a `cli` may send, lists in `acts` what an approver should do. All are of one kind, which `do` names. Of the last three there is only one. The approver does it from what the vault is then, and after that answers.
 
 | `do` | Fields | |
 | --- | --- | --- |
@@ -256,5 +257,6 @@ An `act` request, which only a `cli` may send, lists in `acts` what an approver 
 | `allow` | `device`, `entry`, `collection`, `is_allowed` | Unattended access to one entry, or to a collection when `entry` is empty |
 | `remove` | `device` | Removes a device, but never the approver's own |
 | `extend` | `session`, `title`, `hours` | Makes a session of the same device end `hours` from now |
+| `add` | `count` | Nothing itself: the device then adds `count` entries. `inkan` asks for more than 100 in a day. Nothing checks it elsewhere, so it stops a program that got stuck and not an attacker |
 
 A link to join is `<relay>/i/<room>/<device>#<pass>.<32 random bytes, base64>`, good for 15 minutes. An approver shows it, and it gives the new device its id. That device says `4 || seal(secret, { device, name, kind, sign, box }, "join|<device>")` in the room. The approver shows its fingerprint, which the owner compares with the one on the new device, and answers `5 || seal(secret, { item, host, secrets, room? }, "welcome|<device>")`. `item` is the `genesis` and `host` the approver. One that may approve gets in `secrets` those of the phrase, locked to its `box` with context `secrets|<device>`, and the room's key in `room`. With them it makes its own keys. Everything else comes like to any device.
