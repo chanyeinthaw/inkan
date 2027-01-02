@@ -107,6 +107,10 @@ const sealed = lines.map(() =>
     appearance: none;
     width: clamp(110px, 22vw, 240px);
     height: 100%;
+    /* Safari draws a white handle otherwise. */
+    border: 0;
+    background: none;
+    box-shadow: none;
     cursor: grab;
   }
   input::-webkit-slider-thumb:active {
