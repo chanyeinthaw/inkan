@@ -133,14 +133,22 @@ pub fn away(s: vault.State) -> Vec<str> needs { Wire } {
     if out.len() == all.len() { [] } else { out }
 }
 
+/// How often a connection may break in one call. A device that is put away, or a Mac that wakes now and then, breaks the
+/// same long `wait` again and again.
+priv const BREAKS: u64 = 10
+
 /// A call to the machine at `url`. Every call may be repeated, so a connection that only broke is no failure. A file
 /// takes long, so it is not sent twice.
 priv fn call_url(me: vault.Me, url: str, name: str, body: [u8], ms: u64) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    try_call(me, url, name, body, ms) catch { t => {
-        if t.status != 0 || name.starts_with("file.") { fail t }
-        if (try call_at<Empty, Hello>(url, "status", "", Empty {})).is_err() { fail t }
-        try_call(me, url, name, body, ms)?
-    } }
+    let breaks: u64 = 0
+    loop {
+        return try_call(me, url, name, body, ms) catch { t => {
+            breaks += 1
+            if t.status != 0 || name.starts_with("file.") || breaks > BREAKS { fail t }
+            if (try call_at<Empty, Hello>(url, "status", "", Empty {})).is_err() { fail t }
+            continue
+        } }
+    }
 }
 
 priv fn ask_url<I: std.Json, O: std.Json>(me: vault.Me, url: str, name: str, input: I) -> O needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {

@@ -103,7 +103,7 @@ priv fn cloudflare_draw(s: App, mut v: ui.View<Msg>) {
     let u = s.setup
     row(k, mut v, "token", false) { mut v =>
         v.row("n", ui.Box { w: px(78.0) }) { mut v => line(mut v, "t", "API token", 13.0, SANS, k.ink) }
-        field(k, mut v, "in", "", u.token, SANS, true, |move t| .Setup { m: .Token { text: t } })
+        field(k, mut v, "in", "Paste your token", u.token, SANS, true, |move t| .Setup { m: .Token { text: t } })
         if !u.domains.is_empty() { icon(mut v, "ok", I_CHECK, 15.0, k.ok) }
     }
     if !u.domains.is_empty() {

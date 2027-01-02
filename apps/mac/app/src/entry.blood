@@ -137,7 +137,7 @@ pub fn entry_detail(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn actions(is_trashed: bool, id: str) -> Vec<(str, bool, Msg)> {
-    if is_trashed { return [("Put Back", false, .Trash { on: false }), ("Delete for Good", false, .Ask { what: .Erase { id: id.clone() } })] }
+    if is_trashed { return [("Put Back", false, .Trash { on: false }), ("Erase", false, .Ask { what: .Erase { id: id.clone() } })] }
     [("Edit", false, .Form { m: .Edit }), ("Add File", false, .AddFile), ("Move to Trash", false, .Trash { on: true })]
 }
 

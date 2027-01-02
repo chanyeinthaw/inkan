@@ -59,7 +59,7 @@ struct VaultPlace: View {
                             Button { Task { await vault.pull() } } label: {
                                 HStack(spacing: 8) {
                                     Circle().fill(.orange).frame(width: 7, height: 7)
-                                    Text("No server")
+                                    Text("Server unreachable")
                                     Spacer()
                                     if vault.unsent > 0 { Text("\(vault.unsent) to send").monospacedDigit() }
                                 }

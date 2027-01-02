@@ -701,7 +701,7 @@ priv fn confirm_draw(s: App, mut v: ui.View<Msg>, what: Confirm) {
     let k = s.look
     let (title, yes) = match what {
         .ClearMade => ("Clear the history?", "Clear"),
-        .Erase { id } => ("Delete ${entry_title(s.state, id)} for good?", "Delete"),
+        .Erase { id } => ("Erase ${entry_title(s.state, id)} and its history?", "Erase"),
         .RemovePasskey { .. } => ("Remove this passkey? You cannot sign in with it anymore.", "Remove"),
         .DeleteCollection { name } => ("Delete the collection $name? Its secrets stay.", "Delete"),
         .RemoveDevice { id } => ("Remove ${device_name(s, id)}?", "Remove"),

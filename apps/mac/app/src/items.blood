@@ -125,7 +125,7 @@ priv fn side_item(s: App, mut v: ui.View<Msg>, page: Page, code: u32, name: str,
 priv fn sync_item(s: App, mut v: ui.View<Msg>) {
     let k = s.look
     let n = s.unsent.len()
-    let (color, text) = if !s.is_online { (k.wait, "No server") } else if n > 0 { (k.dim, "Sending") } else { (k.ok, "Synced") }
+    let (color, text) = if !s.is_online { (k.wait, "Unreachable") } else if n > 0 { (k.dim, "Sending") } else { (k.ok, "Synced") }
     let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(k.fill) })
     v.row("sync", ui.Box { style: st, w: .Fill, h: px(28.0), gap: 9.0, align: .Center, pad: pad_xy(9.0, 0.0) }) { mut v =>
         v.on_click(.Sync)

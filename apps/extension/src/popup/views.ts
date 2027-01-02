@@ -57,7 +57,7 @@ const standing = (h: H, view: View) => {
     .attrs({ role: 'status' })
     .class('standing')
     .children(
-      h.span.class('grow').children('No server'),
+      h.span.class('grow').children('Server unreachable'),
       count === 0 ? null : h.span.children(`${count} to send`),
     )
 }
@@ -1200,7 +1200,7 @@ const settingsView = (h: H, model: Model, view: View) => {
           .on('click', Message.Asked({ what: { ask: 'sync', page: '' } }))
           .children(
             h.span.children('Sync now'),
-            h.span.class('v').children(view.is_offline ? 'No server' : 'Synced'),
+            h.span.class('v').children(view.is_offline ? 'Server unreachable' : 'Synced'),
           ),
         view.has_newer ? h.div.class('line').children(h.span.children('Update Inkan')) : null,
       ),
