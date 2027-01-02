@@ -1,0 +1,92 @@
+/// What a device and a relay say to each other. Every frame is one binary WebSocket message: a byte that says what it is,
+/// and then ids of 16 bytes and whatever belongs to it. Numbers are little endian.
+///
+/// | From a device | |
+/// | --- | --- |
+/// | `1` device, bytes | Passes the bytes to that device, or to nobody when it is not there |
+/// | `2` device, proof | Shuts that device out for good. `proof` is `proof_of` |
+///
+/// | From the relay | |
+/// | --- | --- |
+/// | `1` device, bytes | These came from that device |
+/// | `2` devices | The first frame: who else is there |
+/// | `3` device | That device came |
+/// | `4` device | That device left |
+/// | `5` milliseconds | Too fast: wait that long before sending more |
+namespace relay
+
+/// Bytes that a device sends at once, with what is around them.
+pub const MOST_BYTES: u64 = 1024 * 1024
+
+/// Why a relay ends a connection, as a WebSocket close code. Anything else means that the device may try again.
+pub const REPLACED: u32 = 4000
+pub const BAD_PASS: u32 = 4001
+pub const SHUT_OUT: u32 = 4003
+pub const FULL: u32 = 4005
+pub const TOO_FAST: u32 = 4008
+pub const BAD_FRAME: u32 = 4009
+
+pub enum ToRelay { Send { to: str, data: Vec<u8> }, ShutOut { device: str, proof: Vec<u8> }, Bad }
+
+pub enum FromRelay { From { device: str, data: Vec<u8> }, There { devices: Vec<str> }, Came { device: str }, Left { device: str }, Slow { ms: u64 }, Bad }
+
+/// Ids are 16 bytes in lowercase hex everywhere else.
+priv fn id_bytes(id: str) -> Vec<u8> { std.enc.hex_decode_vec(id) ?? Vec.filled(16, 0u8) }
+
+priv fn id_at(frame: [u8], at: u64) -> str { std.enc.hex_str(frame[at..at + 16]) }
+
+priv fn frame(kind: u8, id: str, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(17 + rest.len())
+    out.push(kind)
+    for b in id_bytes(id) { out.push(b) }
+    for b in rest { out.push(b) }
+    out
+}
+
+pub fn send_frame(to: str, data: [u8]) -> Vec<u8> { frame(1, to, data) }
+pub fn shut_out_frame(device: str, proof: [u8]) -> Vec<u8> { frame(2, device, proof) }
+
+pub fn read_to_relay(f: [u8]) -> ToRelay {
+    if f.len() < 17 { return .Bad }
+    match f[0] {
+        1 => .Send { to: id_at(f, 1), data: f[17..f.len()].to_vec() },
+        2 => if f.len() == 49 { .ShutOut { device: id_at(f, 1), proof: f[17..49].to_vec() } } else { .Bad },
+        _ => .Bad,
+    }
+}
+
+priv fn from_frame(device: str, data: [u8]) -> Vec<u8> { frame(1, device, data) }
+priv fn came_frame(device: str) -> Vec<u8> { frame(3, device, []) }
+priv fn left_frame(device: str) -> Vec<u8> { frame(4, device, []) }
+
+priv fn there_frame(devices: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = [2]
+    for d in devices { for b in id_bytes(d) { out.push(b) } }
+    out
+}
+
+priv fn slow_frame(ms: u64) -> Vec<u8> { [5, (ms & 255).to_u8(), ((ms >> 8) & 255).to_u8(), ((ms >> 16) & 255).to_u8(), ((ms >> 24) & 255).to_u8()] }
+
+pub fn read_from_relay(f: [u8]) -> FromRelay {
+    if f.is_empty() { return .Bad }
+    match f[0] {
+        2 => {
+            if f.len() % 16 != 1 { return .Bad }
+            .There { devices: [id_at(f, 1 + i * 16) for i in 0..f.len() / 16] }
+        },
+        5 => if f.len() == 5 { .Slow { ms: f[1].to_u64() + (f[2].to_u64() << 8) + (f[3].to_u64() << 16) + (f[4].to_u64() << 24) } } else { .Bad },
+        _ => {
+            if f.len() < 17 { return .Bad }
+            match f[0] { 1 => .From { device: id_at(f, 1), data: f[17..f.len()].to_vec() }, 3 => .Came { device: id_at(f, 1) }, 4 => .Left { device: id_at(f, 1) }, _ => .Bad }
+        },
+    }
+}
+
+/// What lets one device into a room. Who has the room's key can make one for any device, and a device only has its own.
+pub fn pass_of(key: [u8], device: str) -> str { std.enc.base64_str(std.crypto.hmac_sha256(key, std.bytes.of_str("pass|$device")), .UrlNoPad) }
+
+/// What shows a relay that somebody with the room's key shuts a device out.
+pub fn proof_of(key: [u8], device: str) -> Vec<u8> { std.crypto.hmac_sha256(key, std.bytes.of_str("out|$device")).to_vec() }
+
+/// A relay keeps one secret and no list of rooms: the key of a room follows from it.
+pub fn key_of(secret: [u8], room: str) -> Vec<u8> { std.crypto.hmac_sha256(secret, std.bytes.of_str("room|$room")).to_vec() }

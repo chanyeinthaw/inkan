@@ -1,0 +1,137 @@
+/// What the owner, agents and bad luck do around a relay.
+namespace simulation.peers
+
+pub enum Act {
+    /// Changes a vault on one device, without the network.
+    Vault { act: simulation.devices.Act }
+    Connect { who: u64 }
+    Cut { who: u64, is_unseen: bool }
+    Restart { who: u64 }
+    Look { who: u64 }
+    /// Frames arrive, and a bad relay does something to one of them.
+    Pass { count: u64, trick: Trick, at: u64, seed: u64 }
+    Ask { who: u64, entry: str, field: str, is_write: bool }
+    Answer { who: u64, at: u64, is_yes: bool }
+}
+
+pub fn choose(mut r: std.rand.Rng, g: Stage) -> Act {
+    let n = g.world.people.len()
+    let who = r.below(n)
+    match simulation.weighted(mut r, [30, 6, 3, 1, 2, 44, 8, 8]) {
+        0 => {
+            loop {
+                let act = simulation.devices.choose(mut r, g.world, [])
+                match act {
+                    .Add { .. } | .Edit { .. } | .Trash { .. } | .Restore { .. } | .Erase { .. } | .Allow { .. } | .Skew { .. } | .Remove { .. } | .ChangePhrase { .. } | .Later { .. } | .Forge { .. } | .Wait { .. } => return .Vault { act },
+                    _ => {},
+                }
+            }
+        },
+        1 => .Connect { who },
+        2 => .Cut { who, is_unseen: r.below(3) == 0 },
+        3 => .Restart { who },
+        4 => .Look { who },
+        5 => {
+            let tricks: [Trick; 12] = [.None, .None, .None, .None, .None, .None, .Lose, .Twice, .Change, .Swap, .Again, .Old]
+            .Pass { count: 1 + r.below(90), trick: tricks[r.below(tricks.len())], at: r.below(100000), seed: r.below(1000000) }
+        },
+        6 => {
+            let agents: Vec<u64> = [0, 3, 4]
+            if g.world.entries.is_empty() { return .Connect { who } }
+            .Ask { who: agents[r.below(3)], entry: g.world.entries[r.below(g.world.entries.len())].clone(), field: simulation.devices.FIELDS[r.below(simulation.devices.FIELDS.len())].clone(), is_write: r.below(2) == 0 }
+        },
+        _ => .Answer { who: 1 + r.below(2), at: r.below(100), is_yes: r.below(4) > 0 },
+    }
+}
+
+pub fn describe(a: Act, g: Stage) -> simulation.Move {
+    match a {
+        .Vault { act } => simulation.devices.describe(act, g.world),
+        .Connect { who } => said(g, who, "connects"),
+        .Cut { who, is_unseen } => said(g, who, if is_unseen { "loses its connection, which the relay does not see" } else { "loses its connection" }),
+        .Restart { who } => said(g, who, "restarts"),
+        .Look { who } => said(g, who, "looks"),
+        .Pass { count, trick, .. } => simulation.Move { who: "relay", does: "passes $count frames${if trick == .None { "" } else { ", and does $trick to one" }}" },
+        .Ask { who, entry, field, is_write } => said(g, who, "asks to ${if is_write { "change" } else { "read" }} $field of ${simulation.devices.short(entry)}"),
+        .Answer { who, is_yes, .. } => said(g, who, if is_yes { "approves a request" } else { "denies a request" }),
+    }
+}
+
+priv fn said(g: Stage, who: u64, does: str) -> simulation.Move { simulation.Move { who: g.world.people[who].name.clone(), does: does.clone() } }
+
+pub fn act_on(mut g: Stage, a: Act) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.devices.Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    match a {
+        .Vault { act } => {
+            let done = simulation.devices.act_on(mut g.world, act, g.folder)?
+            if act is .Skew { who, seconds } && (seconds > 80_000 || seconds < 0 - 80_000) { let _ = g.wrong.insert(who) }
+            if act is .Remove { who, device } && done.starts_with("ok: removes") { g.shut_out(who, g.world.people[device].device) }
+            for i in 0..g.world.people.len() { g.look(i)? }
+            done
+        },
+        .Connect { who } => { g.connect(who)?; "ok: connects" },
+        .Cut { who, is_unseen } => { g.cut(who, is_unseen)?; "ok: is cut" },
+        .Restart { who } => { g.restart(who)?; "ok: restarts" },
+        .Look { who } => { g.look(who)?; "ok: looks" },
+        .Pass { count, trick, at, seed } => {
+            let r = std.rand.seeded(seed)
+            let bad = r.below(count)
+            for i in 0..count {
+                let lines = g.busy()
+                if lines.is_empty() { break }
+                g.pass(lines[r.below(lines.len())], if i == bad { trick } else { .None }, at)?
+            }
+            if trick == .None { "ok: passes" } else { "ok: passes, with $trick" }
+        },
+        .Ask { who, entry, field, is_write } => {
+            let done = ask(mut g, who, entry, field, is_write)?
+            g.look(who)?
+            done
+        },
+        .Answer { who, at, is_yes } => {
+            let done = answer(mut g, who, at, is_yes)?
+            g.look(who)?
+            done
+        },
+    }
+}
+
+priv fn ask(mut g: Stage, who: u64, entry: str, field: str, is_write: bool) -> str needs { crypto.Crypto, host.Ffi, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let text = g.world.fresh(if vault.is_open_field(field) { field } else { "value" })
+    simulation.Time.set_skew(g.world.people[who].skew)
+    defer simulation.Time.set_skew(0)
+    try { provide { host.Sqlite("${g.folder}/${g.world.people[who].name}.db", false), db.Log, db.Desk } {
+        let s = vault.load()?
+        let .Some(me) = sync.me()? else { return "ok: is out" }
+        if !s.entries.contains(entry) { return "ok: does not have it yet" }
+        let reads = if is_write { [] } else { approval.reads_of(s, entry, [field.clone()])? }
+        let writes = if is_write { approval.writes_of(s, entry, [vault.Text { field: field.clone(), text }])? } else { [] }
+        if reads.is_empty() && writes.is_empty() { return "ok: nothing to ask for" }
+        let pending = approval.ask(s, me, reads, writes, "sim", "/", "")?
+        peers.ask(s, pending)?
+        g.asked.push(Asked { id: pending.request.id.clone(), who, entry: entry.clone(), field: field.clone(), is_write, pending })
+        "ok: asks"
+    } } catch { vault.Problem { message } => if g.world.people[who].is_removed { "refused: was removed" } else { fail simulation.devices.unexpected(message) }, sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
+}
+
+priv fn answer(mut g: Stage, who: u64, at: u64, is_yes: bool) -> str needs { crypto.Crypto, host.Ffi, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    simulation.Time.set_skew(g.world.people[who].skew)
+    defer simulation.Time.set_skew(0)
+    try { provide { host.Sqlite("${g.folder}/${g.world.people[who].name}.db", false), db.Log, db.Desk } {
+        let s = vault.load()?
+        let .Some(me) = sync.me()? else { return "ok: is out" }
+        if g.world.people[who].is_removed { return "ok: is out" }
+        let waiting = [t.clone() for t in peers.tickets(s)? if t.outcome == .Waiting]
+        if waiting.is_empty() { return "ok: nobody asks" }
+        let r = waiting[at % waiting.len()].request.clone()
+        if !is_yes { peers.deny(s, me, r)?; return "ok: denies" }
+        if !r.is_known(s) { return "ok: does not have it yet" }
+        let keys = g.world.current_keys(who, mut s, me) catch { vault.Problem { message } => if message.contains("connect first") { return "refused: waits for the new phrase" } else { fail vault.Problem { message } } }
+        let before = s.clone()
+        peers.approve(mut s, me, keys, r, 0) catch { vault.Problem { message } => if message.contains("erased") || message.contains("anymore") || message.contains("does not exist") { return "refused: it is gone" } else { fail vault.Problem { message } } }
+        for w in r.writes {
+            let text = r.new_text(s, keys, w)?
+            g.world.note_edit(before, s, w.entry, w.field, text, who)?
+        }
+        "ok: approves"
+    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open") }
+}

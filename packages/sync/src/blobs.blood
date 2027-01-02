@@ -98,7 +98,7 @@ priv fn open_blob(key: [u8], sealed: [u8]) -> Vec<u8> needs { crypto.Crypto } fa
     crypto.Crypto.open(key, sealed, std.bytes.of_str("blob")) catch { crypto.Failure { .. } => fail damaged() }
 }
 
-priv fn blob_id(sealed: [u8]) -> str needs { crypto.Crypto } fails { vault.Problem } {
+pub fn blob_id(sealed: [u8]) -> str needs { crypto.Crypto } fails { vault.Problem } {
     std.enc.hex_str(crypto.Crypto.sha256(sealed) catch { crypto.Failure { message } => fail vault.Problem { message } })
 }
 

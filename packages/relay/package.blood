@@ -1,0 +1,5 @@
+/// A relay: it passes bytes between the devices of a room, and knows nothing of what they mean. No network in here.
+Package {
+    name: "relay"
+    src: "src"
+}

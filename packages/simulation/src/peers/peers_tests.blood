@@ -1,0 +1,38 @@
+namespace simulation.peers
+
+priv fn play(run: simulation.Run, folder: str) -> simulation.Diary needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.devices.Net, simulation.Time, std.sys.Clock } {
+    let diary = simulation.Diary { run }
+    let r = std.rand.seeded(run.seed)
+    let w = simulation.devices.World {
+        people: [
+            simulation.devices.Person { name: "silicon", url: "https://silicon", at: "https://silicon:0" }, simulation.devices.Person { name: "mac", is_approver: true },
+            simulation.devices.Person { name: "phone", is_approver: true }, simulation.devices.Person { name: "box" }, simulation.devices.Person { name: "laptop" },
+        ],
+        erased: Map.new(), later: Map.new()
+    }
+    try {
+        begin(mut w, folder)?
+        let g = Stage.open(w, folder)
+        for i in 0..g.world.people.len() { g.connect(i)? }
+        while diary.goes_on() {
+            let act = choose(mut r, g)
+            diary.starts(simulation.Time.now(), describe(act, g))
+            diary.ends(act_on(mut g, act)?)
+            simulation.Time.set(simulation.Time.now() + 7)
+        }
+        settle(mut g)?
+    } catch { e => diary.breaks(e) }
+    diary
+}
+
+test "peers: whatever a relay does, all devices end up with the same and nothing is lost" {
+    provide { std.sys.Host, host.Ffi, native.Ffi, native.Crypto } {
+        let diaries: Vec<simulation.Diary> = []
+        for run in simulation.runs(1) {
+            let folder = std.r#test.TempDir.with_prefix("inkan-sim")?
+            provide { simulation.Time.Live, simulation.SimClock, simulation.devices.Net.Live } { diaries.push(play(run, folder.path())) }
+            folder.close()?
+        }
+        assert simulation.report("peers", diaries)
+    }
+}

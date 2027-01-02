@@ -1,0 +1,6 @@
+/// Keeping the devices of a vault alike, each with every other one that is there, through a relay that only passes bytes.
+Package {
+    name: "peers"
+    src: "src"
+    deps: [Dep { name: "approval" }, Dep { name: "crypto" }, Dep { name: "relay" }, Dep { name: "sync" }, Dep { name: "vault" }]
+}

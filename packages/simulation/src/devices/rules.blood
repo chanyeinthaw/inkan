@@ -2,7 +2,7 @@
 namespace simulation.devices
 
 /// What a device shows, as text to compare with another's.
-priv fn picture(s: vault.State) -> str {
+pub fn picture(s: vault.State) -> str {
     let lines: Vec<str> = []
     for e in s.entries.values() {
         for name in e.fields.keys() {
@@ -69,7 +69,7 @@ priv fn is_cut_off(w: World, who: u64, folder: str) -> bool needs { host.Ffi } f
 
 /// The owner does again what one phrase said while the other one that was made apart counts: who was removed, and that an
 /// approver's phrase goes on top.
-priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys.Clock } fails { simulation.Broken } {
+pub fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys.Clock } fails { simulation.Broken } {
     for i in [1u64, 2] {
         if w.people[i].is_removed { continue }
         for d in 0..w.people.len() {
@@ -91,7 +91,7 @@ priv fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys
     }
 }
 
-priv fn check(mut w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
+pub fn check(mut w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
     let p = w.people[who].clone()
     // What a device erased before it was removed may never have reached the others.
     for entry in w.erased.keys_view().to_vec() {

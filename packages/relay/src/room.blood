@@ -1,0 +1,102 @@
+/// One room: who is there, and what goes to whom. What runs it owns the connections, which have numbers here.
+namespace relay
+
+/// A device sends this many frames at full speed. They come back at one a second while it is quiet.
+pub const BURST: i64 = 500
+/// How many more it may send after it was told to wait, for what was on its way.
+priv const GRACE: i64 = 100
+
+/// `budget` is in thousandths of a frame, as of `at`.
+priv struct Member { priv conn: u64, priv budget: i64, priv at: i64, priv was_told: bool = false }
+
+pub struct Room {
+    priv key: Vec<u8>
+    /// How many devices may be there at once, or 0 for any number.
+    priv most: u64
+    priv here: std.OrderedMap<str, Member>
+    /// What has to outlive the program: the devices that were shut out.
+    pub out: Set<str>
+}
+
+/// What to do with a connection.
+pub enum Do { Send { conn: u64, frame: Vec<u8> }, End { conn: u64, why: u32 } }
+
+pub fn Room.open(key: [u8], most: u64, out: Set<str>) -> Room { Room { key: key.to_vec(), most, here: std.OrderedMap.new(), out: out.clone() } }
+
+/// Whether a pass is that of the device. A relay can ask this before it wakes the room.
+pub fn is_pass(key: [u8], device: str, pass: str) -> bool { is_same(std.bytes.of_str(pass), std.bytes.of_str(pass_of(key, device))) }
+
+/// Compares in the same time, whatever differs.
+priv fn is_same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let differs: u8 = 0
+    for i in 0..a.len() { differs = differs | (a[i] ^ b[i]) }
+    differs == 0
+}
+
+/// A device came with its pass. `now` is in milliseconds. A newer connection of a device takes the place of the older.
+pub fn Room.enter(mut r: Room, conn: u64, device: str, pass: str, now: i64) -> Vec<Do> {
+    if !is_pass(r.key, device, pass) { return [.End { conn, why: BAD_PASS }] }
+    if r.out.contains(device) { return [.End { conn, why: SHUT_OUT }] }
+    let out: Vec<Do> = []
+    let budget = BURST * 1000
+    if r.here.remove(device) is .Some(old) {
+        out.push(.End { conn: old.conn, why: REPLACED })
+        // Coming back is no way around the limit.
+        budget = old.refilled(now)
+    } else if r.most > 0 && r.here.len() >= r.most { return [.End { conn, why: FULL }] }
+    out.push(.Send { conn, frame: there_frame([d.clone() for d in r.here.keys()]) })
+    // The others hear it also of one that takes its own place, because what was on its way to it is lost.
+    for m in r.here.values() { out.push(.Send { conn: m.conn, frame: came_frame(device) }) }
+    r.here.insert(device.clone(), Member { conn, budget, at: now })
+    out
+}
+
+priv fn Member.refilled(m: Member, now: i64) -> i64 { std.num.min(BURST * 1000, m.budget + std.num.max(now - m.at, 0i64)) }
+
+/// A connection ended. One that was replaced is nobody's anymore.
+pub fn Room.leave(mut r: Room, conn: u64) -> Vec<Do> {
+    let .Some(device) = r.device_of(conn) else { return [] }
+    let _ = r.here.remove(device)
+    [Do.Send { conn: m.conn, frame: left_frame(device) } for m in r.here.values()]
+}
+
+priv fn Room.device_of(r: Room, conn: u64) -> Option<str> {
+    for d in r.here.keys() { if r.here.get_view(d) is .Some(m) && m.conn == conn { return .Some(d.clone()) } }
+    .None
+}
+
+/// A frame from a connection.
+pub fn Room.hear(mut r: Room, conn: u64, f: [u8], now: i64) -> Vec<Do> {
+    let .Some(from) = r.device_of(conn) else { return [] }
+    let .Some(m) = r.here.get_cloned(from) else { return [] }
+    if f.len() > MOST_BYTES { return r.ends(conn, BAD_FRAME) }
+    m.budget = m.refilled(now) - 1000
+    m.at = now
+    if m.budget < 0 - GRACE * 1000 { return r.ends(conn, TOO_FAST) }
+    let out: Vec<Do> = []
+    if m.budget >= 0 { m.was_told = false } else if !m.was_told {
+        m.was_told = true
+        out.push(.Send { conn, frame: slow_frame(10_000) })
+    }
+    r.here.insert(from.clone(), m)
+    match read_to_relay(f) {
+        .Send { to, data } => if r.here.get_view(to) is .Some(x) && to != from { out.push(.Send { conn: x.conn, frame: from_frame(from, data) }) },
+        .ShutOut { device, proof } => {
+            if !is_same(proof, proof_of(r.key, device)) { return r.ends(conn, BAD_FRAME) }
+            let _ = r.out.insert(device.clone())
+            if r.here.get_cloned(device) is .Some(x) { for d in r.ends(x.conn, SHUT_OUT) { out.push(d.clone()) } }
+        },
+        .Bad => return r.ends(conn, BAD_FRAME),
+    }
+    out
+}
+
+priv fn Room.ends(mut r: Room, conn: u64, why: u32) -> Vec<Do> {
+    let out: Vec<Do> = [.End { conn, why }]
+    for d in r.leave(conn) { out.push(d.clone()) }
+    out
+}
+
+/// Who is there now.
+pub fn Room.devices(r: Room) -> Vec<str> { [d.clone() for d in r.here.keys()] }

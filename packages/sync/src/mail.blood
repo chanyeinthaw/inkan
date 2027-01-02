@@ -35,16 +35,19 @@ pub fn hear_from(me: vault.Me, url: str, news: u64, ms: u64) -> u64 needs { cryp
 
 priv fn take_letters(s: vault.State, letters: Vec<Letter>) -> bool needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
     let has_changed = false
-    for l in letters {
-        if !vault.is_time(l.at) { continue }
-        let merged = merge(s, l) catch { vault.Problem { .. } => continue }
-        let .Some((id, text)) = merged else { continue }
-        // One that says nothing new is not passed on again.
-        if Desk.get(l.kind, id)? == .Some(text.clone()) { continue }
-        Desk.put(l.kind, id, l.at, text)?
-        has_changed = has_changed || l.kind != "seen"
-    }
+    for l in letters { if (try take_letter(s, l)) == .Ok(true) { has_changed = has_changed || l.kind != "seen" } }
     has_changed
+}
+
+/// Keeps a letter, put together with what is here. Answers whether it said something new, and fails when it does not
+/// fit, which can change with what this device learns of the vault.
+pub fn take_letter(s: vault.State, l: Letter) -> bool needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
+    if !vault.is_time(l.at) { return false }
+    let .Some((id, text)) = merge(s, l)? else { return false }
+    // One that says nothing new is not passed on again.
+    if Desk.get(l.kind, id)? == .Some(text.clone()) { return false }
+    Desk.put(l.kind, id, l.at, text)?
+    true
 }
 
 /// What a letter and what is here come to, with the id that it has here.

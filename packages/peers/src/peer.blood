@@ -1,0 +1,364 @@
+/// What a device does while it is connected. It takes what happens and answers what to send, without a network in it, so
+/// that every program and the simulation run the same. The database holds all that has to last: a program can end at any
+/// time, and another one on the same machine can write meanwhile.
+namespace peers
+
+/// Something to send through the relay.
+pub struct Out { pub to: str, pub data: Vec<u8> }
+
+/// How many items and letters go at once, and how many bytes of them, which has to fit into a relay's frame.
+priv const PAGE: u64 = 500
+priv const GIVE_BYTES: u64 = 600 * 1024
+priv const PART_BYTES: u64 = 768 * 1024
+/// When a device that does not answer is asked to begin again.
+priv const LATE_MS: i64 = 60_000
+
+/// Another device that is there.
+priv struct Link {
+    priv pair: Pair = Pair {}
+    /// Whether its `Hi` came, and since when something is waited for.
+    priv is_met: bool = false
+    priv since: i64
+    /// How far it is with what this device has, and whether it was given more and did not say so yet.
+    priv have: Place = Place {}
+    priv is_busy: bool = false
+    /// Up to where this device's items and letters were looked through for it, in this connection.
+    priv looked: u64 = 0
+    priv looked_rev: u64 = 0
+    /// Items and letters that it has from elsewhere.
+    priv knows: Set<str> = Set.new()
+    priv knows_letters: Map<str, str> = Map.new()
+    /// What of it this device refused since it said so last.
+    priv refused: Vec<str> = []
+}
+
+/// A file that comes in parts.
+/// `is_next` says that the next part has to be asked for.
+priv struct Coming { priv blob: str, priv from: str, priv bytes: Vec<u8> = [], priv is_next: bool = false, priv since: i64 }
+
+pub struct Peer {
+    pub state: vault.State
+    pub me: vault.Me
+    priv box: Vec<u8>
+    /// Whether it keeps all files, and not only those that it opens.
+    priv keeps_files: bool
+    priv log: str = ""
+    priv last: u64 = 0
+    priv sum: str = ""
+    priv there: Set<str>
+    priv links: Map<str, Link>
+    priv coming: Option<Coming> = .None
+    /// Files that nobody who is there has.
+    priv missed: Set<str>
+    /// Whether the vault, or what is asked and opened, changed since somebody looked.
+    priv has_new_items: bool = false
+    priv has_new_letters: bool = false
+}
+
+pub fn Peer.open(me: vault.Me, keeps_files: bool) -> Peer needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let p = Peer { state: vault.State.new(), me: me.clone(), box: vault.unbase64(me.box)?, keeps_files, there: Set.new(), links: Map.new(), missed: Set.new() }
+    p.read()?
+    p
+}
+
+/// Whether something changed since the last time: the vault, and requests or what was opened.
+pub fn Peer.take_news(mut p: Peer) -> (bool, bool) { (std.mem.replace<bool>(mut p.has_new_items, false), std.mem.replace<bool>(mut p.has_new_letters, false)) }
+
+/// The other devices that are there and know this one.
+pub fn Peer.met(p: Peer) -> Vec<str> { [d.clone() for d in p.links.keys_view() if p.links.get_view(d) is .Some(l) && l.is_met] }
+
+/// Takes in what is in the log now. Answers whether it is another than before.
+priv fn Peer.read(mut p: Peer) -> bool needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let (log, last) = (vault.log_id()?, vault.Log.last()?)
+    if log == p.log && last == p.last { return false }
+    p.state = vault.load()?
+    p.log = log
+    p.last = last
+    p.sum = sum_of(p.state)
+    true
+}
+
+/// The same for the same items, in whichever order they came. Of a version it also says who wrote it, because two approvers
+/// can have written the same one.
+priv fn sum_of(s: vault.State) -> str {
+    let (a, b) = (0u64, 0u64)
+    let marks = [id.clone() for id in s.known.items_view()]
+    for e in s.entries.values() { e.fields.for_each { _, f => for v in f.versions { marks.push("${v.id}|${v.by}") } } }
+    for m in marks {
+        let h = std.crypto.sha256(std.bytes.of_str(m))
+        let (x, y) = (0u64, 0u64)
+        for i in 0..8u64 { x = (x << 8) | h[i].to_u64(); y = (y << 8) | h[8 + i].to_u64() }
+        a = a ^ x
+        b = b ^ y
+    }
+    "${marks.len()}-$a-$b"
+}
+
+/// Another device, unless it is not in the vault or was removed.
+priv fn Peer.device(p: Peer, id: str) -> Option<vault.Device> { match p.state.devices.get_cloned(id) { .Some(d) => if d.is_removed || id == p.me.device { .None } else { .Some(d) }, .None => .None } }
+
+/// Whether a device may pass on what others wrote before they were removed, and keeps requests for those that are away:
+/// the owner's own, and a computer that the owner chose for it.
+pub fn is_trusted(s: vault.State, device: str) -> bool { s.devices.get_view(device) is .Some(d) && !d.is_removed && (d.is_approver || s.point(device).is_some()) }
+
+// ---- What the relay says ----
+
+/// The connection is there, with these devices.
+pub fn Peer.connected(mut p: Peer, devices: Vec<str>) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    p.disconnected()
+    for d in devices { let _ = p.there.insert(d.clone()) }
+    p.look()?
+}
+
+pub fn Peer.disconnected(mut p: Peer) {
+    p.there = Set.new()
+    p.links = Map.new()
+    p.coming = .None
+    p.missed = Set.new()
+}
+
+pub fn Peer.came(mut p: Peer, device: str) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    p.left(device)
+    let _ = p.there.insert(device.clone())
+    p.missed = Set.new()
+    p.look()?
+}
+
+pub fn Peer.left(mut p: Peer, device: str) {
+    let _ = p.there.remove(device)
+    let _ = p.links.remove(device)
+    if p.coming is .Some(c) && c.from == device { p.coming = .None }
+    // What it was going to give to the others may be lost, so they get it from here.
+    for id in p.links.keys_view().to_vec() {
+        let .Some(l) = p.links.remove(id) else { continue }
+        p.links.insert(id.clone(), Link { knows: Set.new(), knows_letters: Map.new(), looked: 0, looked_rev: 0, ..l })
+    }
+}
+
+/// Bytes from a device.
+pub fn Peer.hear(mut p: Peer, from: str, data: [u8]) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let _ = p.read()?
+    let out: Vec<Out> = []
+    if data.is_empty() || !p.there.contains(from) { return out }
+    let .Some(d) = p.device(from) else { return out }
+    let l = p.links.remove(from) ?? Link { since: vault.now() }
+    match data[0] {
+        SHARE => p.take_share(mut l, d, data, mut out)?,
+        AGAIN => if p.begins(from) { p.give_share(mut l, d, [], mut out)? },
+        SEALED => if is_ready(l.pair) {
+            match try open_sealed(mut l.pair, from, p.me.device, data) {
+                .Ok(plain) => p.take_words(mut l, d, plain, mut out)?,
+                // Something was lost, repeated or changed on the way.
+                .Err(_) => p.begin_again(mut l, d, mut out)?,
+            }
+        },
+        _ => {},
+    }
+    p.links.insert(from.clone(), l)
+    for o in p.look()? { out.push(o.clone()) }
+    out
+}
+
+// ---- Meeting ----
+
+/// Of two devices, the one with the lower id gives its share first.
+priv fn Peer.begins(p: Peer, device: str) -> bool { p.me.device < device }
+
+priv fn Peer.give_share(p: Peer, mut l: Link, d: vault.Device, to_what: [u8], mut out: Vec<Out>) needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    let (share, frame) = new_share(d.box, p.me.device, d.id, to_what)?
+    l = Link { pair: Pair { share }, since: vault.now() }
+    out.push(Out { to: d.id.clone(), data: frame })
+}
+
+priv fn Peer.begin_again(p: Peer, mut l: Link, d: vault.Device, mut out: Vec<Out>) needs { crypto.Crypto, std.sys.Clock } fails { vault.Problem } {
+    if p.begins(d.id) { return p.give_share(mut l, d, [], mut out)? }
+    l = Link { since: vault.now() }
+    out.push(Out { to: d.id.clone(), data: [AGAIN] })
+}
+
+priv fn Peer.take_share(mut p: Peer, mut l: Link, d: vault.Device, frame: [u8], mut out: Vec<Out>) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let is_answer = p.begins(d.id)
+    if is_answer && (l.pair.share.is_empty() || is_ready(l.pair)) { return }
+    let theirs = open_share(p.box, frame, d.id, p.me.device, if is_answer { l.pair.share.clone() } else { Vec.new<u8>() }) catch { vault.Problem { .. } => return }
+    if !is_answer { p.give_share(mut l, d, theirs, mut out)? }
+    l.pair.key = joint_key(p.me.device, l.pair.share, d.id, theirs)
+    l.since = vault.now()
+    let refused = [x.id.clone() for x in limbo()? if x.from == d.id]
+    say(p, mut l, d.id, .Hi { protocol: PROTOCOL, log: p.log.clone(), last: p.last, sum: p.sum.clone(), have: place_with(d.id)?, refused }, mut out)?
+}
+
+priv fn say(p: Peer, mut l: Link, to: str, w: Words, mut out: Vec<Out>, bytes: [u8] = []) needs { crypto.Crypto } fails { vault.Problem } {
+    out.push(Out { to: to.clone(), data: seal(mut l.pair, p.me.device, to, pack(w, bytes))? })
+}
+
+// ---- What others say ----
+
+priv fn Peer.take_words(mut p: Peer, mut l: Link, d: vault.Device, plain: [u8], mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (w, bytes) = unpack(plain) catch { vault.Problem { .. } => return }
+    match w {
+        .Hi { protocol, log, last, sum, have, refused } => {
+            if protocol != PROTOCOL { return }
+            l.is_met = true
+            l.is_busy = false
+            let mine = place_with(d.id)?
+            // Two that have the same items do not go through them. Each then counts as being at the end of the other's log.
+            let is_same = sum == p.sum
+            if is_same && (mine.log != log || mine.after != last) { keep_place(d.id, Place { log: log.clone(), after: last, rev: if mine.log == log { mine.rev } else { 0 } })? }
+            p.heard_of(mut l, d, if is_same { Place { log: p.log.clone(), after: p.last, rev: if have.log == p.log { have.rev } else { 0 } } } else { have }, refused)?
+        },
+        .Have { have, refused } => {
+            l.is_busy = false
+            p.heard_of(mut l, d, have, refused)?
+        },
+        .Give { log, from, after, items, rev_from, rev, letters, told } => p.take_gift(mut l, d, Gift { log: log.clone(), from, after, items: items.clone(), rev_from, rev, letters: letters.clone(), told: told.clone() }, mut out)?,
+        .Ask { blob, at } => give_part(p, mut l, d, blob, at, mut out)?,
+        .Part { blob, at, size } => take_part(mut p, d.id, blob, at, size, bytes)?,
+    }
+}
+
+/// Remembers how far another device is, and what it does not take.
+priv fn Peer.heard_of(mut p: Peer, mut l: Link, d: vault.Device, have: Place, refused: Vec<str>) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    // It counts in another log, or in one that this device lost a part of.
+    let is_known = have.log == p.log && have.after <= p.last
+    l.have = Place { log: p.log.clone(), after: if is_known { have.after } else { 0 }, rev: if have.log == p.log { have.rev } else { 0 } }
+    l.looked = l.have.after
+    l.looked_rev = l.have.rev
+    if l.have.after > 0 {
+        let has: Vec<str> = [r.id.clone() for r in vault.Log.unsent(MOST)? if r.place <= l.have.after && !refused.contains(r.id)]
+        if !has.is_empty() { vault.Log.settle(has)? }
+    }
+    if !refused.is_empty() && is_trusted(p.state, d.id) && p.state.drop_strays(p.me, refused)? { p.has_new_items = true }
+}
+
+priv const MOST: u64 = 100_000_000
+
+priv struct Gift { priv log: str, priv from: u64, priv after: u64, priv items: Vec<vault.Signed>, priv rev_from: u64, priv rev: u64, priv letters: Vec<sync.Letter>, priv told: Vec<str> }
+
+priv fn Peer.take_gift(mut p: Peer, mut l: Link, d: vault.Device, g: Gift, mut out: Vec<Out>) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let mine = place_with(d.id)?
+    let here = if mine.log == g.log { mine } else { Place { log: g.log.clone() } }
+    // Only what follows what is here, or begins anew.
+    let fits = (g.from <= here.after || g.from == 0) && (g.rev_from <= here.rev || g.rev_from == 0) && g.after >= g.from && g.after < MOST * 1000 && g.rev >= g.rev_from && vault.is_time(g.rev.to_i64())
+    if fits {
+        let taken = p.state.take(g.items, is_trusted(p.state, d.id))?
+        for signed in g.items {
+            let id = (vault.read_item(signed.text) catch { vault.Problem { .. } => continue }).id
+            let _ = l.knows.insert(mark_of(signed))
+            for other in g.told { if p.links.get_cloned(other) is .Some(x) { let _ = x.knows.insert(mark_of(signed)); p.links.insert(other.clone(), x) } }
+            if taken.refused.contains(id) { keep_in_limbo(Waiting { id: id.clone(), from: d.id.clone(), is_vouched: is_trusted(p.state, d.id), signed: signed.clone() })?; l.refused.push(id) }
+        }
+        if taken.has_changed { p.has_new_items = true }
+        for letter in g.letters {
+            l.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone())
+            for other in g.told { if p.links.get_cloned(other) is .Some(x) { x.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone()); p.links.insert(other.clone(), x) } }
+            p.take_letter(letter)?
+        }
+        here = Place { log: g.log.clone(), after: std.num.max(g.after, here.after), rev: std.num.max(g.rev, here.rev) }
+        if g.from == 0 { here.after = g.after }
+        if g.rev_from == 0 { here.rev = g.rev }
+        keep_place(d.id, here)?
+    }
+    let refused = std.mem.replace<Vec<str>>(mut l.refused, [])
+    say(p, mut l, d.id, .Have { have: here, refused }, mut out)?
+}
+
+/// A request or an opening that does not fit yet waits for what it is about.
+priv fn Peer.take_letter(mut p: Peer, l: sync.Letter) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    if l.kind != "request" && l.kind != "seen" { return }
+    match try sync.take_letter(p.state, l) {
+        .Ok(is_new) => if is_new { p.has_new_letters = true },
+        .Err(_) => sync.Desk.put(LATER, "${l.kind}/${l.id}", vault.now(), std.json.encode(l))?,
+    }
+}
+
+// ---- Looking what there is to do ----
+
+/// What other programs wrote here, devices that were let in, and answers that are late. To be called after something was
+/// written, and every few seconds.
+pub fn Peer.look(mut p: Peer) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let out: Vec<Out> = []
+    if p.read()? { p.has_new_items = true }
+    if retry(mut p)? { let _ = p.read()? }
+    if p.state.acknowledge(p.me)? { let _ = p.read()? }
+    let now = vault.now()
+    for id in p.there.items_view().to_vec() {
+        let .Some(d) = p.device(id) else {
+            let _ = p.links.remove(id)
+            continue
+        }
+        let is_new = !p.links.contains(id)
+        let l = p.links.remove(id) ?? Link { since: now }
+        let is_late = (!l.is_met || l.is_busy) && (now - l.since > LATE_MS || now < l.since)
+        // The other one begins, unless it does not know of this device yet.
+        if is_late || (is_new && p.begins(id)) { p.begin_again(mut l, d, mut out)? } else if l.is_met && !l.is_busy { p.give(mut l, d, mut out)? }
+        p.links.insert(id.clone(), l)
+    }
+    fetch(mut p, mut out)?
+    out
+}
+
+/// Gives a device what it lacks, a page at a time.
+priv fn Peer.give(mut p: Peer, mut l: Link, d: vault.Device, mut out: Vec<Out>) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if l.have.log != p.log {
+        l.have = Place { log: p.log.clone() }
+        l.looked = 0
+        l.looked_rev = 0
+    }
+    let items: Vec<vault.Signed> = []
+    loop {
+        let (page, after, has_more) = page_of(vault.Log.after(l.looked, PAGE)?, l.knows, l.looked)
+        l.looked = after
+        items = page
+        if !items.is_empty() || !has_more { break }
+    }
+    let letters: Vec<sync.Letter> = []
+    // What letters are about comes before them.
+    if l.looked == p.last {
+        let size: u64 = 0
+        loop {
+            let found = sync.Desk.changed(l.looked_rev, PAGE)?
+            for x in found {
+                if size > GIVE_BYTES { break }
+                l.looked_rev = x.rev
+                if !p.is_for(x, d.id)? || l.knows_letters.get_cloned("${x.kind}/${x.id}") == .Some(x.text.clone()) { continue }
+                size += x.text.len()
+                letters.push(x.clone())
+            }
+            if found.len() < PAGE || !letters.is_empty() { break }
+        }
+    }
+    // What it has from elsewhere alone is not worth a message.
+    if items.is_empty() && letters.is_empty() { return }
+    let told = [o.clone() for o in p.links.keys_view() if p.links.get_view(o) is .Some(x) && x.is_met && !x.is_busy]
+    say(p, mut l, d.id, .Give { log: p.log.clone(), from: l.have.after, after: l.looked, items, rev_from: l.have.rev, rev: l.looked_rev, letters, told }, mut out)?
+    l.is_busy = true
+    l.since = vault.now()
+}
+
+/// Tells two items apart that have the same id.
+priv fn mark_of(s: vault.Signed) -> str { s.sig[0..std.num.min(s.sig.len(), 32)].clone() }
+
+/// The items of a page that a device does not know, up to where the page goes, and whether there are more.
+priv fn page_of(rows: Vec<vault.Row>, knows: Set<str>, from: u64) -> (Vec<vault.Signed>, u64, bool) {
+    let (out, after, size) = (Vec.new<vault.Signed>(), from, 0u64)
+    for r in rows {
+        if !knows.contains(mark_of(r.signed)) {
+            size += r.signed.text.len() + r.signed.sig.len()
+            if size > GIVE_BYTES && !out.is_empty() { return (out, after, true) }
+            out.push(r.signed.clone())
+        }
+        after = r.place
+    }
+    (out, after, rows.len() == PAGE)
+}
+
+/// Whether a letter concerns a device. One that is trusted keeps all, and any other gets what is about itself.
+priv fn Peer.is_for(p: Peer, x: sync.Letter, device: str) -> bool fails { vault.Problem } {
+    if x.kind != "request" && x.kind != "seen" { return false }
+    if is_trusted(p.state, device) { return true }
+    if x.kind == "seen" { return false }
+    vault.read<Whose>(vault.read<sync.Asked>(x.text)?.request.text)?.device == device
+}
+
+@derive(std.Json)
+priv struct Whose { priv device: str = "" }

@@ -10,6 +10,7 @@ pub service Desk {
     fn all(kind: str) -> Vec<str> fails { vault.Problem }
     /// Up to `limit` from before `before` whose id starts with `start`, the latest first.
     fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem }
+    fn remove(kind: str, id: str) fails { vault.Problem }
     fn remove_before(kind: str, at: i64) fails { vault.Problem }
     /// Up to `limit` requests, joins and openings that changed after `rev`, in order.
     fn changed(rev: u64, limit: u64) -> Vec<Letter> fails { vault.Problem }

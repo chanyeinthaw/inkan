@@ -1,0 +1,44 @@
+/// What two devices say to each other once they have a key.
+namespace peers
+
+/// Raise it only when an older program would do harm. Devices with another one do not talk.
+pub const PROTOCOL: u64 = 1
+
+/// How far a device is in the log of another one, whose id is `log`, and in its letters.
+@derive(Eq, std.Json)
+pub struct Place { pub log: str = "", pub after: u64 = 0, pub rev: u64 = 0 }
+
+@derive(std.Json)
+@std.Json(tag: "say", rename_all: "lowercase")
+priv enum Words {
+    /// The first thing that each says: what it has, how far it is with the other one, and what it does not take.
+    Hi { protocol: u64, log: str, last: u64, sum: str, have: Place, refused: Vec<str> = [] }
+    /// Items after the place `from` up to `after`, and letters after `rev_from` up to `rev`. `told` are the devices that
+    /// get the same from the sender.
+    Give { log: str, from: u64, after: u64, items: Vec<vault.Signed>, rev_from: u64, rev: u64, letters: Vec<sync.Letter>, told: Vec<str> = [] }
+    /// How far the device is now. Each `Give` gets one, and until then there is no other.
+    Have { have: Place, refused: Vec<str> = [] }
+    /// Asks for a part of a file, and its answer, whose bytes come behind the words. `size` is that of the whole file, or 0
+    /// when it is not there.
+    Ask { blob: str, at: u64 }
+    Part { blob: str, at: u64, size: u64 }
+}
+
+/// `length of the words (4) || words as JSON || bytes`
+priv fn pack(w: Words, bytes: [u8] = []) -> Vec<u8> {
+    let text = std.bytes.of_str(std.json.encode(w))
+    let n = text.len()
+    let out: Vec<u8> = Vec.with_capacity(4 + n + bytes.len())
+    for i in 0..4u64 { out.push(((n >> (i * 8)) & 255).to_u8()) }
+    for b in text { out.push(b) }
+    for b in bytes { out.push(b) }
+    out
+}
+
+priv fn unpack(data: [u8]) -> (Words, Vec<u8>) fails { vault.Problem } {
+    if data.len() < 4 { fail vault.problem("The data is damaged") }
+    let n = data[0].to_u64() + (data[1].to_u64() << 8) + (data[2].to_u64() << 16) + (data[3].to_u64() << 24)
+    if n > data.len() - 4 { fail vault.problem("The data is damaged") }
+    let w = std.json.decode_bytes<Words>(data[4..4 + n]) catch { _ => fail vault.problem("The data is damaged") }
+    (w, data[4 + n..data.len()].to_vec())
+}

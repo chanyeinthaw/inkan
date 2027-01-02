@@ -1,0 +1,89 @@
+/// Requests and their answers. Everything here is written on this device alone, and passed on like the rest.
+namespace peers
+
+priv fn request_letter(a: sync.Asked, id: str) -> sync.Letter { sync.Letter { kind: "request", id: id.clone(), at: a.at, rev: 0, text: std.json.encode(a) } }
+
+/// What is here of a request.
+priv fn asked(id: str) -> sync.Asked needs { sync.Desk } fails { vault.Problem } {
+    let .Some(text) = sync.Desk.get("request", id)? else { fail vault.problem("This request does not exist") }
+    vault.read<sync.Asked>(text)?
+}
+
+/// Asks the owner for something.
+pub fn ask(s: vault.State, p: approval.Pending) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let _ = sync.take_letter(s, request_letter(sync.Asked { at: vault.now(), request: p.signed.clone() }, p.request.id))?
+}
+
+/// One request, as its approver or the device that asked sees it.
+pub fn ticket(s: vault.State, id: str) -> sync.Ticket needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } { sync.read_ticket(s, asked(id)?, vault.now())? }
+
+/// All requests that are here, the latest first. One that someone made up or that a removed device signed is left out.
+pub fn tickets(s: vault.State) -> Vec<sync.Ticket> needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let out: Vec<sync.Ticket> = []
+    for text in sync.Desk.all("request")? { out.push(sync.read_ticket(s, vault.read<sync.Asked>(text)?, vault.now()) catch { vault.Problem { .. } => continue }) }
+    out
+}
+
+/// The answer to a request, once there is one.
+pub fn answer_to(s: vault.State, id: str) -> Option<approval.Answer> needs { crypto.Crypto, sync.Desk } fails { vault.Problem } {
+    let .Some(signed) = asked(id)?.answer else { return .None }
+    .Some(approval.read_answer(s, id, signed)?)
+}
+
+priv fn answer(s: vault.State, id: str, signed: vault.Signed) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let a = asked(id)?
+    let t = sync.read_ticket(s, a, vault.now())?
+    let given = vault.read<approval.Answer>(signed.text)?
+    let can_change = t.is_active(vault.now()) && given.approved && given.previous == t.answered_at
+    if t.outcome == .Expired && a.answer.is_none() { fail vault.problem("This request is too old") }
+    if t.outcome != .Waiting && !can_change { fail vault.problem("This request was answered or changed already") }
+    let _ = sync.take_letter(s, request_letter(sync.Asked { answer: .Some(signed.clone()), ..a }, id))?
+}
+
+/// Approves a request, and does what it asks for.
+pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: approval.Request, hours: u64) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if ticket(s, r.id)?.outcome != .Waiting { fail vault.problem("This request was answered already") }
+    if r.want == "expand" {
+        let t = active(s, r.parent)?
+        if t.request.device != r.device || t.request.box != r.box || t.request.command != r.command { fail vault.problem("This is another session") }
+        edit_session(mut s, me, keys, t, approval.joined_reads(still_there(s, t), r.reads), 0)?
+    }
+    for a in r.acts {
+        match a {
+            .Extend { session, title, hours: more } => {
+                let t = active(s, session)?
+                if t.request.command != title || t.request.device != r.device { fail vault.problem("This is another session") }
+                edit_session(mut s, me, keys, t, still_there(s, t), more)?
+            },
+            _ => a.apply(mut s, me, keys)?,
+        }
+    }
+    answer(s, r.id, approval.approve(mut s, me, keys, r, hours)?)?
+}
+
+priv fn still_there(s: vault.State, t: sync.Ticket) -> Vec<approval.Read> { [x.clone() for x in t.request.reads if s.version(x.entry, x.field, x.change).is_some()] }
+
+pub fn deny(s: vault.State, me: vault.Me, r: approval.Request) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } { answer(s, r.id, approval.deny(me, r)?)? }
+
+/// Ends a session. A device that is away learns it when it is back, and until then the session goes on there.
+pub fn revoke(s: vault.State, me: vault.Me, id: str) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let a = asked(id)?
+    let signed = approval.revoke(me, id)?
+    approval.check_end(s, approval.read_request(s, a.request)?, signed)?
+    let _ = sync.take_letter(s, request_letter(sync.Asked { revoke: .Some(signed), ..a }, id))?
+}
+
+/// A session that can still be used.
+pub fn active(s: vault.State, id: str) -> sync.Ticket needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    let t = ticket(s, id)?
+    if !t.is_active(vault.now()) { fail vault.problem("Session ended or expired") }
+    t
+}
+
+/// Changes what is in a session, or with `extend` until when it lasts.
+pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: sync.Ticket, reads: Vec<approval.Read>, extend: u64) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let r = t.request.clone()
+    r.reads = reads.clone()
+    let hours = if extend > 0 { extend } else { t.hours }
+    answer(s, r.id, approval.grant(mut s, me, keys, r, hours, t.answered_at, if extend > 0 { 0 } else { t.until() })?)?
+}

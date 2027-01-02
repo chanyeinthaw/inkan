@@ -25,7 +25,7 @@ pub fn Ticket.until(t: Ticket) -> i64 { if t.deadline > 0 { t.deadline } else { 
 /// Whether the session can still be used.
 pub fn Ticket.is_active(t: Ticket, now: i64) -> bool { t.request.is_session() && t.outcome == .Approved && t.hours > 0 && now < t.until() }
 
-priv fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
+pub fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.Crypto } fails { vault.Problem } {
     let request = approval.read_request(s, a.request)?
     if !vault.is_time(a.at) { fail vault.problem("The server's clock is not valid") }
     let t = Ticket { request, at: a.at, outcome: if a.at + approval.WAIT_MS < now { .Expired } else { .Waiting } }

@@ -27,7 +27,13 @@ pub service Log {
 /// What the stored log adds up to. Its items were checked when they were stored.
 pub fn load() -> State needs { Log } fails { Problem } {
     let s = State.new()
-    for row in Log.rows()? { s.apply(read_item(row.signed.text)?) }
+    let early: Vec<Item> = []
+    for row in Log.rows()? {
+        let item = read_item(row.signed.text)?
+        // What it brings back can have come again after it: see `settles`.
+        if item.body is .Restore { entry, field, version, .. } && s.version(entry, field, version).is_none() { early.push(item) } else { s.apply(item) }
+    }
+    for item in early { s.apply(item) }
     s
 }
 
@@ -68,7 +74,17 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
             out.refused.push("")
             continue
         } }).id
-        if s.known.contains(id) { continue }
+        if s.known.contains(id) {
+            if s.settles(signed, is_vouched)? {
+                Log.put(rows)?
+                rows = []
+                Log.remove([id.clone()])?
+                Log.put([Row { place: 0, id, signed: signed.clone() }])?
+                s = load()?
+                out.has_changed = true
+            }
+            continue
+        }
         let .Ok(item) = (try s.check(signed, is_vouched)) else {
             out.refused.push(id)
             continue
@@ -90,6 +106,19 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
     Log.put(kept)?
     for entry in erased { Log.remove(items_of(entry)?)? }
     out
+}
+
+/// Whether an item takes the place of the one with its id. Two approvers that approve the same change make the same version,
+/// each on top of what it knows, and everywhere that of the one with the lower id counts. Nothing else has an id twice.
+priv fn State.settles(s: State, signed: Signed, is_vouched: bool) -> bool needs { crypto.Crypto, Log } fails { Problem } {
+    let new = read_item(signed.text)?
+    let .Set { entry, field, .. } = new.body else { return false }
+    let .Some(v) = s.version(entry, field, new.id) else { return false }
+    if new.by >= v.by { return false }
+    // What is here was checked when it came, and has to be a change by an approver too.
+    let .Some(old) = Log.get(new.id)? else { return false }
+    if !(read_item(old.text)?.body is .Set { .. }) { return false }
+    (try s.check(signed, is_vouched)).is_ok()
 }
 
 /// Forgets what a meeting point refused because its author was removed before it came there. Only an approver or another

@@ -1,0 +1,139 @@
+/// What has to hold once all devices are there and nothing bad happens anymore.
+namespace simulation.peers
+
+/// A vault that the Mac made, with the phone, and three computers, of which the owner trusts silicon to pass things on.
+pub fn begin(mut w: simulation.devices.World, folder: str) needs { crypto.Crypto, host.Ffi, std.sys.Clock } fails { simulation.Broken } {
+    try {
+        for p in w.people { provide { host.Sqlite("$folder/${p.name}.db", false) } { db.prepare()? } }
+        w.words.push(crypto.Crypto.new_phrase()?)
+        let keys = vault.phrase_keys(w.words[0])?
+        let who: Vec<vault.Introduction> = []
+        for i in 0..w.people.len() {
+            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
+                let me = sync.new_me()?
+                w.people[i].device = me.device.clone()
+                who.push(vault.introduce(me, w.people[i].name, if i == 1 { "mac" } else if i == 2 { "iphone" } else { "cli" })?)
+            }
+        }
+        let rows = provide { host.Sqlite("$folder/mac.db", false), db.Log } {
+            let .Some(me) = sync.me()? else { fail simulation.devices.unexpected("The Mac forgot itself") }
+            let s = vault.create(keys)?
+            s.add_device(keys, who[1], true)?
+            let own = s.make_own(me, keys)?
+            w.people[1].keys = own.to_text()
+            let signer = s.current_keys(me, own)?
+            for i in [2u64, 0, 3, 4] { s.add_device(signer, who[i], w.people[i].is_approver)? }
+            s.set_point(signer, w.people[0].device, w.people[0].at)?
+            vault.Log.rows()?
+        }
+        for i in [0u64, 2, 3, 4] {
+            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
+                let s = vault.State.new()
+                if !s.take([r.signed.clone() for r in rows], true)?.refused.is_empty() { fail simulation.devices.unexpected("The vault does not fit") }
+                let .Some(me) = sync.me()? else { fail simulation.devices.unexpected("A device forgot itself") }
+                if w.people[i].is_approver { w.people[i].keys = s.make_own(me, keys)?.to_text() }
+            }
+        }
+    } catch {
+        vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), crypto.Failure { message } => fail simulation.devices.unexpected(message),
+        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open"),
+    }
+}
+
+/// How many frames all of it takes at most, far above what it should.
+priv const MOST_FRAMES: u64 = 1_500
+
+/// Passes everything until nobody has anything to say anymore.
+priv fn rest(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let count: u64 = 0
+    loop {
+        let lines = g.busy()
+        if lines.is_empty() {
+            simulation.Time.set(simulation.Time.now() + 2)
+            for i in 0..g.world.people.len() { g.look(i)? }
+            if g.busy().is_empty() { return }
+            continue
+        }
+        for line in lines { g.pass(line, .None, 0)? }
+        // A frame takes a while, and a relay minds how many come at once.
+        simulation.Time.set(simulation.Time.now() + 1)
+        count += lines.len()
+        if count > MOST_FRAMES { fail simulation.broken("devices come to rest", "$count frames") }
+    }
+}
+
+pub fn settle(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    // Who is there gets all of it without anyone coming back.
+    for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else if !g.is_connected(i) { g.connect(i)? } }
+    rest(mut g)?
+    simulation.Time.set(simulation.Time.now() + 100)
+    rest(mut g)?
+    alike(g, "devices that stay there become the same")?
+    for round in 0..4u64 {
+        if round == 1 || round == 2 { simulation.devices.heal(mut g.world, g.folder)? }
+        for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else { g.connect(i)? } }
+        rest(mut g)?
+        // Long enough that an answer which was lost counts as late.
+        simulation.Time.set(simulation.Time.now() + 100)
+        rest(mut g)?
+    }
+    let before = g.passed
+    for i in 0..g.world.people.len() { if !g.world.people[i].is_removed { g.connect(i)? } }
+    rest(mut g)?
+    // Each pair says who it is and how far it is: that is all.
+    if g.passed - before > 200 { fail simulation.broken("devices that are alike say little", "${g.passed - before} frames") }
+    alike(g, "all devices show the same")?
+    for i in 0..g.world.people.len() {
+        if g.world.people[i].is_removed { continue }
+        let name = g.world.people[i].name.clone()
+        try { provide { host.Sqlite("${g.folder}/$name.db", false), db.Log, db.Desk } {
+            let s = vault.load()?
+            let missing = [d.clone() for d in s.behind() if g.world.people.any({ p => p.device == d && !p.is_removed })]
+            if !missing.is_empty() { fail simulation.broken("every device says that it has the phrase", "$name misses ${missing.len()}") }
+            for id in g.world.later.keys_view() { if !s.known.contains(id) && !g.world.people[g.world.later.get_cloned(id) ?? 0].is_removed { fail simulation.broken("what a newer version wrote is kept", "$name misses ${simulation.devices.short(id)}") } }
+            if !vault.Log.unsent(1)?.is_empty() { fail simulation.broken("a device knows that others have what it has", "$name does not") }
+            simulation.devices.check(mut g.world, i, s)?
+            check_asked(g, i, s)?
+        } } catch {
+            simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
+            vault.Problem { message } => fail simulation.broken("everyone can open the vault", "$name: $message"),
+            sync.Trouble { message, .. } => fail simulation.broken("everyone can open the vault", "$name: $message"),
+            _ => fail simulation.devices.unexpected("The database does not open"),
+        }
+    }
+}
+
+/// Everyone who was not removed has the same vault.
+priv fn alike(g: Stage, rule: str) needs { host.Ffi } fails { simulation.Broken } {
+    let first: Option<str> = .None
+    for p in g.world.people {
+        if p.is_removed { continue }
+        let mine = provide { host.Sqlite("${g.folder}/${p.name}.db", false), db.Log } { simulation.devices.picture(vault.load()?) } catch { _ => fail simulation.devices.unexpected("The database does not open") }
+        if first is .Some(other) && other != mine { fail simulation.broken(rule, "${p.name} has\n$mine\nand another\n$other") }
+        first = .Some(mine)
+    }
+}
+
+/// Requests and answers are where they belong, and nowhere else.
+priv fn check_asked(g: Stage, who: u64, s: vault.State) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.sys.Clock } fails { simulation.Broken, vault.Problem } {
+    let p = g.world.people[who].clone()
+    for a in g.asked {
+        let asker = g.world.people[a.who].clone()
+        if asker.is_removed || g.wrong.contains(a.who) || g.wrong.contains(who) { continue }
+        let here = sync.Desk.get("request", a.id)?
+        if who != a.who && !peers.is_trusted(s, p.device) {
+            if here.is_some() { fail simulation.broken("a request is only for who it concerns", "${p.name} has one of ${asker.name}") }
+            continue
+        }
+        let there = provide { host.Sqlite("${g.folder}/${asker.name}.db", false), db.Desk } { sync.Desk.get("request", a.id)? } catch { vault.Problem { message } => fail vault.Problem { message }, _ => fail simulation.devices.unexpected("The database does not open") }
+        if here != there { fail simulation.broken("a request and its answer are the same everywhere", "${p.name} and ${asker.name}, of ${simulation.devices.short(a.id)}: ${here.is_some()} ${there.is_some()}") }
+        if who != a.who { continue }
+        let .Some(answer) = peers.answer_to(s, a.id)? else { continue }
+        if !answer.approved && !answer.locks.is_empty() { fail simulation.broken("no gives no key", p.name) }
+        if !answer.approved || a.is_write { continue }
+        for key in a.pending.keys(answer)? {
+            let .Some(e) = g.world.edit(a.field, key.read.change) else { fail simulation.broken("an agent reads what it asked for", p.name) }
+            if s.entries.contains(a.entry) && key.open(s)? != e.text { fail simulation.broken("an agent reads what it asked for", "${e.text} on ${p.name}") }
+        }
+    }
+}

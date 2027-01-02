@@ -2,7 +2,7 @@
 /// command does.
 namespace simulation.devices
 
-priv fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
+pub fn unexpected(what: str) -> simulation.Broken { simulation.broken("nothing fails unexpectedly", what) }
 
 priv fn as_broken(e: vault.Problem) -> simulation.Broken { unexpected(e.message) }
 
@@ -24,7 +24,7 @@ priv fn all_versions(s: vault.State, entry: str) -> Set<str> {
 }
 
 /// Notes the version that a device just made, with what it replaced by what the device knew.
-priv fn World.note_edit(mut w: World, before: vault.State, after: vault.State, entry: str, field: str, text: str, by: u64) needs { vault.Log } fails { simulation.Broken, vault.Problem } {
+pub fn World.note_edit(mut w: World, before: vault.State, after: vault.State, entry: str, field: str, text: str, by: u64) needs { vault.Log } fails { simulation.Broken, vault.Problem } {
     let known = versions(before, entry, field)
     for id in versions(after, entry, field).items_view() {
         if known.contains(id) { continue }
@@ -42,6 +42,15 @@ priv fn World.note_edit(mut w: World, before: vault.State, after: vault.State, e
             let all = all_versions(before, entry)
             for f in ["title", "password", "note", "urls", "kind", "agents", "trashed"] { for h in w.heads(entry, f, all) { replaces.push(h.clone()) } }
         } else { replaces = w.heads(entry, field, known) }
+        // Two approvers wrote the same version, and that of the one with the lower id counts.
+        let twin = false
+        for i in 0..w.edits.len() {
+            let e = w.edits[i].clone()
+            if e.id != id || e.field != field || e.by == by { continue }
+            twin = true
+            if w.people[by].device < w.people[e.by].device { w.edits[i] = Edit { by, at: v.at, replaces: replaces.clone(), ..e } }
+        }
+        if twin { return }
         w.edits.push(Edit { id: id.clone(), entry: entry.clone(), field: field.clone(), text: text.clone(), by, at: v.at, replaces })
         return
     }

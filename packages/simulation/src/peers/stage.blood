@@ -1,0 +1,177 @@
+/// The devices of a vault around one relay, which may be a bad one. Only the network is made up: the relay's rules, the
+/// devices' engine, the vault and the databases are those that ship.
+namespace simulation.peers
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+/// A connection and what is on its way, in order. All of that is lost when it breaks.
+priv struct Line { priv conn: u64 = 0, priv up: Vec<Vec<u8>> = [], priv down: Vec<Vec<u8>> = [] }
+
+/// What an agent asked for, to compare what came of it.
+pub struct Asked { pub id: str, pub who: u64, pub entry: str, pub field: str, pub is_write: bool, pub pending: approval.Pending }
+
+pub struct Stage {
+    pub world: simulation.devices.World
+    priv folder: str
+    priv room: relay.Room
+    priv lines: Vec<Line>
+    /// The programs that run, by person. What they hold is gone when they end.
+    priv running: Map<u64, peers.Peer>
+    priv conns: u64 = 0
+    pub asked: Vec<Asked> = []
+    /// Devices whose clock was wrong by days. Requests have an age, so others do not keep theirs.
+    pub wrong: Set<u64>
+    /// Frames that went by, which a bad relay can send again.
+    priv seen: Vec<(u64, Vec<u8>)> = []
+    pub passed: u64 = 0
+}
+
+/// What a bad relay does to the next frame between two devices.
+@derive(Copy, Eq, Show)
+pub enum Trick { None, Lose, Twice, Change, Swap, Again, Old }
+
+pub fn Stage.open(world: simulation.devices.World, folder: str) -> Stage {
+    Stage { world: world.clone(), folder: folder.clone(), room: relay.Room.open(std.bytes.of_str(KEY), 0, Set.new()), lines: [Line {} for _ in world.people], running: Map.new(), wrong: Set.new() }
+}
+
+priv fn now_ms() -> i64 needs { simulation.Time } { simulation.Time.now() * 1000 }
+
+priv fn Stage.name(g: Stage, who: u64) -> str { g.world.people[who].name.clone() }
+
+pub fn Stage.is_connected(g: Stage, who: u64) -> bool { g.lines[who].conn != 0 }
+
+/// Has the program of a device do something with its database, and sends what comes of it.
+priv fn Stage.with_peer(mut g: Stage, who: u64, what: Event) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    simulation.Time.set_skew(g.world.people[who].skew)
+    defer simulation.Time.set_skew(0)
+    let name = g.name(who)
+    let known = g.running.remove(who)
+    let out: Vec<peers.Out> = []
+    try { provide { host.Sqlite("${g.folder}/$name.db", false), db.Log, db.Desk, sync.Folder("${g.folder}/$name.files") } {
+        let p = match known { .Some(p) => p, .None => {
+            let .Some(me) = sync.me()? else { fail vault.problem("$name does not know itself") }
+            peers.Peer.open(me, name != "laptop")?
+        } }
+        out = match what {
+            .Look => p.look()?,
+            .Broke => { p.disconnected(); [] },
+            .Frame { f } => match relay.read_from_relay(f) {
+                .There { devices } => p.connected(devices)?,
+                .Came { device } => p.came(device)?,
+                .Left { device } => { p.left(device); p.look()? },
+                .From { device, data } => p.hear(device, data)?,
+                _ => [],
+            },
+        }
+        g.running.insert(who, p)
+    } } catch {
+        vault.Problem { message } => fail simulation.devices.unexpected("$name: $message"),
+        sync.Trouble { message, .. } => fail simulation.devices.unexpected("$name: $message"),
+        e => fail simulation.devices.unexpected("The database does not open: $e"),
+    }
+    if g.lines[who].conn == 0 { return }
+    for o in out {
+        if o.data.len() + 17 > relay.MOST_BYTES { fail simulation.broken("what is sent fits into a frame", "${o.data.len()} bytes") }
+        g.lines[who].up.push(relay.send_frame(o.to, o.data))
+    }
+}
+
+priv enum Event { Look, Broke, Frame { f: Vec<u8> } }
+
+/// What the relay wants done.
+priv fn Stage.follow(mut g: Stage, all: Vec<relay.Do>) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    for d in all {
+        match d {
+            .Send { conn, frame } => for i in 0..g.lines.len() { if g.lines[i].conn == conn { g.lines[i].down.push(frame.clone()) } },
+            .End { conn, why } => for i in 0..g.lines.len() { if g.lines[i].conn == conn {
+                if why == relay.TOO_FAST || why == relay.BAD_FRAME || why == relay.BAD_PASS { fail simulation.broken("a relay ends no connection of a good device", "${g.name(i)} for $why") }
+                g.drop_line(i)?
+            } },
+        }
+    }
+}
+
+priv fn Stage.drop_line(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    g.lines[who] = Line {}
+    g.with_peer(who, .Broke)?
+}
+
+pub fn Stage.connect(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    g.conns += 1
+    let conn = g.conns
+    // The relay may not know yet that the old connection broke.
+    if g.lines[who].conn != 0 { g.drop_line(who)? }
+    g.lines[who] = Line { conn }
+    let device = g.world.people[who].device.clone()
+    let all = g.room.enter(conn, device, relay.pass_of(std.bytes.of_str(KEY), device), now_ms())
+    g.follow(all)?
+}
+
+/// A connection breaks. With `is_unseen` the relay learns it only when the device is back.
+pub fn Stage.cut(mut g: Stage, who: u64, is_unseen: bool) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let conn = g.lines[who].conn
+    if conn == 0 { return }
+    g.drop_line(who)?
+    if !is_unseen { let all = g.room.leave(conn); g.follow(all)? }
+}
+
+/// The program ends and starts again.
+pub fn Stage.restart(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    g.cut(who, false)?
+    let _ = g.running.remove(who)
+}
+
+/// Shuts a removed device out, as the app does that removed it.
+pub fn Stage.shut_out(mut g: Stage, by: u64, device: str) { if g.is_connected(by) { g.lines[by].up.push(relay.shut_out_frame(device, relay.proof_of(std.bytes.of_str(KEY), device))) } }
+
+/// A program looks what there is to do, as it does every few seconds and after something was written.
+pub fn Stage.look(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } { if g.is_connected(who) { g.with_peer(who, .Look)? } }
+
+/// The lines on which something is on its way: twice the person, and one more for what comes down.
+pub fn Stage.busy(g: Stage) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..g.lines.len() {
+        if !g.lines[i].up.is_empty() { out.push(i * 2) }
+        if !g.lines[i].down.is_empty() { out.push(i * 2 + 1) }
+    }
+    out
+}
+
+/// The next frame of a line arrives.
+pub fn Stage.pass(mut g: Stage, line: u64, trick: Trick, at: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let who = line / 2
+    g.passed += 1
+    if line % 2 == 0 {
+        if g.lines[who].up.is_empty() { return }
+        let f = g.lines[who].up[0].clone()
+        g.lines[who].up = g.lines[who].up.slice(1, g.lines[who].up.len())
+        let all = g.room.hear(g.lines[who].conn, f, now_ms())
+        return g.follow(all)?
+    }
+    if g.lines[who].down.is_empty() { return }
+    let f = g.lines[who].down[0].clone()
+    g.lines[who].down = g.lines[who].down.slice(1, g.lines[who].down.len())
+    let is_between = f[0] == 1
+    if is_between && g.seen.len() < 200 { g.seen.push((who, f.clone())) }
+    if is_between {
+        match trick {
+            .Lose => return,
+            .Twice => g.with_peer(who, .Frame { f: f.clone() })?,
+            .Change => if f.len() > 17 { let i = 17 + at % (f.len() - 17); f[i] = f[i] ^ 1 },
+            .Swap => if !g.lines[who].down.is_empty() {
+                let next = g.lines[who].down[0].clone()
+                g.lines[who].down[0] = f
+                f = next
+            },
+            .Again => g.with_peer(who, .Frame { f: [f[i] for i in 0..17u64] })?,
+            .Old => if !g.seen.is_empty() {
+                let (to, old) = g.seen[at % g.seen.len()].clone()
+                if to == who { g.with_peer(who, .Frame { f: old })? }
+            },
+            .None => {},
+        }
+        // What the trick did can have ended it.
+        if g.lines[who].conn == 0 { return }
+    }
+    g.with_peer(who, .Frame { f })?
+}

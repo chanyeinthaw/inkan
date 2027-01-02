@@ -97,6 +97,9 @@ pub layer Desk: sync.Desk needs { sql.Db, std.sys.Clock } {
     fn news() -> u64 fails { vault.Problem } {
         (sql"select coalesce(max(rev),0) from board where kind in ('request','join')".scalar<i64>() catch { e => fail unable(e) }).to_u64()
     }
+    fn remove(kind: str, id: str) fails { vault.Problem } {
+        let _ = sql"delete from board where kind=$kind and id=$id".exec() catch { e => fail unable(e) }
+    }
     fn remove_before(kind: str, at: i64) fails { vault.Problem } {
         let _ = sql"delete from board where kind=$kind and at<$at".exec() catch { e => fail unable(e) }
     }

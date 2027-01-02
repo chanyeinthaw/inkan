@@ -1,0 +1,54 @@
+/// What lasts beside the log: how far this device is with each other one, and what it could not take yet.
+namespace peers
+
+priv fn place_with(device: str) -> Place needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note("peer $device")? ?? ""
+    if text.is_empty() { Place {} } else { vault.read<Place>(text)? }
+}
+
+priv fn keep_place(device: str, p: Place) needs { vault.Log } fails { vault.Problem } { vault.Log.set_note("peer $device", std.json.encode(p))? }
+
+/// Items that did not fit when they came, as from a device that this one did not know of yet.
+priv const LIMBO: str = "limbo"
+/// Letters that did not.
+priv const LATER: str = "later"
+/// How long they wait, and how many items do from one device.
+priv const LIMBO_MS: i64 = 2_592_000_000
+priv const LATER_MS: i64 = 86_400_000
+priv const MOST_IN_LIMBO: u64 = 500
+
+@derive(std.Json)
+priv struct Waiting { priv id: str, priv from: str, priv is_vouched: bool, priv signed: vault.Signed }
+
+priv fn limbo() -> Vec<Waiting> needs { sync.Desk } fails { vault.Problem } { [vault.read<Waiting>(text)? for text in sync.Desk.all(LIMBO)?] }
+
+priv fn keep_in_limbo(w: Waiting) needs { sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    if sync.Desk.some(LIMBO, "${w.from}/", std.i64.MAX, MOST_IN_LIMBO)?.len() >= MOST_IN_LIMBO { return }
+    sync.Desk.put(LIMBO, "${w.from}/${w.id}", vault.now(), std.json.encode(w))?
+}
+
+/// Tries again what did not fit, as long as that helps. Answers whether anything did.
+priv fn retry(mut p: Peer) -> bool needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let now = vault.now()
+    sync.Desk.remove_before(LIMBO, now - LIMBO_MS)?
+    sync.Desk.remove_before(LATER, now - LATER_MS)?
+    let did_help = false
+    loop {
+        let all = limbo()?
+        if all.is_empty() { break }
+        let has_changed = p.state.take([w.signed.clone() for w in all if w.is_vouched], true)?.has_changed
+        has_changed = p.state.take([w.signed.clone() for w in all if !w.is_vouched], false)?.has_changed || has_changed
+        for w in all { if p.state.known.contains(w.id) { sync.Desk.remove(LIMBO, "${w.from}/${w.id}")? } }
+        if !has_changed { break }
+        did_help = true
+    }
+    for text in sync.Desk.all(LATER)? {
+        let l = vault.read<sync.Letter>(text)?
+        if (try sync.take_letter(p.state, l)) is .Ok(is_new) {
+            sync.Desk.remove(LATER, "${l.kind}/${l.id}")?
+            if is_new { p.has_new_letters = true }
+        }
+    }
+    if did_help { p.has_new_items = true }
+    did_help
+}

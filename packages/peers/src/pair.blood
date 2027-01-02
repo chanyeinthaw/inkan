@@ -1,0 +1,68 @@
+/// The key that two devices have for one connection. Each gives the other a random share that only its box key opens, and
+/// the key comes from both. So whoever has it is that device, and a relay can neither read nor write.
+namespace peers
+
+/// The first byte of what goes through a relay: a share, sealed words, and "begin again", which anyone can say.
+priv const SHARE: u8 = 1
+priv const SEALED: u8 = 2
+priv const AGAIN: u8 = 3
+/// A new device says who it is, and a device of the vault lets it in. See `join.blood`.
+priv const JOIN: u8 = 4
+priv const WELCOME: u8 = 5
+
+priv struct Pair {
+    /// What this device gave, or empty.
+    priv share: Vec<u8> = []
+    priv key: Vec<u8> = []
+    /// How many were sealed and opened with the key. Each has its number, so that none can be left out or repeated.
+    priv sealed: u64 = 0
+    priv opened: u64 = 0
+}
+
+priv fn is_ready(p: Pair) -> bool { !p.key.is_empty() }
+
+priv fn with_kind(kind: u8, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(1 + rest.len())
+    out.push(kind)
+    for b in rest { out.push(b) }
+    out
+}
+
+priv fn broken(e: crypto.Failure) -> vault.Problem { vault.problem(e.message) }
+
+/// Makes a new share for the device with the box key `box`, and the frame that takes it there. `to_what` is the share that
+/// it answers, or empty for the first. An answer names it, because there may have been another one since.
+priv fn new_share(box: [u8], from: str, to: str, to_what: [u8]) -> (Vec<u8>, Vec<u8>) needs { crypto.Crypto } fails { vault.Problem } {
+    let share = crypto.Crypto.random(32) catch { e => fail broken(e) }
+    let both = share.clone()
+    for b in std.crypto.sha256(to_what) { both.push(b) }
+    let lock = crypto.Crypto.lock(box, both, std.bytes.of_str("share|$from|$to")) catch { e => fail broken(e) }
+    (share, with_kind(SHARE, lock))
+}
+
+/// The share of another device, which answers `to_what`.
+priv fn open_share(secret: [u8], frame: [u8], from: str, to: str, to_what: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    let both = crypto.Crypto.unlock(secret, frame[1..frame.len()], std.bytes.of_str("share|$from|$to")) catch { e => fail broken(e) }
+    if both.len() != 64 || both.slice(32, 64) != std.crypto.sha256(to_what).to_vec() { fail vault.problem("This answers something else") }
+    both.slice(0, 32)
+}
+
+/// The key of two devices, which both work out alike.
+priv fn joint_key(a: str, share_a: [u8], b: str, share_b: [u8]) -> Vec<u8> {
+    if b < a { return joint_key(b, share_b, a, share_a) }
+    let both = share_a.to_vec()
+    for x in share_b { both.push(x) }
+    std.crypto.hmac_sha256(both, std.bytes.of_str("inkan pair|$a|$b")).to_vec()
+}
+
+priv fn seal(mut p: Pair, from: str, to: str, data: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    let sealed = crypto.Crypto.seal(p.key, data, std.bytes.of_str("$from|$to|${p.sealed}")) catch { e => fail broken(e) }
+    p.sealed += 1
+    with_kind(SEALED, sealed)
+}
+
+priv fn open_sealed(mut p: Pair, from: str, to: str, frame: [u8]) -> Vec<u8> needs { crypto.Crypto } fails { vault.Problem } {
+    let data = crypto.Crypto.open(p.key, frame[1..frame.len()], std.bytes.of_str("$from|$to|${p.opened}")) catch { e => fail broken(e) }
+    p.opened += 1
+    data
+}
