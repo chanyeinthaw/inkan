@@ -1,6 +1,5 @@
 import { SEAL } from '../seal.ts'
 import type { Html } from 'effect/ui/html'
-import { encode } from 'uqr'
 import type { Entry } from '../core/core.ts'
 import { keyNote, passkeyNote, siteOf, type View } from '../wire.ts'
 import { formOf, kindName, KINDS as NEW } from './form.ts'
@@ -49,16 +48,16 @@ const mark = (h: H, isBig = false) =>
     .class('mark', isBig && 'big')
     .children(SEAL.shapes.map(shape => h.path.attrs(shape)))
 
-/** What this browser still has to send, or that no server answers. Nothing while all is well, as on the iPhone. */
+/** Why others cannot be reached, and what is only here until then. Nothing while all is well, as on the iPhone. */
 const standing = (h: H, view: View) => {
   const count = view.entries.filter(entry => entry.is_unsent).length
-  if (!view.is_offline) return null
+  if (view.trouble === '') return null
   return h.p
     .attrs({ role: 'status' })
     .class('standing')
     .children(
-      h.span.class('grow').children('Server unreachable'),
-      count === 0 ? null : h.span.children(`${count} to send`),
+      h.span.class('grow').children(view.trouble),
+      count === 0 ? null : h.span.children(`${count} only here`),
     )
 }
 
@@ -186,70 +185,51 @@ const joinView = (h: H, model: Model, view: View) =>
       .children(
         mark(h, true),
         view.stage === 'removed' ? h.h2.children('This browser was removed') : null,
-        input(h, 'Server address', 'text', model.address, value => Message.TypedAddress({ value })),
+        input(h, 'Link', 'text', model.address, value => Message.TypedAddress({ value })),
         problem(h, model),
         h.button.attrs({ type: 'submit' }).class('go').children('Join'),
+        view.is_mac
+          ? button(
+              h,
+              'Use Inkan on This Mac',
+              'no',
+              Message.Asked({ what: { ask: 'join-here', page: '' } }),
+            )
+          : null,
       ),
   )
 
-/** The dark squares of a QR code, as one path. */
-function squares(link: string) {
-  const { data, size } = encode(link, { border: 2 })
-  const path = data
-    .flatMap((row, y) => row.map((isDark, x) => (isDark ? `M${x} ${y}h1v1h-1z` : '')))
-    .join('')
-  return { path, size }
-}
-
-const joiningView = (h: H, model: Model, view: View) => {
-  const { link, fingerprint } = view.joining ?? { link: '', fingerprint: '' }
-  const { path, size } = squares(link)
-  return h.main.children(
+const joiningView = (h: H, model: Model, view: View) =>
+  h.main.children(
     bar(h, 'Join a Vault', [
       h,
       'x',
       'Cancel',
       Message.Asked({ what: { ask: 'forget', page: '' } }),
     ]),
-    h.div.class('mid').children(
-      h.svg
-        .attrs({ viewBox: `0 0 ${size} ${size}`, role: 'img', 'aria-label': 'QR code to join' })
-        .class('qr')
-        .children(h.path.attrs({ d: path })),
-      h.h2.children('Scan with Inkan'),
-      h.span.class('mono', 's').children(fingerprint),
-      h.button
-        .attrs({ type: 'button' })
-        .class('no')
-        .on('click', Message.Chose({ what: { id: '', name: 'link', is_show: false } }))
-        .children(model.copied === 'link' ? 'Copied' : 'Copy link'),
-      problem(h, model),
-    ),
+    h.div
+      .class('mid')
+      .children(
+        mark(h, true),
+        h.h2.children(view.trouble || 'Approve on iPhone or Mac'),
+        h.span.class('mono', 's').children(view.fingerprint),
+        problem(h, model),
+      ),
   )
-}
 
 /** The vault on its way. The bar only moves when something came. */
-const gettingView = (h: H, { progress, is_stuck }: NonNullable<View['getting']>) =>
+const gettingView = (h: H, view: View, { done, total }: NonNullable<View['getting']>) =>
   h.main.children(
     bar(h, 'Inkan', null),
     h.div
       .class('mid')
       .children(
         mark(h, true),
-        h.h2.children(is_stuck ? 'Connection lost' : 'Getting your vault'),
+        h.h2.children(view.trouble || 'Getting your vault'),
         h.progress
-          .attrs({ max: String(Math.max(progress.total, 1)), 'aria-label': 'Progress' })
-          .attrs({ value: String(progress.done) }),
-        h.span
-          .class('s')
-          .children(
-            progress.total === 0
-              ? ''
-              : `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`,
-          ),
-        is_stuck
-          ? button(h, 'Try again', 'go', Message.Asked({ what: { ask: 'look', page: '' } }))
-          : null,
+          .attrs({ max: String(Math.max(total, 1)), 'aria-label': 'Progress' })
+          .attrs({ value: String(done) }),
+        h.span.class('s').children(`${done.toLocaleString()} of ${total.toLocaleString()}`),
       ),
   )
 
@@ -312,7 +292,7 @@ const row = (h: H, model: Model, entry: Entry, isMatch: boolean) =>
         .class('entry')
         .on('click', open('entry', entry.id))
         .children(tile(h, model, entry), about(h, entry)),
-      entry.is_unsent ? h.span.attrs({ title: 'Not sent yet' }).class('up').children('↑') : null,
+      entry.is_unsent ? h.span.attrs({ title: 'Only here' }).class('up').children('↑') : null,
       isMatch
         ? button(
             h,
@@ -866,33 +846,29 @@ const devicesView = (h: H, view: View) =>
     bar(h, 'Devices', [h, 'back', 'Back', open('more')]),
     h.div.class('scroll', 'pad').children(
       h.ul.class('card').children(
-        view.devices
-          // The server of a Mac shows with the Mac.
-          .filter(device => device.kind !== 'cli' || device.twin === undefined)
-          .map(device => {
-            const [name, label] = DEVICES[device.kind]
-            const twin = view.devices.find(({ id }) => id === device.twin)
-            const server = twin ?? device
-            const role = device.is_this
-              ? 'This browser'
-              : server.url === undefined
-                ? ''
-                : 'Meeting point'
-            const what = twin === undefined ? label : 'Mac app and server'
-            return h.li
-              .key(device.id)
-              .class('line', 'device')
-              .children(
-                h.img.attrs({ src: `icons/color/${name}.svg`, width: '28', height: '28', alt: '' }),
-                h.span
-                  .class('grow')
-                  .children(
-                    h.span.class('t').children(device.name),
-                    h.span.class('s').children(device.is_approver ? `${what} · Approves` : what),
-                  ),
-                role === '' ? null : h.span.class('role').children(role),
-              )
-          }),
+        view.devices.map(device => {
+          const [name, label] = DEVICES[device.kind]
+          const through = view.devices.find(({ id }) => id === device.through)
+          const what = through === undefined ? label : `Through ${through.name}`
+          const role = device.is_this
+            ? 'This browser'
+            : view.online.includes(device.id)
+              ? 'Online'
+              : ''
+          return h.li
+            .key(device.id)
+            .class('line', 'device')
+            .children(
+              h.img.attrs({ src: `icons/color/${name}.svg`, width: '28', height: '28', alt: '' }),
+              h.span
+                .class('grow')
+                .children(
+                  h.span.class('t').children(device.name),
+                  h.span.class('s').children(device.is_approver ? `${what} · Approves` : what),
+                ),
+              role === '' ? null : h.span.class('role').children(role),
+            )
+        }),
       ),
     ),
   )
@@ -1188,22 +1164,13 @@ const settingsView = (h: H, model: Model, view: View) => {
             .children(h.span.children('This browser'), h.span.class('v', 't').children(view.name)),
           h.div
             .class('line')
-            .children(
-              h.span.children('Server'),
-              h.span.class('v', 't').children(view.server.replace(/^https?:\/\//, '')),
-            ),
+            .children(h.span.children('Through'), h.span.class('v', 't').children(view.through)),
         ),
-      h.div.class('card').children(
-        h.button
-          .attrs({ type: 'button' })
-          .class('line')
-          .on('click', Message.Asked({ what: { ask: 'sync', page: '' } }))
-          .children(
-            h.span.children('Sync now'),
-            h.span.class('v').children(view.is_offline ? 'Server unreachable' : 'Synced'),
-          ),
-        view.has_newer ? h.div.class('line').children(h.span.children('Update Inkan')) : null,
-      ),
+      view.has_newer
+        ? h.div
+            .class('card')
+            .children(h.div.class('line').children(h.span.children('Update Inkan')))
+        : null,
       h.div.class('card').children(
         toggle(
           h,
@@ -1325,7 +1292,7 @@ const askingView = (h: H, view: View, asking: NonNullable<View['asking']>) =>
 export const popupView = (h: H, model: Model) => {
   const { view } = model
   if (view === null) return h.main
-  if (view.stage === 'joining' && view.getting !== null) return gettingView(h, view.getting)
+  if (view.stage === 'joining' && view.getting !== null) return gettingView(h, view, view.getting)
   if (view.stage === 'joining') return joiningView(h, model, view)
   if (view.stage !== 'ready') return joinView(h, model, view)
   if (view.asking !== null && view.asking.state !== 'approved') {

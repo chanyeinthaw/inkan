@@ -65,7 +65,7 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   })
 })
 
-chrome.runtime.onStartup.addListener(() => start(hub => hub.sync))
+chrome.runtime.onStartup.addListener(() => start(hub => hub.tick))
 
 void chrome.alarms.create('tick', { periodInMinutes: 1 })
 chrome.alarms.onAlarm.addListener(() => start(hub => hub.tick))

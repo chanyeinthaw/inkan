@@ -176,9 +176,6 @@ catalogs:
     typescript:
       specifier: 7.0.2
       version: 7.0.2
-    uqr:
-      specifier: 0.1.2
-      version: 0.1.2
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
@@ -210,9 +207,6 @@ importers:
       effect:
         specifier: 4.2.1
         version: 4.2.1
-      uqr:
-        specifier: 'catalog:'
-        version: 0.1.2
     devDependencies:
       '@effect/tsgo':
         specifier: 'catalog:'
@@ -2181,9 +2175,6 @@ packages:
   unenv@2.0.0-rc.25:
     resolution: {integrity: sha512-oXXwuT7VhhvYRQdoy9H0f3Qqgo6kTo0Zbh/OzUxFkeSoZ6LtovJjV9Ocd3SnmKmRLndIS8yPFxo1cJbaexhRVA==}
 
-  uqr@0.1.2:
-    resolution: {integrity: sha512-MJu7ypHq6QasgF5YRTjqscSzQp/W11zoUk6kvmlH+fmWEs63Y0Eib13hYFwAzagRJcVY8WVnlV+eBDUGMJ5IbA==}
-
   vite-plus@1.7.0:
     resolution: {integrity: sha512-dWeTqWhRXZSIr9i45IjPXjiAuLtHOdiRrZNBCusyhb/06MxFHOSbVKqG5bq9svxsE494AMHmVocBvzem+a6qHw==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
@@ -3719,8 +3710,6 @@ snapshots:
   unenv@2.0.0-rc.25:
     dependencies:
       pathe: 2.0.3
-
-  uqr@0.1.2: {}
 
   vite-plus@1.7.0(@types/node@24.12.4)(@vitest/ui@5.1.0)(typescript@7.0.2)(yaml@2.9.1):
     dependencies:

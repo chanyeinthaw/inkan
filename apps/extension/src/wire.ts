@@ -169,12 +169,12 @@ export const PopupAsk = Schema.Union([
       'lock',
       'unpin',
       'clear',
-      'sync',
       'requests',
+      'join-here',
     ]),
     page: Schema.String,
   }),
-  Schema.Struct({ ask: Schema.Literal('join'), page: Schema.String, url: Schema.String }),
+  Schema.Struct({ ask: Schema.Literal('join'), page: Schema.String, link: Schema.String }),
   /** The values of an entry. Without them in memory it asks for approval. */
   Schema.Struct({
     ask: Schema.Literal('read'),
@@ -237,15 +237,20 @@ export const AskingState = Schema.Literals(['waiting', 'approved', 'denied', 'ex
 
 export const View = Schema.Struct({
   stage: Schema.Literals(['new', 'joining', 'ready', 'removed']),
-  /** This browser's name in the vault, and where the vault is. */
+  /** This browser's name in the vault, and how it reaches the others: a device on this computer or a relay. */
   name: Schema.String,
-  server: Schema.String,
+  through: Schema.String,
+  /** The Mac app may be on this computer. */
+  is_mac: Schema.Boolean,
   /** The host of the page, or empty when it is not a website. */
   host: Schema.String,
-  joining: Schema.NullOr(Schema.Struct({ link: Schema.String, fingerprint: Schema.String })),
-  /** The vault on its way. `is_stuck` when the last try failed. */
-  getting: Schema.NullOr(Schema.Struct({ progress: Progress, is_stuck: Schema.Boolean })),
-  is_offline: Schema.Boolean,
+  fingerprint: Schema.String,
+  /** The vault on its way. */
+  getting: Schema.NullOr(Progress),
+  /** Why others cannot be reached, or empty. */
+  trouble: Schema.String,
+  /** The devices that are there now. */
+  online: Schema.Array(Schema.String),
   /** Whether the vault holds something that only a newer version can read. */
   has_newer: Schema.Boolean,
   /** Those in the trash too. */

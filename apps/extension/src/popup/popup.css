@@ -923,16 +923,6 @@ button.line:hover {
   margin-left: 6px;
 }
 
-.qr {
-  width: 232px;
-  padding: 8px;
-  border: 1px solid var(--edge);
-  border-radius: 20px;
-  background: #fff;
-  fill: #000;
-  shape-rendering: crispedges;
-}
-
 .pin {
   position: relative;
   display: flex;

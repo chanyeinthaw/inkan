@@ -76,7 +76,6 @@ const entryOf = (model: Model, id: string) => model.view?.entries.find(entry => 
 /** Copies what is known, and asks the background for the rest. */
 function pursue(model: Model, { id, name, is_show }: Pending) {
   if (name === '') return Fill.make({ id, is_approval: model.isApproval })
-  if (name === 'link') return Copy.make({ name, text: model.view?.joining?.link ?? '' })
   if (name === 'log') return Copy.make({ name, text: '' })
   if (name === 'generated') return Copy.make({ name, text: model.generated })
   if (name === 'shown') return Copy.make({ name, text: model.shown?.password ?? '' })
@@ -381,7 +380,7 @@ const Popup = Html.component({ name: 'Popup', model: Model, message: Message }).
     Submitted: $ => {
       const { model } = $
       if (model.view?.stage !== 'ready') {
-        return $.run(Ask.make({ what: { ask: 'join', page: '', url: model.address } }))
+        return $.run(Ask.make({ what: { ask: 'join', page: '', link: model.address } }))
       }
       const error = partProblem(model.parts)
       if (error !== null) return $.evolve({ error })

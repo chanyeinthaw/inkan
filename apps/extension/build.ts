@@ -51,6 +51,7 @@ const manifest = {
   permissions: [
     'alarms',
     'clipboardWrite',
+    'favicon',
     'idle',
     'nativeMessaging',
     'storage',

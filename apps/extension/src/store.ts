@@ -56,11 +56,12 @@ const Session = Schema.Struct({
   grants: Schema.Array(Grant),
   asking: Schema.NullOr(Asking),
   offers: Schema.Array(Offer),
-  joining: Schema.NullOr(Schema.Struct({ link: Schema.String, fingerprint: Schema.String })),
+  /** What the owner compares before they let this browser in. */
+  fingerprint: Schema.String,
 })
 export type Session = typeof Session.Type
 
-export const EMPTY: Session = { keys: null, grants: [], asking: null, offers: [], joining: null }
+export const EMPTY: Session = { keys: null, grants: [], asking: null, offers: [], fingerprint: '' }
 
 /** On disk: the vault's secret, encrypted under the PIN, and how many wrong PINs there were. */
 const Pin = Schema.Struct({ locked: Schema.String, tries: Schema.Finite })

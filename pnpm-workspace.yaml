@@ -10,7 +10,6 @@ catalog:
   '@types/node': 24.12.4
   effect: 4.2.1
   typescript: 7.0.2
-  uqr: 0.1.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
   vite-plus: 1.7.0
 

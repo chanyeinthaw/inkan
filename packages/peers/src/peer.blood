@@ -270,7 +270,11 @@ priv fn Peer.heard_of(mut p: Peer, mut l: Talk, d: Other, have: Place, refused: 
     l.looked_rev = l.have.rev
     if l.have.after > 0 {
         let has: Vec<str> = [r.id.clone() for r in vault.Log.unsent(MOST)? if r.place <= l.have.after && !refused.contains(r.id)]
-        if !has.is_empty() { vault.Log.settle(has)? }
+        if !has.is_empty() {
+            vault.Log.settle(has)?
+            // They are not only here anymore.
+            p.has_new_items = true
+        }
     }
     if !refused.is_empty() && is_trusted(p.state, d.id) && p.state.drop_strays(p.me, refused)? { p.has_new_items = true }
 }

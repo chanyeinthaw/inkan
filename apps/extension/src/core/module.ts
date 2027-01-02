@@ -126,7 +126,10 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
     }
     if (what === 'blob.put') {
       // Its name is 64 letters, and its bytes follow.
-      await database.putBlob(decoder.decode(sent.subarray(0, 64)), new Uint8Array(sent.subarray(64)))
+      await database.putBlob(
+        decoder.decode(sent.subarray(0, 64)),
+        new Uint8Array(sent.subarray(64)),
+      )
       return ''
     }
     const input = decoder.decode(sent)

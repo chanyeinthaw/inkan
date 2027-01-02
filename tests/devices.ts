@@ -62,7 +62,14 @@ interface Replies {
   'relay.use': object
   news: {
     count: number
-    now?: { standing: { url: string; is_connected: boolean; there: ReadonlyArray<string>; moving: object | null } }
+    now?: {
+      standing: {
+        url: string
+        is_connected: boolean
+        there: ReadonlyArray<string>
+        moving: object | null
+      }
+    }
   }
   entries: { entries: ReadonlyArray<Entry> }
   'entry.save': { id: string }
@@ -143,7 +150,9 @@ async function browser() {
   })
   const { makeRun } = await import('../apps/extension/src/core/module.ts')
   const { poke } = await import('../apps/extension/src/core/lines.ts')
-  void makeRun()('follow', {}).then(({ text }) => console.error(`The browser's engine ended: ${text}`))
+  void makeRun()('follow', {}).then(({ text }) =>
+    console.error(`The browser's engine ended: ${text}`),
+  )
   const run = makeRun()
   const call: Call = async (name, input = {}) => {
     const reply = await run(name, { ...input })
@@ -267,7 +276,7 @@ try {
       return seen.size === 1 ? true : undefined
     })
   }
-  let computers: ReadonlyArray<string> = []
+  const computers: Array<string> = []
   let browsers: ReadonlyArray<{ call: Call }> = []
   const entryOf = async (device: { call: Call }, key: string) => {
     const { entries } = await device.call('entries')
@@ -318,11 +327,18 @@ try {
     for (const name of ['silicon', 'laptop']) {
       const { link } = await phone.call('join.link')
       const joined = join(name, link)
-      await phone.call('join.approve', { device: (await guest(phone)).device, can_approve: false, keys })
+      await phone.call('join.approve', {
+        device: (await guest(phone)).device,
+        can_approve: false,
+        keys,
+      })
       await joined
-      computers = [...computers, name]
+      computers.push(name)
     }
-    await refused(chrome.call('join.start', { link: 'https://example.com', name: 'x', kind: 'extension' }), /not an Inkan link/)
+    await refused(
+      chrome.call('join.start', { link: 'https://example.com', name: 'x', kind: 'extension' }),
+      /not an Inkan link/,
+    )
   })
 
   await step('a browser joins through the Mac app', async () => {
@@ -916,17 +932,24 @@ try {
       await until('The move', async () => (await standing(phone))?.moving ?? undefined)
       await save(phone, 'moving')
       const back = await app('mac', door)
-      await until('The Mac has it', async () =>
-        (await back.call('entries')).entries.some(({ title }) => title === 'moving') || undefined,
+      await until(
+        'The Mac has it',
+        async () =>
+          (await back.call('entries')).entries.some(({ title }) => title === 'moving') || undefined,
       )
       await until('All are there', async () => {
         const now = await standing(phone)
-        return now?.url === other.url && now.moving === null && now.there.length === 3 ? true : undefined
+        return now?.url === other.url && now.moving === null && now.there.length === 3
+          ? true
+          : undefined
       })
       await relay.end()
       await save(back, 'after the move')
-      await until('The iPhone has it', async () =>
-        (await phone.call('entries')).entries.some(({ title }) => title === 'after the move') || undefined,
+      await until(
+        'The iPhone has it',
+        async () =>
+          (await phone.call('entries')).entries.some(({ title }) => title === 'after the move') ||
+          undefined,
       )
       await after(back)
     } finally {
@@ -940,8 +963,9 @@ try {
       // Nobody types anything on the Mac, whose keys go on working.
       const words = (await phone.call('phrase.new')).words.join(' ')
       assert.equal((await phone.call('phrase.change', { phrase: words, keys })).keys, keys)
-      await until('Every device has the phrase', async () =>
-        (await phone.call('status')).waiting.length === 0 || undefined,
+      await until(
+        'Every device has the phrase',
+        async () => (await phone.call('status')).waiting.length === 0 || undefined,
       )
       assert.equal(await readOn(mac, macKeys, 'demo/server'), 'new-value')
       await save(mac, 'new-phrase')
@@ -960,8 +984,9 @@ try {
 
     await step('a removed laptop learns nothing new', async () => {
       await phone.call('device.remove', { id: await deviceId('laptop'), keys })
-      await until('The laptop is out', async () =>
-        /removed/.test((await inkan('laptop', ['ls'])).err) || undefined,
+      await until(
+        'The laptop is out',
+        async () => /removed/.test((await inkan('laptop', ['ls'])).err) || undefined,
       )
       await save(mac, 'After')
       await until('The iPhone has it', () => readOn(phone, keys, 'After').catch(() => undefined))
@@ -980,7 +1005,10 @@ try {
       assert.equal(await readOn(fresh, own, 'Shop', 'password'), 'from-chrome')
       // Silicon has never heard of it, and gives it what is newer than the backup.
       await until('What silicon has', () =>
-        readOn(fresh, own, 'demo/late').then(text => text === 'late' || undefined, () => undefined),
+        readOn(fresh, own, 'demo/late').then(
+          text => text === 'late' || undefined,
+          () => undefined,
+        ),
       )
       fresh.end()
     })

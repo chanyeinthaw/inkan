@@ -1,7 +1,8 @@
 /** The calls of docs/core.md, typed. */
-import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
+import { Context, Effect, Layer, Option, Queue, Schema, Semaphore, Stream } from 'effect'
 import { log } from './log.ts'
-import { type Input, makeRun } from './module.ts'
+import { poke } from './lines.ts'
+import { type Input, makeRun, onNews } from './module.ts'
 
 /** `message` is for people. */
 export class CoreError extends Schema.TaggedError<CoreError>()('CoreError', {
@@ -59,9 +60,8 @@ export const Device = Schema.Struct({
   fingerprint: Schema.String,
   is_approver: Schema.Boolean,
   is_this: Schema.Boolean,
-  /** Where it answers, when it is a meeting point. */
-  url: Schema.optional(Schema.String),
-  twin: Schema.optional(Schema.String),
+  /** The device on the same computer that connects it. */
+  through: Schema.optional(Schema.String),
 })
 export type Device = typeof Device.Type
 
@@ -85,17 +85,31 @@ export type Progress = typeof Progress.Type
 
 export const Status = Schema.Struct({
   stage: Schema.Literals(['new', 'joining', 'ready', 'removed']),
-  /** While joining: an approver said yes, and the vault is on its way. */
-  is_let_in: Schema.optional(Schema.Boolean),
   name: Schema.optional(Schema.String),
-  url: Schema.optional(Schema.String),
+  /** The relay of the vault. */
+  relay: Schema.optional(Schema.String),
   /** Whether the vault holds something that only a newer version can read. */
   has_newer: Schema.Boolean,
 })
 export type Status = typeof Status.Type
 
+/** What the engine tells. `items` and `letters` change whenever the vault did, or requests and answers. */
+const News = Schema.Struct({
+  items: Schema.Finite,
+  letters: Schema.Finite,
+  standing: Schema.Struct({
+    /** The relay, or this computer's address when another app here connects this browser. */
+    url: Schema.String,
+    is_connected: Schema.Boolean,
+    /** The devices that are there now. */
+    there: Schema.Array(Schema.String),
+  }),
+})
+export type News = typeof News.Type
+const decodeNews = Schema.decodeUnknownOption(Schema.fromJsonString(News))
+
 const Nothing = Schema.Struct({})
-const Asked = Schema.Struct({ request: Schema.String, link: Schema.String })
+const Asked = Schema.Struct({ request: Schema.String })
 const state = Schema.Literals(['waiting', 'approved', 'denied', 'revoked', 'expired'])
 
 const Answered = Schema.Struct({
@@ -107,14 +121,12 @@ export type Answered = typeof Answered.Type
 const replies = {
   status: Status,
   forget: Nothing,
-  'join.start': Schema.Struct({ link: Schema.String, fingerprint: Schema.String }),
+  'join.start': Schema.Struct({ fingerprint: Schema.String }),
   'join.poll': Schema.Struct({
     is_done: Schema.Boolean,
     /** Once an approver let this browser in, until it has all of the vault. */
     progress: Schema.optional(Progress),
   }),
-  sync: Schema.Struct({ has_changed: Schema.Boolean, has_more: Schema.Boolean }),
-  hear: Schema.Struct({ has_changed: Schema.Boolean }),
   entries: Schema.Struct({ entries: Schema.Array(Entry) }),
   devices: Schema.Struct({ devices: Schema.Array(Device) }),
   'session.manage': Schema.Struct({ text: Schema.String, sig: Schema.String }),
@@ -150,13 +162,15 @@ const replies = {
   'ask.write': Asked,
   'ask.vault': Asked,
   'ask.poll': Answered,
-  'ask.take': Answered,
   'ask.vault.poll': Schema.Struct({ state, keys: Schema.optional(Schema.String) }),
   'pin.lock': Schema.Struct({ locked: Schema.String }),
   'pin.open': Schema.Struct({ is_right: Schema.Boolean, keys: Schema.optional(Schema.String) }),
 } as const
 
 type Replies = typeof replies
+
+/** Half a minute. */
+const DOWNLOAD_TRIES = 60
 
 export class Core extends Context.Service<
   Core,
@@ -169,54 +183,74 @@ export class Core extends Context.Service<
     readonly download: (
       file: Readonly<{ id: string; file: string; key: string }>,
     ) => Effect.Effect<Uint8Array<ArrayBuffer>, CoreError>
-    /** Waits, beside all calls, until a meeting point tells of a change or ten minutes went by. */
-    readonly hear: Effect.Effect<boolean, CoreError>
+    /** Keeps the vault alike with the other devices while it runs, beside all calls. Each news says how things are now. */
+    readonly follow: Stream.Stream<News>
   }
 >()('@inkan/extension/core/core') {
   static readonly layer = Layer.effect(
     this,
     Effect.gen(function* () {
-      /** A module does one call at a time, so what waits for long has one of its own. */
-      const makeCall = Effect.gen(function* () {
-        const turn = yield* Semaphore.make(1)
-        const run = makeRun()
-        return <Name extends keyof Replies>(name: Name, input: Input = {}) =>
-          Effect.tryPromise({
-            try: () => run(name, input),
-            catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
-          }).pipe(
-            turn.withPermit,
-            Effect.flatMap(reply =>
-              reply.isRefused
-                ? Effect.sync(() => log('WARN', `${name} failed: ${reply.text}`)).pipe(
-                    Effect.andThen(new CoreError({ message: reply.text })),
-                  )
-                : Schema.decodeEffect(Schema.fromJsonString(replies[name]))(reply.text).pipe(
-                    Effect.mapError(
-                      () => new CoreError({ message: 'The core has another version' }),
-                    ),
-                  ),
-            ),
-          )
-      })
-      const call = yield* makeCall
-      const listen = yield* makeCall
-      return Core.of({
-        call,
-        download: file =>
-          Effect.tryPromise({
-            // A module of its own, whose memory goes with it.
-            try: () => makeRun()('file.download', file),
-            catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
-          }).pipe(
-            Effect.flatMap(reply =>
-              reply.isRefused || reply.file === undefined
-                ? new CoreError({ message: reply.text })
-                : Effect.succeed(reply.file),
-            ),
+      /** A module does one call at a time. */
+      const turn = yield* Semaphore.make(1)
+      const run = makeRun()
+      const call = <Name extends keyof Replies>(name: Name, input: Input = {}) =>
+        Effect.tryPromise({
+          try: () => run(name, input),
+          catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
+        }).pipe(
+          // The engine looks at once at what was written.
+          Effect.tap(() => Effect.sync(poke)),
+          turn.withPermit,
+          Effect.flatMap(reply =>
+            reply.isRefused
+              ? Effect.sync(() => log('WARN', `${name} failed: ${reply.text}`)).pipe(
+                  Effect.andThen(new CoreError({ message: reply.text })),
+                )
+              : Schema.decodeEffect(Schema.fromJsonString(replies[name]))(reply.text).pipe(
+                  Effect.mapError(() => new CoreError({ message: 'The core has another version' })),
+                ),
           ),
-        hear: listen('hear').pipe(Effect.map(({ has_changed }) => has_changed)),
+        )
+
+      const follow = Stream.unwrap(
+        Effect.gen(function* () {
+          const news = yield* Queue.sliding<News>(1)
+          onNews(text => {
+            for (const now of Option.toArray(decodeNews(text))) Queue.offerUnsafe(news, now)
+          })
+          // It only ends when something broke.
+          const engine = Effect.tryPromise(() => makeRun()('follow', {})).pipe(
+            Effect.match({
+              onSuccess: ({ text }) => log('WARN', `The engine ended: ${text}`),
+              onFailure: ({ cause }) => log('WARN', `The engine ended: ${String(cause)}`),
+            }),
+            Effect.andThen(Effect.sleep('5 seconds')),
+            Effect.forever,
+          )
+          yield* Effect.forkScoped(engine)
+          return Stream.fromQueue(news)
+        }),
+      )
+
+      const download = Effect.fn('Core.download')(function* (
+        file: Readonly<{ id: string; file: string; key: string }>,
+      ) {
+        // A module of its own, whose memory goes with it.
+        const fetchFile = makeRun()
+        for (let tries = 0; tries < DOWNLOAD_TRIES; tries++) {
+          if (tries > 0) yield* Effect.sleep('500 millis')
+          const reply = yield* Effect.tryPromise({
+            try: () => fetchFile('file.download', file),
+            catch: () => new CoreError({ message: 'Something went wrong. Try again' }),
+          })
+          if (reply.isRefused) return yield* new CoreError({ message: reply.text })
+          if (reply.file !== undefined) return reply.file
+          // It is on its way from another device.
+          yield* Effect.sync(poke)
+        }
+        return yield* new CoreError({ message: 'No device online has this file' })
       })
+      return Core.of({ call, download, follow })
     }),
   )
 }

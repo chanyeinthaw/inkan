@@ -2,8 +2,8 @@
  * The background: it holds what may be used without asking again, asks for the rest, and answers pages and the popup.
  * A page is told only what belongs to the address that the browser gives for it.
  */
-import { Clock, Effect, Option } from 'effect'
-import { approveHere, manageSessions } from './bridge.ts'
+import { Clock, Effect, Option, Stream } from 'effect'
+import { linkHere, manageSessions } from './bridge.ts'
 import {
   type Device,
   type Request,
@@ -11,11 +11,13 @@ import {
   Core,
   CoreError,
   type Entry,
+  type News,
   type Past,
+  type Progress,
   type Status,
   type Value,
 } from './core/core.ts'
-import { Icons } from './icons.ts'
+import { dataUrl, Icons } from './icons.ts'
 import { toText } from './page/channel.ts'
 import { type Asking, EMPTY, type Offer, type Session, Store, type Target } from './store.ts'
 import {
@@ -34,6 +36,8 @@ import {
 /** How long the values of an approval for once wait for their use. */
 const ONCE_MS = 60_000
 const MAX_TRIES = 5
+/** How long a connection may take before it is worth a word. */
+const GRACE_MS = 5_000
 
 const SYSTEMS = new Map<string, string>([
   ['mac', 'Mac'],
@@ -43,13 +47,11 @@ const SYSTEMS = new Map<string, string>([
 ])
 
 /** What the vault calls this browser, such as `Chrome on Mac`. */
-const browserName = Effect.promise(() => chrome.runtime.getPlatformInfo()).pipe(
-  Effect.map(({ os }) => {
-    const agent = navigator.userAgent
-    const browser = agent.includes('Edg/') ? 'Edge' : agent.includes('OPR/') ? 'Opera' : 'Chrome'
-    return `${browser} on ${SYSTEMS.get(os) ?? os}`
-  }),
-)
+function browserName(os: string) {
+  const agent = navigator.userAgent
+  const browser = agent.includes('Edg/') ? 'Edge' : agent.includes('OPR/') ? 'Opera' : 'Chrome'
+  return `${browser} on ${SYSTEMS.get(os) ?? os}`
+}
 
 /** The origin of a website, or nothing for other pages. */
 function website(address: string): string | undefined {
@@ -100,13 +102,8 @@ type Found =
   | Readonly<{ is: 'asking'; asking: Asking }>
   | Readonly<{ is: 'locked' }>
 
-const toBase64 = (bytes: Uint8Array<ArrayBuffer>) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.addEventListener('load', () => resolve(String(reader.result).split(',')[1] ?? ''))
-    reader.addEventListener('error', () => reject(new Error('The file cannot be read')))
-    reader.readAsDataURL(new Blob([bytes]))
-  })
+const toBase64 = async (bytes: Uint8Array<ArrayBuffer>) =>
+  (await dataUrl(new Blob([bytes]))).split(',')[1] ?? ''
 
 /** An entry with the changes that everybody may see. */
 function withOpen(entry: Entry, fields: ReadonlyArray<Value>): Entry {
@@ -133,6 +130,7 @@ export const makeHub = Effect.gen(function* () {
   const store = yield* Store
   const icons = yield* Icons
   const scope = yield* Effect.scope
+  const { os } = yield* Effect.promise(() => chrome.runtime.getPlatformInfo())
   let session = yield* store.session
   let status: Status = yield* core
     .call('status')
@@ -144,10 +142,13 @@ export const makeHub = Effect.gen(function* () {
   let requests: ReadonlyArray<Request> = []
   /** Matches by origin, until the vault changes. */
   let known = new Map<string, ReadonlyArray<string>>()
-  let isListening = false
-  let isOffline = false
-  let getting: View['getting'] = null
-  let isAskingMac = false
+  let getting: Progress | null = null
+  let news: News = {
+    items: 0,
+    letters: 0,
+    standing: { url: '', is_connected: false, there: [] },
+  }
+  let connectedAt = yield* Clock.currentTimeMillis
   /** What the last request to change something would write. */
   let changes:
     | Readonly<{ request: string; entry: string; fields: ReadonlyArray<Value> }>
@@ -170,12 +171,7 @@ export const makeHub = Effect.gen(function* () {
   })
 
   const findIcons = Effect.suspend(() =>
-    status.stage === 'ready' && status.url !== undefined
-      ? icons.find(
-          status.url,
-          entries.flatMap(entry => siteOf(entry.urls) ?? []),
-        )
-      : Effect.void,
+    icons.find(entries.flatMap(entry => siteOf(entry.urls) ?? [])),
   )
 
   /** Forgets everything that could open something. */
@@ -185,36 +181,6 @@ export const makeHub = Effect.gen(function* () {
     yield* icons.clear
     yield* keep(EMPTY)
   })
-
-  const setOffline = (is: boolean) =>
-    Effect.sync(() => {
-      isOffline = is
-    })
-
-  /** Page after page, between which other calls have their turn. */
-  const pages: Effect.Effect<void, CoreError> = core.call('sync').pipe(
-    Effect.tap(() => setOffline(false)),
-    Effect.flatMap(({ has_changed, has_more }) =>
-      // What was sent does not wait anymore.
-      (has_changed || entries.some(entry => entry.is_unsent) ? refresh : Effect.void).pipe(
-        Effect.andThen(Effect.suspend(() => (has_more ? pages : Effect.void))),
-      ),
-    ),
-  )
-  const sync = pages.pipe(
-    // A device that was removed learns it here.
-    Effect.tapError(() =>
-      setOffline(true).pipe(
-        Effect.andThen(refresh),
-        Effect.flatMap(() => (status.stage === 'removed' ? wipe : Effect.void)),
-        Effect.ignore,
-      ),
-    ),
-  )
-  /** What was written is safe here, and is sent by the next sync otherwise. */
-  const syncLater = Effect.suspend(() =>
-    status.stage === 'ready' ? sync.pipe(Effect.ignore, Effect.forkIn(scope)) : Effect.void,
-  )
 
   const find = (id: string) => [...entries, ...trashed].find(entry => entry.id === id)
 
@@ -228,11 +194,10 @@ export const makeHub = Effect.gen(function* () {
 
   // ---- Reading ----
 
-  /** Whether an approval still counts. Without the server, its own end does. */
   const stillCounts = (request: string) =>
     core.call('ask.poll', { request }).pipe(
       Effect.map(answer => answer.state === 'approved'),
-      Effect.orElseSucceed(() => true),
+      Effect.orElseSucceed(() => false),
     )
 
   const dropGrants = (used: ReadonlySet<string>) =>
@@ -270,27 +235,6 @@ export const makeHub = Effect.gen(function* () {
     return started
   })
 
-  /** Has the Mac app on this computer ask for Touch ID, if there is one. Otherwise other devices may still answer. */
-  const approveOnMac = (asking: Asking, hasOthers: boolean) =>
-    Effect.suspend(() => {
-      // Its question still shows.
-      if (isAskingMac) return Effect.void
-      isAskingMac = true
-      const { request } = asking
-      return approveHere(request).pipe(
-        Effect.flatMap(answer => core.call('ask.take', { request, answer })),
-        Effect.catch(() => Effect.succeed<Answered>({ state: hasOthers ? 'waiting' : 'expired' })),
-        Effect.flatMap(answer => settle(asking, answer)),
-        Effect.ignore,
-        Effect.ensuring(
-          Effect.sync(() => {
-            isAskingMac = false
-          }),
-        ),
-        Effect.forkIn(scope),
-      )
-    })
-
   /**
    * The encrypted fields of an entry, from memory or by the PIN, or an approval that was asked for. The keys of its
    * files and its passkeys are not among them: each is asked for by itself.
@@ -316,15 +260,9 @@ export const makeHub = Effect.gen(function* () {
     if (old?.state === 'waiting' && old.want === 'read' && isSame) {
       const asking = { ...old, target: target ?? old.target }
       yield* keep({ asking })
-      yield* approveOnMac(asking, true)
       return { is: 'asking', asking } satisfies Found
     }
-    const { request, link } = yield* core.call('ask', {
-      id: entry.id,
-      names,
-      site,
-      is_local: true,
-    })
+    const { request } = yield* core.call('ask', { id: entry.id, names, site })
     const asking = yield* begin({
       want: 'read',
       entry: entry.id,
@@ -334,8 +272,6 @@ export const makeHub = Effect.gen(function* () {
       target,
       pin: '',
     })
-    // Whoever answers first, this Mac or another device, ends it.
-    yield* approveOnMac(asking, link !== '')
     return { is: 'asking', asking } satisfies Found
   })
 
@@ -405,7 +341,7 @@ export const makeHub = Effect.gen(function* () {
       return
     }
     if (answer.state === 'approved' && changes?.request === asking.request) {
-      // It shows at once. The written change comes with the next sync, which the meeting point tells of.
+      // It shows at once. The written change comes from the device that approved it.
       const { entry: id, fields } = changes
       const all = [...entries, ...trashed].map(entry =>
         entry.id === id ? withOpen(entry, fields) : entry,
@@ -440,33 +376,37 @@ export const makeHub = Effect.gen(function* () {
     session.asking?.state === 'waiting' ? poll(session.asking).pipe(Effect.ignore) : Effect.void,
   )
 
-  /** Hears from a meeting point when something changed or a request was answered. Ends when it cannot be reached. */
-  const listening = Effect.gen(function* () {
-    while (status.stage === 'ready') {
-      if (!(yield* core.hear)) continue
-      yield* sync.pipe(Effect.ignore)
-      yield* lookAtRequest
+  /** Takes what the engine tells. */
+  const hear = Effect.fn('Hub.hear')(function* (now: News) {
+    const before = news
+    news = now
+    if (now.standing.is_connected) connectedAt = yield* Clock.currentTimeMillis
+    if (status.stage === 'joining') return yield* look
+    if (now.items !== before.items) {
+      yield* refresh
+      if (status.stage === 'removed') yield* wipe
     }
+    yield* lookAtRequest
   })
-  const listen: Effect.Effect<void> = Effect.suspend(() => {
-    if (isListening || status.stage !== 'ready') return Effect.void
-    isListening = true
-    return listening.pipe(
-      Effect.ignore,
-      // A connection also ends when the computer sleeps, so the sync says whether the server is there. What this browser wrote meanwhile goes first.
-      Effect.andThen(Effect.sleep('5 seconds')),
-      Effect.andThen(sync.pipe(Effect.ignore)),
-      Effect.andThen(lookAtRequest),
-      Effect.ensuring(
-        Effect.sync(() => {
-          isListening = false
-        }),
-      ),
-      Effect.andThen(Effect.suspend(() => listen)),
-      Effect.forkIn(scope),
-      Effect.asVoid,
-    )
-  })
+
+  const deviceName = (id: string) => devices.find(device => device.id === id)?.name ?? ''
+
+  /** Another app on this computer connects this browser. */
+  const isHere = () => news.standing.url.startsWith('http://127.0.0.1:')
+
+  const through = () => {
+    const mine = devices.find(device => device.is_this)?.through ?? ''
+    return mine === '' ? (status.relay ?? '').replace(/^https?:\/\//, '') : deviceName(mine)
+  }
+
+  const trouble = (now: number) => {
+    const { is_connected, there } = news.standing
+    if (!is_connected) {
+      if (now - connectedAt < GRACE_MS) return ''
+      return isHere() ? 'Open Inkan on This Mac' : 'Cannot Reach the Relay'
+    }
+    return there.length === 0 && status.stage === 'ready' ? 'No Devices Online' : ''
+  }
 
   // ---- Pages ----
 
@@ -578,7 +518,7 @@ export const makeHub = Effect.gen(function* () {
   ) {
     const { request } = yield* core.call('ask.write', { id: entry.id, fields, site })
     changes = { request, entry: entry.id, fields }
-    const asking = yield* begin({
+    yield* begin({
       want: 'write',
       entry: entry.id,
       names: [],
@@ -587,13 +527,11 @@ export const makeHub = Effect.gen(function* () {
       target: null,
       pin: '',
     })
-    yield* approveOnMac(asking, true)
   })
 
   const add = Effect.fn('Hub.add')(function* (fields: ReadonlyArray<Value>) {
     yield* core.call('entry.save', { fields })
     yield* refresh
-    yield* syncLater
   })
 
   const saveOffer = Effect.fn('Hub.saveOffer')(function* (sender: Sender) {
@@ -653,7 +591,6 @@ export const makeHub = Effect.gen(function* () {
       ...(entry === '' ? undefined : { entry }),
     })
     yield* refresh
-    yield* syncLater
     return {
       state: 'done',
       done: {
@@ -780,50 +717,22 @@ export const makeHub = Effect.gen(function* () {
     })
   })
 
-  const join = Effect.fn('Hub.join')(function* (url: string) {
-    const name = yield* browserName
-    const joining = yield* core.call('join.start', { url, name, kind: 'extension' })
+  const join = Effect.fn('Hub.join')(function* (link: string) {
+    const about = { link, name: browserName(os), kind: 'extension' }
+    const { fingerprint } = yield* core.call('join.start', about)
     yield* wipe
-    yield* keep({ joining })
+    yield* keep({ fingerprint })
     yield* refresh
   })
 
-  /** Takes the vault to its end, whether the popup is open or not. */
-  const take = Effect.gen(function* () {
-    while (getting !== null) {
-      const { is_done, progress } = yield* core.call('join.poll')
-      if (is_done) {
-        getting = null
-        yield* keep({ joining: null })
-        yield* refresh
-        yield* listen
-      } else if (progress !== undefined) getting = { progress, is_stuck: false }
-    }
-  }).pipe(
-    Effect.catch(() =>
-      Effect.sync(() => {
-        if (getting !== null) getting = { ...getting, is_stuck: true }
-      }),
-    ),
-  )
-
   const look = Effect.gen(function* () {
     if (status.stage !== 'joining') return
-    if (getting === null && status.is_let_in !== true) {
-      const { is_done, progress } = yield* core.call('join.poll')
-      if (is_done) {
-        yield* keep({ joining: null })
-        yield* refresh
-        return yield* listen
-      }
-      if (progress === undefined) return
-      getting = { progress, is_stuck: true }
-    }
-    // It goes on after a failure, or after Chrome ended the background.
-    getting ??= { progress: { done: 0, total: 0 }, is_stuck: true }
-    if (!getting.is_stuck) return
-    getting = { ...getting, is_stuck: false }
-    yield* take.pipe(Effect.forkIn(scope))
+    const { is_done, progress } = yield* core.call('join.poll')
+    getting = progress ?? null
+    if (!is_done) return
+    getting = null
+    yield* keep({ fingerprint: '' })
+    yield* refresh
   })
 
   const read = Effect.fn('Hub.read')(function* (
@@ -872,14 +781,19 @@ export const makeHub = Effect.gen(function* () {
         // What ended before is no news anymore.
         if (session.asking !== null && session.asking.state !== 'waiting') yield* cancel
         yield* look
-        yield* syncLater
         yield* findIcons.pipe(Effect.forkIn(scope))
         return null
       case 'look':
         yield* look
         return null
       case 'join':
-        yield* join(ask.url)
+        yield* join(ask.link)
+        return null
+      case 'join-here':
+        yield* linkHere.pipe(
+          Effect.mapError(() => new CoreError({ message: 'Open Inkan on this Mac' })),
+          Effect.flatMap(join),
+        )
         return null
       case 'forget':
         yield* forget
@@ -908,10 +822,6 @@ export const makeHub = Effect.gen(function* () {
         const { code, seconds_left } = yield* core.call('otp.code', { address: ask.address })
         return `${code} ${seconds_left}`
       }
-      case 'sync':
-        yield* sync
-        yield* refresh
-        return null
       case 'end-session':
       case 'requests': {
         const ending = ask.ask === 'end-session' ? ask.id : ''
@@ -980,11 +890,13 @@ export const makeHub = Effect.gen(function* () {
       ...done,
       stage: status.stage,
       name: status.name ?? '',
-      server: status.url ?? '',
+      through: through(),
+      is_mac: os === 'mac',
       host,
-      joining: session.joining,
+      fingerprint: session.fingerprint,
       getting,
-      is_offline: isOffline,
+      trouble: trouble(yield* Clock.currentTimeMillis),
+      online: news.standing.there,
       has_newer: status.has_newer,
       entries: [...entries, ...trashed],
       devices,
@@ -1031,19 +943,19 @@ export const makeHub = Effect.gen(function* () {
 
   const tick = Effect.gen(function* () {
     if (status.stage !== 'ready') return
-    yield* listen
     yield* tidy
     yield* lookAtRequest
   })
 
   yield* refresh.pipe(Effect.ignore)
-  yield* syncLater
-  yield* listen
+  yield* core.follow.pipe(
+    Stream.runForEach(now => hear(now).pipe(Effect.ignore)),
+    Effect.forkIn(scope),
+  )
   return {
     page,
     popup,
     tick,
-    sync: syncLater,
     lock: keep({ keys: null }),
     closed: dropOffer,
     shortcut,
