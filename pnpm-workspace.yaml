@@ -21,6 +21,7 @@ overrides:
 
 allowBuilds:
   esbuild: true
+  workerd: true
 
 peerDependencyRules:
   allowAny:

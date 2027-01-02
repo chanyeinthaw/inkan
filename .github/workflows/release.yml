@@ -54,6 +54,14 @@ jobs:
               asset="inkan-extension-$INKAN_VERSION.zip"
               if [ ! -f "dist/$asset" ]; then cp "$(find apps -name "$asset" -print -quit)" dist/; fi
               scripts/devices.sh
+          - part: relay
+            runner: ubuntu-24.04
+            run: |
+              pnpm install --frozen-lockfile
+              pnpm check
+              pnpm --filter @inkan/relay build
+              node tests/relay.ts
+              cp apps/relay/dist/relay.js "dist/inkan-relay-$INKAN_VERSION.js"
           # Each simulation draws its own runs, so three at a time are as good as one that is three times as long.
           - part: checks
             runner: ubuntu-24.04
@@ -91,9 +99,9 @@ jobs:
           shared-key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@v4
-        if: matrix.part == 'extension'
+        if: matrix.part == 'extension' || matrix.part == 'relay'
       - uses: actions/setup-node@v4
-        if: matrix.part == 'extension'
+        if: matrix.part == 'extension' || matrix.part == 'relay'
         with:
           node-version: 26
       - name: Build
@@ -119,14 +127,15 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksum and publish all five assets together
+      - name: Checksum and publish all six assets together
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: dist
         run: |
           version=${GITHUB_REF_NAME#v}
           files=("inkan-$version-linux-x64.tar.gz" "inkan-$version-darwin-arm64.tar.gz"
-                 "Inkan-$version-mac-arm64.zip" "inkan-extension-$version.zip" "Inkan-$version.ipa")
+                 "Inkan-$version-mac-arm64.zip" "inkan-extension-$version.zip" "Inkan-$version.ipa"
+                 "inkan-relay-$version.js")
           sha256sum "${files[@]}" > SHA256SUMS
           flags=(--latest)
           if [[ "$version" == *-latest.* ]]; then flags=(--prerelease --latest=false); fi

@@ -1,0 +1,22 @@
+{
+  "name": "@inkan/relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "tsc --noEmit",
+    "dev": "alchemy dev",
+    "deploy": "alchemy deploy --stage production"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261013.1",
+    "@effect/platform-node": "4.2.1",
+    "miniflare": "5.20261217.1",
+    "typescript": "catalog:"
+  }
+}
