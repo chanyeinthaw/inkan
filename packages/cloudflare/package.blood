@@ -1,0 +1,6 @@
+/// Puts a relay on somebody's own Cloudflare account.
+Package {
+    name: "cloudflare"
+    src: "src"
+    deps: [Dep { name: "crypto" }, Dep { name: "fetch" }, Dep { name: "relay", caps: [.Clock] }]
+}

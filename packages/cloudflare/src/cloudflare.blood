@@ -1,0 +1,139 @@
+/// A relay on somebody's own Cloudflare account, made with an API token that is used once and not kept. The token needs
+/// Account Settings: Read and Workers Scripts: Edit.
+namespace cloudflare
+
+pub struct Failure { pub message: str }
+
+priv fn problem(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// `place` is what its addresses at workers.dev end with, or empty when it has none yet.
+@derive(Eq, std.Json)
+pub struct Account { pub id: str, pub name: str, pub place: str }
+
+/// What a token has to be able to do, in Cloudflare's words.
+@derive(Eq, std.Json)
+pub struct Check { pub name: str, pub is_ok: bool }
+
+@derive(Eq, std.Json)
+pub struct Found { pub checks: Vec<Check>, pub accounts: Vec<Account> }
+
+/// Whether a relay can be made with the token.
+pub fn Found.is_ready(f: Found) -> bool { !f.accounts.is_empty() && f.checks.all({ c => c.is_ok }) }
+
+/// A new relay and a room in it, as `peers.Room` has them.
+pub struct Made { pub url: str, pub room: str, pub key: str }
+
+/// The address that a relay gets in an account, unless there is one already.
+pub fn Account.address(a: Account) -> str { if a.place.is_empty() { "" } else { "$NAME.${a.place}.workers.dev" } }
+
+priv const API: str = "https://api.cloudflare.com/client/v4"
+priv const NAME: str = "inkan"
+
+priv struct Answer { priv status: i64, priv body: Vec<u8> }
+
+priv fn Answer.is_ok(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
+
+/// Whether the token may not do it.
+priv fn Answer.is_denied(a: Answer) -> bool { a.status == 400 || a.status == 401 || a.status == 403 }
+
+priv fn call(token: str, method: str, path: str, type: str, body: [u8]) -> Answer needs { fetch.Http } fails { Failure } {
+    let r = fetch.Http.send(fetch.Request {
+        method: method.clone(), url: "$API/$path", follow: false, timeout_ms: 30_000,
+        headers: [("Authorization", "Bearer $token"), ("Content-Type", type.clone())], body: body.to_vec()
+    }) catch { _ => fail problem("Cannot reach Cloudflare") }
+    Answer { status: r.status, body: r.body }
+}
+
+priv fn get(token: str, path: str) -> Answer needs { fetch.Http } fails { Failure } { call(token, "GET", path, JSON, std.bytes.of_str(""))? }
+
+priv const JSON: str = "application/json"
+
+@derive(std.Json)
+priv struct Reply<T> { priv result: T }
+
+priv fn result<T: std.Json>(a: Answer) -> T fails { Failure } {
+    let reply = std.json.decode_bytes<Reply<T>>(a.body) catch { _ => fail problem("Cloudflare gave an answer that Inkan does not know") }
+    reply.result
+}
+
+@derive(std.Json)
+priv struct Named { priv id: str, priv name: str = "" }
+
+@derive(std.Json)
+priv struct Place { priv subdomain: str = "" }
+
+/// What a token can do, and its accounts.
+pub fn look(token: str) -> Found needs { fetch.Http } fails { Failure } {
+    let all = get(token, "accounts?per_page=50")?
+    let accounts: Vec<Account> = []
+    let can_edit = false
+    if all.is_ok() {
+        for a in result<Vec<Named>>(all)? {
+            let at = get(token, "accounts/${a.id}/workers/subdomain")?
+            // Nothing says what a token may write. A script that does not exist tells it: only who may write hears that.
+            let tried = call(token, "POST", "accounts/${a.id}/workers/scripts/$NAME-no-such-script/subdomain", JSON, std.bytes.of_str("{\"enabled\":false}"))?
+            if tried.is_denied() { continue }
+            can_edit = true
+            accounts.push(Account { id: a.id.clone(), name: a.name.clone(), place: if at.is_ok() { result<Place>(at)?.subdomain } else { "" } })
+        }
+    }
+    let can_read = all.is_ok() && !result<Vec<Named>>(all)?.is_empty()
+    let is_token = can_read || get(token, "user/tokens/verify")?.is_ok()
+    Found {
+        checks: [Check { name: "Token works", is_ok: is_token }, Check { name: "Account Settings: Read", is_ok: can_read }, Check { name: "Workers Scripts: Edit", is_ok: can_edit }],
+        accounts
+    }
+}
+
+priv fn random(n: u32) -> Vec<u8> needs { crypto.Crypto } fails { Failure } { crypto.Crypto.random(n) catch { e => fail problem(e.message) } }
+
+@derive(std.Json)
+priv struct Binding { priv type: str, priv name: str, @std.Json(omit_empty) priv text: str = "", @std.Json(omit_empty) priv class_name: str = "" }
+
+@derive(std.Json)
+priv struct Migrations { priv new_tag: str, priv new_sqlite_classes: Vec<str> }
+
+@derive(std.Json)
+priv struct Metadata { priv main_module: str, priv compatibility_date: str, priv compatibility_flags: Vec<str>, priv bindings: Vec<Binding>, priv migrations: Migrations }
+
+/// Uploads the relay, whose program is `code`, and answers a room in it. Nobody has the relay's secret afterwards.
+pub fn make(token: str, account: Account, code: [u8]) -> Made needs { crypto.Crypto, fetch.Http } fails { Failure } {
+    let place = account.place.clone()
+    if place.is_empty() {
+        // It is the account's own name for all of its workers, and is free because nobody else would take it.
+        place = "$NAME-${std.enc.hex_str(random(5)?)}"
+        if !call(token, "PUT", "accounts/${account.id}/workers/subdomain", JSON, std.bytes.of_str("{\"subdomain\":\"$place\"}"))?.is_ok() { fail problem("Open Workers in your Cloudflare dashboard once, and try again") }
+    }
+    // What is there already may be the relay of another vault.
+    let scripts = result<Vec<Named>>(get(token, "accounts/${account.id}/workers/scripts")?)?
+    let name = if scripts.any({ s => s.id == NAME }) { "$NAME-${std.enc.hex_str(random(3)?)}" } else { NAME.clone() }
+
+    let secret = random(32)?
+    let about = Metadata {
+        main_module: "relay.js", compatibility_date: "2026-11-01", compatibility_flags: ["nodejs_compat"]
+        bindings: [
+            Binding { type: "secret_text", name: "RELAY_SECRET", text: std.enc.base64_str(secret, .UrlNoPad) }
+            Binding { type: "durable_object_namespace", name: "Room", class_name: "Room" }
+        ]
+        migrations: Migrations { new_tag: "v1", new_sqlite_classes: ["Room"] }
+    }
+    let line = "inkan${std.enc.hex_str(random(12)?)}"
+    let body = std.bytes.Bytes.new()
+    body.push_str("--$line\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n${std.json.encode(about)}\r\n")
+    body.push_str("--$line\r\nContent-Disposition: form-data; name=\"relay.js\"; filename=\"relay.js\"\r\nContent-Type: application/javascript+module\r\n\r\n")
+    body.push_bytes(code)
+    body.push_str("\r\n--$line--\r\n")
+    let script = "accounts/${account.id}/workers/scripts/$name"
+    let sent = call(token, "PUT", script, "multipart/form-data; boundary=$line", body.view_of())?
+    if !sent.is_ok() { fail problem("Cloudflare did not take the relay (${sent.status})") }
+    if !call(token, "POST", "$script/subdomain", JSON, std.bytes.of_str("{\"enabled\":true,\"previews_enabled\":false}"))?.is_ok() { fail problem("Cloudflare did not give the relay an address") }
+
+    let room = std.enc.hex_str(random(16)?)
+    Made { url: "https://$name.$place.workers.dev", key: std.enc.base64_str(relay.key_of(secret, room), .Standard), room }
+}
+
+/// Whether the relay answers at its address, which takes up to a minute after it was made.
+pub fn is_there(url: str) -> bool needs { fetch.Http } {
+    let r = fetch.Http.send(fetch.Request { url: "$url/", timeout_ms: 5_000 }) catch { _ => return false }
+    r.status == 200
+}
