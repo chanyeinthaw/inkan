@@ -85,5 +85,5 @@ pub fn edit_session(mut s: vault.State, me: vault.Me, keys: vault.Keys, t: sync.
     let r = t.request.clone()
     r.reads = reads.clone()
     let hours = if extend > 0 { extend } else { t.hours }
-    answer(s, r.id, approval.grant(mut s, me, keys, r, hours, t.answered_at, if extend > 0 { 0 } else { t.until() })?)?
+    answer(s, r.id, approval.grant(mut s, me, keys, r, hours, t.answered_at, if extend > 0 { 0 } else { t.until() }, t.edits + 1)?)?
 }

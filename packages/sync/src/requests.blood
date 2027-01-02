@@ -18,6 +18,7 @@ pub struct Ticket {
     /// The session duration, or zero for once.
     pub hours: u64 = 0
     pub deadline: i64 = 0
+    pub edits: u64 = 0
     /// When each entry of a session was opened last.
     pub usage: Vec<Seen> = []
 }
@@ -40,6 +41,7 @@ pub fn read_ticket(s: vault.State, a: Asked, now: i64) -> Ticket needs { crypto.
         if (t.request.is_session() || t.request.want == "expand") && answer.approved {
             if !vault.is_time(answer.deadline) || answer.deadline > t.until() { fail vault.problem("Invalid session deadline") }
             t.deadline = answer.deadline
+            t.edits = answer.edits
             t.request.reads = answer.scope.clone()
         }
     }

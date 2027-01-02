@@ -5,6 +5,9 @@ namespace extension
 priv struct Paper { priv kind: str, priv id: str = "", priv at: i64 = 0, priv text: str = "" }
 
 @derive(std.Json)
+priv struct Swapped { priv kind: str, priv id: str, priv at: i64, priv before: Option<str>, priv text: str }
+
+@derive(std.Json)
 priv struct Some { priv kind: str, priv start: str, priv before: i64, priv limit: u64 }
 
 @derive(Copy, std.Json)
@@ -13,6 +16,7 @@ priv struct After { priv rev: u64, priv limit: u64 }
 pub layer Desk: sync.Desk needs { Browser } {
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem } { let _ = say("desk.put", std.json.encode(Paper { kind: kind.clone(), id: id.clone(), at, text: text.clone() }))? }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem } { ask<Option<str>>("desk.get", std.json.encode(Paper { kind: kind.clone(), id: id.clone() }))? }
+    fn swap(kind: str, id: str, at: i64, before: Option<str>, text: str) -> bool fails { vault.Problem } { ask<bool>("desk.swap", std.json.encode(Swapped { kind: kind.clone(), id: id.clone(), at, before: before.clone(), text: text.clone() }))? }
     fn all(kind: str) -> Vec<str> fails { vault.Problem } { ask<Vec<str>>("desk.all", std.json.encode(Paper { kind: kind.clone() }))? }
     fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem } {
         // More than any time, and still a whole number in JavaScript.

@@ -55,6 +55,8 @@ pub struct Answer { pub request: str, pub device: str, pub at: i64, pub approved
     @std.Json(omit_empty) pub scope: Vec<Read> = []
     pub previous: i64 = 0
     pub deadline: i64 = 0
+    /// How often the session was changed.
+    pub edits: u64 = 0
 }
 
 @derive(std.Json)
@@ -194,10 +196,10 @@ priv fn answer_context(r: Request, change: str, field: str) -> Vec<u8> { std.byt
 /// Approves a request. What it wants to read is opened and locked again for its one-time key, and what it wants to
 /// write is written, to be synced before the answer is sent.
 pub fn approve(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    grant(mut s, me, keys, r, hours, 0, 0)?
+    grant(mut s, me, keys, r, hours, 0, 0, 0)?
 }
 
-pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64, previous: i64, deadline: i64) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hours: u64, previous: i64, deadline: i64, edits: u64) -> vault.Signed needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     if r.is_session() && (hours == 0 || hours > MAX_HOURS || r.reads.is_empty()) { fail vault.problem("Choose a session duration and at least one secret") }
     let box = vault.unbase64(r.box)?
     let locks: Vec<Unlocked> = []
@@ -220,7 +222,7 @@ pub fn grant(mut s: vault.State, me: vault.Me, keys: vault.Keys, r: Request, hou
     }
     let answer = Answer {
         request: r.id.clone(), device: me.device.clone(), at: std.num.max(vault.now(), previous + 1), approved: true,
-        hours: if r.is_session() { hours } else { 0 }, locks, previous, deadline,
+        hours: if r.is_session() { hours } else { 0 }, locks, previous, deadline, edits,
         scope: if r.is_session() || r.want == "expand" { r.reads.clone() } else { [] }
     }
     vault.sign(vault.unbase64(me.sign)?, "answer", answer)?

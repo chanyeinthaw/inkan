@@ -68,12 +68,21 @@ priv fn Act.is_whole(a: Act) -> bool {
     }
 }
 
-/// All of one kind, so that nothing hides among others.
+/// Whether two do the same, and neither takes away what the other gives.
+priv fn is_alike(a: Act, b: Act) -> bool {
+    match (a, b) {
+        (.Collect { is_in: x, .. }, .Collect { is_in: y, .. }) => x == y,
+        (.Allow { is_allowed: x, .. }, .Allow { is_allowed: y, .. }) => x == y,
+        (_, _) => a.kind() == b.kind(),
+    }
+}
+
+/// All alike, so that nothing hides among others.
 priv fn are_plain(acts: Vec<Act>) -> bool {
     if acts.is_empty() || acts.len() > MOST_ACTS { return false }
     let kind = acts[0].kind()
     if (kind == "remove" || kind == "extend" || kind == "add") && acts.len() > 1 { return false }
-    acts.all({ a => a.kind() == kind && a.is_whole() })
+    acts.all({ a => is_alike(a, acts[0]) && a.is_whole() })
 }
 
 /// One line, whatever an agent put into it.

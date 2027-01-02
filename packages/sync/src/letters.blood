@@ -7,6 +7,8 @@ pub service Desk {
     /// `kind` is `request` or `seen`, or one of those that `peers` has for itself.
     fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem }
+    /// The same as `put`, but only while `before` is what is there. Answers whether it was.
+    fn swap(kind: str, id: str, at: i64, before: Option<str>, text: str) -> bool fails { vault.Problem }
     /// The latest first.
     fn all(kind: str) -> Vec<str> fails { vault.Problem }
     /// Up to `limit` from before `before` whose id starts with `start`, the latest first.
@@ -34,15 +36,19 @@ pub fn sweep_letters() needs { Desk, std.sys.Clock } fails { vault.Problem } {
 /// fit, which can change with what this device learns of the vault.
 pub fn take_letter(s: vault.State, l: Letter) -> bool needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
     if !vault.is_time(l.at) { return false }
-    let .Some((id, text)) = merge(s, l)? else { return false }
-    // One that says nothing new is not passed on again.
-    if Desk.get(l.kind, id)? == .Some(text.clone()) { return false }
-    Desk.put(l.kind, id, l.at, text)?
-    true
+    loop {
+        let .Some(m) = merge(s, l)? else { return false }
+        // One that says nothing new is not passed on again.
+        if m.before == .Some(m.text.clone()) { return false }
+        // Another program on this device can have changed it meanwhile.
+        if Desk.swap(l.kind, m.id, l.at, m.before, m.text)? { return true }
+    }
 }
 
-/// What a letter and what is here come to, with the id that it has here.
-priv fn merge(s: vault.State, l: Letter) -> Option<(str, str)> needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
+/// What a letter and what is here, which is `before`, come to.
+priv struct Merged { priv id: str, priv before: Option<str>, priv text: str }
+
+priv fn merge(s: vault.State, l: Letter) -> Option<Merged> needs { crypto.Crypto, Desk, std.sys.Clock } fails { vault.Problem } {
     let now = vault.now()
     match l.kind {
         "request" => {
@@ -53,7 +59,8 @@ priv fn merge(s: vault.State, l: Letter) -> Option<(str, str)> needs { crypto.Cr
             if given.revoke is .Some(signed) { approval.check_end(s, r, signed)? }
             if !vault.is_time(given.at) { return .None }
             let out = Asked { at: given.at, request: given.request.clone(), answer: given.answer.clone(), revoke: given.revoke.clone() }
-            if Desk.get("request", r.id)? is .Some(text) {
+            let before = Desk.get("request", r.id)?
+            if before is .Some(text) {
                 let here = vault.read<Asked>(text)?
                 out.at = std.num.min(out.at, here.at)
                 out.request = here.request.clone()
@@ -61,28 +68,34 @@ priv fn merge(s: vault.State, l: Letter) -> Option<(str, str)> needs { crypto.Cr
                 // Once it was ended, it stays so.
                 if here.revoke is .Some(x) && !(out.revoke is .Some(y) && y.text < x.text) { out.revoke = .Some(x) }
             }
-            .Some((r.id.clone(), std.json.encode(out)))
+            .Some(Merged { id: r.id.clone(), before, text: std.json.encode(out) })
         },
         "seen" => {
             if l.at < now - SEEN_MS { return .None }
             let given = vault.read<Kept>(l.text)?
             let x = seen_by(s, given.device, given.signed)?
             let id = seen_id(given.device, x, std.num.min(x.at, l.at))
-            if Desk.get("seen", id)? is .Some(text) {
+            let before = Desk.get("seen", id)?
+            if before is .Some(text) {
                 let here = vault.read<Kept>(text)?
                 let y = vault.read<Seen>(here.signed.text)?
                 if y.at > x.at || (y.at == x.at && here.signed.text >= given.signed.text) { return .None }
             }
-            .Some((id, std.json.encode(given)))
+            .Some(Merged { id, before, text: std.json.encode(given) })
         },
         _ => .None,
     }
 }
 
-/// Of two answers, the later counts.
+/// Which of two answers counts, in whichever order they come: the one after more changes. Of two that were made apart it
+/// is the one that gives less, and then the later.
 priv fn later(a: Option<vault.Signed>, b: Option<vault.Signed>) -> Option<vault.Signed> fails { vault.Problem } {
     let .Some(x) = a else { return b.clone() }
     let .Some(y) = b else { return a.clone() }
-    let (at, other) = (vault.read<approval.Answer>(x.text)?.at, vault.read<approval.Answer>(y.text)?.at)
-    if at > other || (at == other && x.text >= y.text) { .Some(x.clone()) } else { .Some(y.clone()) }
+    let (one, other) = (vault.read<approval.Answer>(x.text)?, vault.read<approval.Answer>(y.text)?)
+    let is_first = if one.edits != other.edits { one.edits > other.edits }
+        else if one.scope.len() != other.scope.len() { one.scope.len() < other.scope.len() }
+        else if one.at != other.at { one.at > other.at }
+        else { x.text >= y.text }
+    .Some(if is_first { x.clone() } else { y.clone() })
 }

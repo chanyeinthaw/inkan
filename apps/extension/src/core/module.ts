@@ -56,6 +56,15 @@ const readPaper = json(
     text: Schema.String,
   }),
 )
+const readPaperSwap = json(
+  Schema.Struct({
+    kind: Schema.String,
+    id: Schema.String,
+    at: Schema.Finite,
+    before: Schema.NullishOr(Schema.String),
+    text: Schema.String,
+  }),
+)
 const readSome = json(
   Schema.Struct({
     kind: Schema.String,
@@ -83,6 +92,7 @@ const services = new Map<string, (input: string) => Promise<unknown>>([
   ['note.get', input => database.note(readText(input))],
   ['note.set', input => database.setNote(readNote(input))],
   ['desk.put', input => database.putPaper(readPaper(input))],
+  ['desk.swap', input => database.swapPaper(readPaperSwap(input))],
   ['desk.get', input => database.paper(readPaper(input))],
   ['desk.all', input => database.papers({ ...readPaper(input), start: '' })],
   ['desk.some', input => database.papers(readSome(input))],

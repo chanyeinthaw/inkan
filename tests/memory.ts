@@ -1,5 +1,5 @@
 /** What `apps/extension/src/core/database.ts` keeps in IndexedDB, in memory. */
-import type { Paper, Row } from '../apps/extension/src/core/database.ts'
+import type { Paper, PaperSwap, Row } from '../apps/extension/src/core/database.ts'
 
 let all: ReadonlyArray<Row & { place: number; settled: boolean }> = []
 let place = 0
@@ -40,6 +40,11 @@ const keyOf = ({ kind, id }: Pick<Paper, 'kind' | 'id'>) => `${kind} ${id}`
 export async function putPaper({ kind, id, at, text }: Omit<Paper, 'rev'>) {
   rev = Math.max(Date.now(), rev + 1)
   desk.set(keyOf({ kind, id }), { kind, id, at, rev, text })
+}
+export async function swapPaper({ before, ...changed }: PaperSwap) {
+  const isSame = (desk.get(keyOf(changed))?.text ?? null) === (before ?? null)
+  if (isSame) await putPaper(changed)
+  return isSame
 }
 export const paper = async (which: Pick<Paper, 'kind' | 'id'>) => desk.get(keyOf(which))?.text
 export const papers = async ({

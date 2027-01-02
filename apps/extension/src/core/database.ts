@@ -152,11 +152,25 @@ export const setNote = (changed: Note) =>
 const allOf = (kind: string, start = '') =>
   IDBKeyRange.bound([kind, start], [kind, `${start}\uffff`])
 
-export const putPaper = ({ kind, id, at, text }: Omit<Paper, 'rev'>) =>
+const write = async (store: IDBObjectStore, { kind, id, at, text }: Omit<Paper, 'rev'>) => {
+  const newest = await done(store.index('rev').openKeyCursor(null, 'prev'))
+  const rev = Math.max(Date.now(), typeof newest?.key === 'number' ? newest.key + 1 : 0)
+  await done(store.put({ kind, id, at, rev, text } satisfies Paper))
+}
+
+export const putPaper = (changed: Omit<Paper, 'rev'>) =>
+  within('desk', 'readwrite', store => write(store, changed))
+
+/** What was there when a paper was read, which is nothing for a new one. */
+export type PaperSwap = Omit<Paper, 'rev'> & { readonly before?: string | null | undefined }
+
+/** Puts a paper only while `before` is what is there. Answers whether it was. */
+export const swapPaper = ({ before, ...changed }: PaperSwap) =>
   within('desk', 'readwrite', async store => {
-    const newest = await done(store.index('rev').openKeyCursor(null, 'prev'))
-    const rev = Math.max(Date.now(), typeof newest?.key === 'number' ? newest.key + 1 : 0)
-    await done(store.put({ kind, id, at, rev, text } satisfies Paper))
+    const found: Paper | undefined = await done(store.get([changed.kind, changed.id]))
+    const isSame = (found?.text ?? null) === (before ?? null)
+    if (isSame) await write(store, changed)
+    return isSame
   })
 
 export const paper = async ({ kind, id }: Pick<Paper, 'kind' | 'id'>) => {

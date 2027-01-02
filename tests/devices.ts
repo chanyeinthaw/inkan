@@ -108,7 +108,7 @@ type Call = <N extends keyof Replies>(name: N, input?: object) => Promise<Replie
 // ---- Devices ----
 
 /** An app's core in a process of its own, as on a Mac or iPhone. With a `port` others on its computer go through it. */
-async function app(name: string, port?: number) {
+async function app(name: string, port?: number, isConnected = true) {
   const dir = `${home}/${name}`
   await mkdir(dir, { recursive: true })
   const child = spawn(`${root}/apps/core/bin/linux/driver`, { stdio: ['pipe', 'pipe', 'inherit'] })
@@ -128,7 +128,7 @@ async function app(name: string, port?: number) {
       )
       child.stdin.write(`${number}\t${name}\t${JSON.stringify({ ...input, dir })}\n`)
     })
-  child.stdin.write(`0\tfollow\t${JSON.stringify({ dir, port })}\n`)
+  if (isConnected) child.stdin.write(`0\tfollow\t${JSON.stringify({ dir, port })}\n`)
   waiting.set('0', line => console.error(`The engine of ${name} ended: ${line}`))
   return { call, end: () => child.kill() }
 }
@@ -950,11 +950,38 @@ try {
       ),
     })
 
+  const shown = async (device: { call: Call }) =>
+    (await device.call('requests')).sessions.find(({ command }) => command === 'Apart')
+
+  await step(
+    'of two changes to a session that were made apart, the one that gives less counts',
+    async () => {
+      browsers = []
+      const session = (await allowed(['session', 'start', 'Apart', 'demo/old', 'bank'], '', 1)).out
+      const before = await until('The session', () => shown(mac))
+      assert(before.members.length === 2)
+      const change = { id: before.id, revision: before.answered_at }
+      mac.end()
+      await online(phone, 2)
+      const away = await app('mac', undefined, false)
+      const { id: old } = await entryOf(phone, 'demo/old')
+      await away.call('session.edit', { ...change, members: [old], hours: 0, keys: macKeys })
+      away.end()
+      // The phone is later, and does not know that the Mac took one away.
+      await phone.call('session.edit', { ...change, members: before.members, hours: 2, keys })
+      const back = await app('mac', door)
+      await until('Both have the same', async () => {
+        const [one, other] = [await shown(phone), await shown(back)]
+        return one?.members.join() === old && other?.members.join() === old ? true : undefined
+      })
+      await inkan('laptop', ['session', 'end'], { session: session.trim() })
+      back.end()
+    },
+  )
+
   await step('all follow the owner to another relay, also one that was away', async () => {
-    browsers = []
     const other = await startRelay()
     try {
-      mac.end()
       await online(phone, 2)
       await phone.call('relay.use', { ...newRoom(other.url), keys })
       // It stays on the old one for the Mac, which is not there.

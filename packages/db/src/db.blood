@@ -85,6 +85,15 @@ pub layer Desk: sync.Desk needs { sql.Db, std.sys.Clock } {
     fn get(kind: str, id: str) -> Option<str> fails { vault.Problem } {
         sql"select text from board where kind=$kind and id=$id".scalar_opt<str>() catch { e => fail unable(e) }
     }
+    fn swap(kind: str, id: str, at: i64, before: Option<str>, text: str) -> bool fails { vault.Problem } {
+        try {
+            sql.tx_write { tx =>
+                let is_same = tx.scalar_opt<str>(sql"select text from board where kind=$kind and id=$id")? == before
+                if is_same { let _ = tx.exec(sql"insert or replace into board values($kind,$id,$at,max(${vault.now()},(select coalesce(max(rev),0)+1 from board)),$text)")? }
+                is_same
+            }?
+        } catch { e => fail unable(e) }
+    }
     fn all(kind: str) -> Vec<str> fails { vault.Problem } {
         let found = sql"select text from board where kind=$kind order by at desc, id".query_as<Text>() catch { e => fail unable(e) }
         [t.text.clone() for t in found]

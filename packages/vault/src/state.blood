@@ -235,8 +235,8 @@ priv fn check_rules(s: State, item: Item, is_vouched: bool) needs { crypto.Crypt
     }
 }
 
-/// Up to the year 5138, so that one can always be added to it.
-pub fn is_time(at: i64) -> bool { at >= 0 && at < 100_000_000_000_000 }
+/// Up to the year 2255, which also fits in nanoseconds.
+pub fn is_time(at: i64) -> bool { at >= 0 && at < 9_000_000_000_000 }
 
 priv fn Value.is_whole(v: Value, field: str) -> bool { !field.is_empty() && (v.open.is_some() || !v.sealed.is_empty()) }
 
