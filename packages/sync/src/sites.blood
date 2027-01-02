@@ -1,0 +1,24 @@
+/// The names of websites.
+namespace sync
+
+/// The name of the website that an address belongs to, or empty when it has none on the internet.
+pub fn site_of(url: str) -> str {
+    let parts = url.split("://")
+    let rest = parts[if parts.len() > 1 { 1 } else { 0 }].clone()
+    let host = std.text.ascii_lower_str(rest.split("/")[0].split("?")[0].split("#")[0])
+    // Neither who signs in nor the port is part of the name.
+    let after = host.split("@")
+    host = after[after.len() - 1].split(":")[0].clone()
+    let has_letter = false
+    for i in 0..host.len() { if host.byte(i) >= 'a' && host.byte(i) <= 'z' { has_letter = true } }
+    if has_letter && is_site(host) { host } else { "" }
+}
+
+/// Whether this may be a website's name, and so a file's too.
+pub fn is_site(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { return false }
+    }
+    name.len() <= 253 && name.contains(".") && !name.starts_with(".")
+}

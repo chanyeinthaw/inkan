@@ -37,61 +37,6 @@ test "a failed transaction leaves nothing behind and frees the connection" {
     }
 }
 
-/// `/news` waits for a wake, `/quiet` runs out of time, and anything else answers how long the body was.
-fn answer_all() needs { Server } {
-    while Server.next() is .Some(q) {
-        if q.url == "/news" && q.wakes == 0 { Server.hold(q, "news", 25000); continue }
-        if q.url == "/quiet" && !q.is_late { Server.hold(q, "quiet", 10); continue }
-        Server.answer(q.id, Answer { headers: [("x-late", "${q.is_late}")], body: std.bytes.of_str("${q.method} ${q.body.len()}") })
-    }
-}
-
-fn post(url: str, kind: str, size: u64) -> i64 needs { fetch.Http } fails { fetch.Failure } {
-    let answer = fetch.Http.send(fetch.Request { method: "POST", url: url.clone(), headers: [("content-type", kind.clone())], body: Vec.filled(size, 'x') })?
-    assert answer.status != 200 || answer.text() == "POST $size"
-    answer.status
-}
-
-fn poll(url: str) -> bool needs { fetch.Http } {
-    let answer = fetch.Http.send(fetch.Request { url: url.clone(), timeout_ms: 20000 }) catch { fetch.Failure { .. } => return false }
-    answer.status == 200 && answer.header("x-late") == .Some("false")
-}
-
-/// While eight requests are held, both workers are free. Then the news comes.
-fn wake_polls(base: str) needs { fetch.Http, Server, std.tasks.Tasks } fails { fetch.Failure, std.tasks.Cancelled } {
-    std.tasks.sleep(std.time.millis(500))?
-    assert fetch.Http.send(fetch.Request { url: "$base/b", timeout_ms: 2000 })?.text() == "GET 0"
-    Server.wake("news")
-}
-
-fn poll_all(base: str) needs { fetch.Http, std.tasks.Tasks } {
-    let polls: Vec<u64> = Vec.filled(8, 0)
-    for is_early in std.tasks.par_map(polls, { _ => poll("$base/news") }) { assert is_early }
-}
-
-fn visit(base: str) needs { fetch.Http, Server, std.sys.Clock, std.tasks.Tasks } fails { fetch.Failure, std.tasks.Cancelled } {
-    assert post("$base/a", "application/json", 8000000)? == 200
-    assert post("$base/a", "application/octet-stream", 30000000)? == 200
-    let late = fetch.Http.send(fetch.Request { url: "$base/quiet", timeout_ms: 5000 })?
-    assert late.header("x-late") == .Some("true")
-    let started = now_ms()
-    all { poll_all(base), wake_polls(base)? }
-    assert now_ms() - started < 5000
-    Server.stop()
-}
-
-test "requests are answered, and a wake ends many long polls that hold no worker" {
-    provide { Ffi, std.os.Libc, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
-        provide { Server.Live, Http } {
-            let base = "http://127.0.0.1:${Server.start("127.0.0.1:0")?}"
-            race {
-                Server.run()?,
-                { let _ = all { answer_all(), answer_all(), visit(base)? } },
-            }
-        }
-    }
-}
-
 test "a local socket carries one request and its reply, for this user only" {
     provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("inkan")?

@@ -1,0 +1,52 @@
+/// What a device keeps about itself, beside the vault's log.
+namespace sync
+
+/// This device's secrets, or none before it is in a vault.
+pub fn me() -> Option<vault.Me> needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note("me")? ?? ""
+    if text.is_empty() { .None } else { .Some(vault.read<vault.Me>(text)?) }
+}
+
+/// Makes this device's secrets. A device that was here before has others.
+pub fn new_me() -> vault.Me needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let made = vault.new_me()?
+    vault.Log.set_note("me", std.json.encode(made))?
+    made
+}
+
+/// Forgets a vault that this device could not start or join, or was removed from.
+pub fn forget() needs { vault.Log } fails { vault.Problem } {
+    vault.Log.remove([r.id.clone() for r in vault.Log.rows()?])?
+    for key in ["me", "log id", "joining", "way", "old ways", "room", "given way", "moved", "here"] { vault.Log.set_note(key, "")? }
+}
+
+/// An address as people type it, without a slash at the end. Only this computer may be reached without TLS.
+pub fn clean_url(text: str) -> str fails { vault.Problem } {
+    let url = text.trim().clone()
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if !url.contains("://") { url = "https://$url" }
+    let parsed = std.url.parse(url) catch { std.Malformed { .. } => fail vault.problem("This is not an address") }
+    let is_here = parsed.host == "127.0.0.1" || parsed.host == "localhost" || parsed.host == "[::1]"
+    if parsed.scheme != "https" && !(parsed.scheme == "http" && is_here) { fail vault.problem("The address has to start with https://") }
+    url
+}
+
+/// More than anyone changes without a connection.
+priv const MOST_UNSENT: u64 = 10_000
+
+/// The entries with changes that only this device has, and the ids of other such items.
+pub fn unsent() -> Set<str> needs { vault.Log } fails { vault.Problem } {
+    let out: Set<str> = Set.new()
+    for row in vault.Log.unsent(MOST_UNSENT)? {
+        let entry = vault.entry_of(vault.read_item(row.signed.text)?)
+        let _ = out.insert(if entry.is_empty() { row.id.clone() } else { entry })
+    }
+    out
+}
+
+/// The names of the devices that did not get the phrase that counts yet.
+pub fn behind(s: vault.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in s.behind() { if s.devices.get_view(id) is .Some(d) && !out.contains(d.name) { out.push(d.name.clone()) } }
+    out
+}

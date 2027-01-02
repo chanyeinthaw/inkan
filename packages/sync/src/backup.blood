@@ -19,7 +19,7 @@ priv struct OpenLine { @std.Json(omit_empty) priv items: Vec<vault.Signed> = [],
 
 priv const BACKUP: u64 = 2
 
-/// `missing` counts the files that were neither here nor at a meeting point.
+/// `missing` counts the files that did not come here yet.
 @derive(Copy, std.Json)
 pub struct Saved { pub entries: u64, pub files: u64, pub missing: u64 }
 
@@ -32,8 +32,7 @@ priv fn living(s: vault.State) -> u64 {
 }
 
 /// Writes a new file at `path`. It never replaces one.
-pub fn save_backup(s: vault.State, me: vault.Me, path: str) -> Saved needs { Blobs, crypto.Crypto, vault.Log, Wire, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
-    for p in s.points() { if fetch_files(s, me, p.url)? { break } }
+pub fn save_backup(s: vault.State, path: str) -> Saved needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let key = crypto.Crypto.random(32) catch { e => fail crypto_problem(e) }
     let box = crypto.Crypto.lock(s.owners[s.epoch()].box, key, std.bytes.of_str("backup")) catch { e => fail crypto_problem(e) }
     let head = BackupHead { inkan_backup: BACKUP, at: vault.now(), box: vault.base64(box) }
@@ -67,12 +66,12 @@ pub fn last_backup() -> i64 needs { vault.Log } fails { vault.Problem } { std.te
 
 /// Saves a backup in `folder` when the last one is a week old, and deletes its own old ones but the newest eight.
 /// Answers whether it saved one.
-pub fn save_weekly(s: vault.State, me: vault.Me, folder: str) -> bool needs { Blobs, crypto.Crypto, vault.Log, Wire, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+pub fn save_weekly(s: vault.State, folder: str) -> bool needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     if last_backup()? + WEEK_MS > vault.now() { return false }
     let name = "Inkan ${std.time.format_rfc3339(std.sys.Clock.wall())[0..10]}.inkan"
     let path = std.path.join(folder, name)
     if std.sys.Fs.exists(path) ?? false { vault.Log.set_note(LAST, "${vault.now()}")?; return false }
-    let _ = save_backup(s, me, path)?
+    let _ = save_backup(s, path)?
     let old = [f.name.clone() for f in (try std.sys.Fs.list(folder)).ok() ?? [] if is_weekly(f.name)]
     old.sort()
     if old.len() > KEEP_BACKUPS { for i in 0..old.len() - KEEP_BACKUPS { std.sys.Fs.remove(std.path.join(folder, old[i])) ?? () } }

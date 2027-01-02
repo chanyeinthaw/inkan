@@ -3,12 +3,14 @@ namespace sync
 
 /// This device's copies of blobs.
 pub shareable service Blobs {
+    fn has(id: str) -> bool fails { vault.Problem }
     fn get(id: str) -> Option<Vec<u8>> fails { vault.Problem }
     fn put(id: str, bytes: [u8]) fails { vault.Problem }
 }
 
 /// Blobs as files named by their ids.
 pub layer Folder(path: str): Blobs needs { std.sys.Fs } {
+    fn has(id: str) -> bool fails { vault.Problem } { is_blob(id) && (std.sys.Fs.exists(std.path.join(path, id)) ?? false) }
     fn get(id: str) -> Option<Vec<u8>> fails { vault.Problem } {
         if !is_blob(id) { return .None }
         let bytes = std.sys.Fs.read(std.path.join(path, id)) catch { e => {
@@ -21,14 +23,15 @@ pub layer Folder(path: str): Blobs needs { std.sys.Fs } {
         if !is_blob(id) { fail damaged() }
         try {
             std.sys.Fs.make_dir_all(path)?
-            std.sys.Fs.write(std.path.join(path, id), bytes.to_vec())?
+            // A program that ends meanwhile leaves no half of it.
+            std.sys.Fs.write(std.path.join(path, "$id.part"), bytes.to_vec())?
+            std.sys.Fs.rename(std.path.join(path, "$id.part"), std.path.join(path, id))?
         } catch { e => fail vault.problem("Cannot store a file: ${e.kind}") }
     }
 }
 
-/// The most a server takes, encrypted.
+/// The most that a file may have, encrypted.
 pub const MAX_BLOB: u64 = 26_214_400
-priv const FILE_MS: u64 = 300_000
 
 /// Whether this is a SHA-256 in hex. Ids become paths, and other devices choose them.
 pub fn is_blob(id: str) -> bool { vault.is_hex(id, 64) }
@@ -47,14 +50,14 @@ pub fn file_note(e: vault.Entry, field: str) -> Option<FileNote> {
     (try vault.read<FileNote>(text)).ok()
 }
 
-/// Encrypts `content`, stores it here to be sent, and adds it to an entry. Answers the file's id.
+/// Encrypts `content`, stores it here, and adds it to an entry. Answers the file's id.
 pub fn add_file(mut s: vault.State, me: vault.Me, entry: str, name: str, content: [u8]) -> str needs { Blobs, crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let field = keep_file(name, content)?
     s.set(me, entry, field)?
     field.field["file:".len()..].clone()
 }
 
-/// Encrypts `content` and stores it here to be sent. Answers the field that gives it to an entry.
+/// Encrypts `content` and stores it here. Answers the field that gives it to an entry.
 pub fn keep_file(name: str, content: [u8]) -> vault.Text needs { Blobs, crypto.Crypto } fails { vault.Problem } {
     let (key, sealed) = try {
         let key = crypto.Crypto.random(32)?
@@ -68,24 +71,16 @@ pub fn keep_file(name: str, content: [u8]) -> vault.Text needs { Blobs, crypto.C
     vault.Text { field: "file:${vault.new_id()?}", text: vault.base64(key), open: .Some(open) }
 }
 
-/// The decrypted content of a file, from here or from a meeting point.
-pub fn read_file(s: vault.State, me: vault.Me, keys: vault.Keys, entry: str, file: str) -> Vec<u8> needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { Trouble, vault.Problem } {
-    let about = about_file(s, entry, file)?
-    let key = vault.unbase64(s.reveal(.Some(keys.clone()), entry, "file:$file", .None)?)?
-    let kept = Blobs.get(about.blob)?
-    // A copy that was only half written is fetched again.
-    let sealed = if kept is .Some(bytes) && blob_id(bytes)? == about.blob { bytes } else {
-        let fetched = fetch_blob(s, me, about.blob)?
-        Blobs.put(about.blob, fetched)?
-        fetched
-    }
-    open_blob(key, sealed)?
+/// The decrypted content of a file.
+pub fn read_file(s: vault.State, keys: vault.Keys, entry: str, file: str) -> Vec<u8> needs { Blobs, crypto.Crypto } fails { vault.Problem } {
+    read_file_with(s, entry, file, vault.unbase64(s.reveal(.Some(keys.clone()), entry, "file:$file", .None)?)?)?
 }
 
-/// The same for a device that keeps no files and was given the file's key.
-pub fn download(s: vault.State, me: vault.Me, entry: str, file: str, key: [u8]) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble, vault.Problem } {
+/// The same for a device that was given the file's key.
+pub fn read_file_with(s: vault.State, entry: str, file: str, key: [u8]) -> Vec<u8> needs { Blobs, crypto.Crypto } fails { vault.Problem } {
     let about = about_file(s, entry, file)?
-    open_blob(key, fetch_blob(s, me, about.blob)?)?
+    let .Some(sealed) = Blobs.get(about.blob)? else { fail vault.problem("This file is still on another device") }
+    open_blob(key, sealed)?
 }
 
 priv fn about_file(s: vault.State, entry: str, file: str) -> FileNote fails { vault.Problem } {
@@ -101,26 +96,6 @@ priv fn open_blob(key: [u8], sealed: [u8]) -> Vec<u8> needs { crypto.Crypto } fa
 pub fn blob_id(sealed: [u8]) -> str needs { crypto.Crypto } fails { vault.Problem } {
     std.enc.hex_str(crypto.Crypto.sha256(sealed) catch { crypto.Failure { message } => fail vault.Problem { message } })
 }
-
-/// The note that a meeting point has a blob, with the address of the one that this device gave it to or asked.
-priv fn sent_note(blob: str) -> str { "sent $blob" }
-
-@derive(std.Json)
-pub struct BlobList { pub blobs: Vec<str> }
-
-/// Fetches the files that this machine does not have from the meeting point at `url`, so that each has all of them.
-/// Answers whether it has: a device sends a file after the item that names it.
-pub fn fetch_files(s: vault.State, me: vault.Me, url: str) -> bool needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { vault.Problem } {
-    let has_all = true
-    for blob in blobs_of(s) {
-        if Blobs.get(blob)?.is_some() { continue }
-        let bytes = call_url(me, url, "file.get", id_body(blob), FILE_MS) catch { Trouble { .. } => { has_all = false; continue } }
-        if blob_id(bytes)? == blob { Blobs.put(blob, bytes)? } else { has_all = false }
-    }
-    has_all
-}
-
-priv fn id_body(id: str) -> Vec<u8> { std.bytes.of_str(std.json.encode(Id { id: id.clone() })) }
 
 /// The blobs of all files that entries have now.
 pub fn blobs_of(s: vault.State) -> Vec<str> {
@@ -158,41 +133,4 @@ pub fn sweep_files(s: vault.State, folder: str) needs { std.sys.Clock, std.sys.F
             if std.sys.Fs.stat(path)?.modified.ns / 1_000_000 + NEW_FILE_MS < vault.now() { std.sys.Fs.remove(path)? }
         }
     } catch { e => fail vault.problem("Cannot tidy up files: ${e.kind}") }
-}
-
-/// Sends the files that the meeting point does not have. What does not work now is tried again after the next sync.
-pub fn send_files(s: vault.State, me: vault.Me) needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { vault.Problem } {
-    let to = point_now(s) catch { Trouble { message, .. } => fail vault.Problem { message } }
-    let unsure: Vec<str> = []
-    for blob in blobs_of(s) { if vault.Log.note(sent_note(blob))? != .Some(to.clone()) { unsure.push(blob.clone()) } }
-    if unsure.is_empty() { return }
-    let missing = (call<BlobList, BlobList>(s, me, "file.missing", BlobList { blobs: unsure.clone() }) catch { Trouble { .. } => return }).blobs
-    for blob in unsure {
-        if missing.contains(blob) {
-            let .Some(bytes) = Blobs.get(blob)? else { continue }
-            send_blob(s, me, bytes) catch { Trouble { .. } => continue }
-        }
-        vault.Log.set_note(sent_note(blob), to)?
-    }
-}
-
-pub fn send_blob(s: vault.State, me: vault.Me, bytes: [u8]) needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let _ = call_raw(s, me, "file.put", bytes, FILE_MS)?
-}
-
-/// A blob from a meeting point, which cannot send another in its place.
-pub fn fetch_blob(s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    let bytes = call_raw(s, me, "file.get", id_body(id), FILE_MS) catch { t => {
-        if t.status != 404 { fail t }
-        // Another meeting point may have it already.
-        fetch_anywhere(s, me, id)?
-    } }
-    let hash = blob_id(bytes) catch { e => fail trouble(e) }
-    if hash != id { fail trouble(damaged()) }
-    bytes
-}
-
-priv fn fetch_anywhere(s: vault.State, me: vault.Me, id: str) -> Vec<u8> needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } {
-    for p in s.points() { for url in p.urls() { return call_url(me, url, "file.get", id_body(id), FILE_MS) catch { Trouble { .. } => continue } } }
-    fail Trouble { message: "The file is not on the server yet", status: 404 }
 }

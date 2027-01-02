@@ -13,7 +13,7 @@ priv fn purpose(args: Vec<str>) -> Purpose needs { std.sys.Env } {
 }
 
 /// The texts of fields, which may be read already, or are asked for.
-priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purpose) -> Vec<str> needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purpose) -> Vec<str> needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let keys: Vec<approval.Key> = []
     let in_session = std.sys.Env.var("INKAN_SESSION").is_some()
     let session = ""
@@ -37,7 +37,7 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
         let (pending, answer) = ask_owner(mut h, dir, missing, [], why)?
         for k in pending.keys(answer) catch { e => fail failure(e.message) } { saw(mut seen, k.read, "once", "", why); keys.push(k.clone()) }
     }
-    tell_seen(mut h, seen)?
+    tell_seen(h, dir, seen)?
     let out: Vec<str> = []
     for read in wanted {
         for k in keys { if k.read == read {
@@ -50,7 +50,7 @@ priv fn read_fields(mut h: Here, dir: str, wanted: Vec<approval.Read>, why: Purp
 
 /// The one-time code of `read`. The owner gives only the code. A session that has its secret, and a computer that may
 /// read it unattended, make it here, because nobody is there to do it.
-priv fn read_code(mut h: Here, dir: str, read: approval.Read, why: Purpose) -> str needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn read_code(mut h: Here, dir: str, read: approval.Read, why: Purpose) -> str needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let is_in_session = std.sys.Env.var("INKAN_SESSION").is_some() && !session_keys(mut h, dir, [read.clone()])?.0.is_empty()
     if is_in_session || own_key(h, read)?.is_some() {
         let text = read_fields(mut h, dir, [read.clone()], why)?[0].clone()
@@ -61,7 +61,7 @@ priv fn read_code(mut h: Here, dir: str, read: approval.Read, why: Purpose) -> s
     let given = pending.code(answer) catch { e => fail failure(e.message) }
     let seen: Vec<sync.Seen> = []
     saw(mut seen, read, "once", "", why)
-    tell_seen(mut h, seen)?
+    tell_seen(h, dir, seen)?
     // One that was about to end was replaced with the next, which does not count yet.
     let early = given.from - vault.now()
     if early > 0 { std.tasks.sleep(std.time.millis(early)) catch { std.tasks.Cancelled { .. } => fail failure("Stopped") } }
@@ -80,52 +80,58 @@ priv fn saw(mut seen: Vec<sync.Seen>, r: approval.Read, how: str, session: str, 
     seen.push(sync.Seen { entry: r.entry.clone(), at: vault.now(), how: how.clone(), fields: [r.field.clone()], session: session.clone(), command: why.command.clone() })
 }
 
-/// Tells the owner what was opened, or keeps it for later when nobody is there.
-priv fn tell_seen(mut h: Here, seen: Vec<sync.Seen>) needs { crypto.Crypto, sync.Wire, vault.Log } fails { Failure } {
-    sync.note_seen(h.me, seen) catch { e => fail failure(e.message) }
-    let _ = sync.try_send_seen(h.s, h.me)
+/// Tells the owner what was opened.
+priv fn tell_seen(h: Here, dir: str, seen: Vec<sync.Seen>) needs { crypto.Crypto, sync.Desk, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Failure } {
+    sync.note_seen(h.s, h.me, seen) catch { e => fail failure(e.message) }
+    let _ = send_order(dir, .Look)
 }
 
-/// Asks the owner, shows the link, and waits for the answer.
-priv fn ask_owner(mut h: Here, dir: str, reads: Vec<approval.Read>, writes: Vec<approval.Write>, why: Purpose) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+/// Asks the owner, and waits for the answer.
+priv fn ask_owner(mut h: Here, dir: str, reads: Vec<approval.Read>, writes: Vec<approval.Write>, why: Purpose) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     ask_with(mut h, dir, approval.ask(h.s, h.me, reads, writes, why.command, why.folder, "") catch { e => fail failure(e.message) })?
 }
 
 /// The same for a request that is made already. One that an earlier command asked, and did not live to hear the answer
 /// of, is not asked again. What changes something always is,
 /// and a code, which would be too old.
-priv fn ask_with(mut h: Here, dir: str, new: approval.Pending) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn ask_with(mut h: Here, dir: str, new: approval.Pending) -> (approval.Pending, approval.Answer) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let is_kept = new.request.writes.is_empty() && new.request.acts.is_empty() && new.request.want != approval.CODE
-    let earlier = if is_kept { ask_keeper(dir, .Pending { like: new.request.clone() }) } else { KeeperReply {} }
-    let can_wait = earlier.pending is .Some(p) && (vault.now() < p.request.at + approval.WAIT_MS || (sync.answer_to(mut h.s, h.me, p.request.id) catch { t => fail failure(t.message) }).is_some())
-    let (pending, link) = if can_wait && earlier.pending is .Some(p) { (p, earlier.link.clone()) } else {
-        let link = sync.send_request(mut h.s, h.me, new) catch { t => fail failure(if t.is_offline() { "${t.message}, so nobody can approve this" } else { t.message }) }
-        if is_kept { tell_keeper(dir, .Hold { pending: new.clone(), link: link.clone() }) }
-        (new.clone(), link)
+    let earlier: Option<approval.Pending> = if is_kept { tell(dir, .Pending { like: new.request.clone() })?.pending } else { .None }
+    let pending = match earlier {
+        .Some(p) => if vault.now() < p.request.at + approval.WAIT_MS || answer_here(h.s, p.request.id).is_some() { p } else { new.clone() },
+        .None => new.clone(),
     }
+    if pending.request.id == new.request.id {
+        peers.ask(h.s, new) catch { e => fail failure(e.message) }
+        if is_kept { let _ = tell(dir, .Hold { pending: new.clone() })? }
+    }
+    let now = tell(dir, .Look)?.news
     note("Waiting for approval on your iPhone or Mac")
-    note(link)
-    if std.sys.Stdio.is_tty(2) { note(draw_qr(link)) }
-    let answer = wait_answer(mut h, pending.request)?
-    if is_kept { let _ = ask_keeper(dir, .Drop { request: pending.request.id.clone() }) }
+    let answer = wait_answer(mut h, dir, pending.request, now)?
+    if is_kept { let _ = tell(dir, .Drop { request: pending.request.id.clone() })? }
     let who = if h.s.devices.get_view(answer.device) is .Some(d) { d.name.clone() } else { "the owner" }
     if !answer.approved { fail failure("Denied by $who") }
     note("Approved by $who")
     (pending, answer)
 }
 
-priv fn wait_answer(mut h: Here, r: approval.Request) -> approval.Answer needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.tasks.Tasks } fails { Failure } {
-    let news: u64 = 0
+/// The answer to a request, if it came and can be read.
+priv fn answer_here(s: vault.State, id: str) -> Option<approval.Answer> needs { crypto.Crypto, sync.Desk } { (try peers.answer_to(s, id)).ok() ?? .None }
+
+priv fn wait_answer(mut h: Here, dir: str, r: approval.Request, since: u64) -> approval.Answer needs { crypto.Crypto, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let news = since
+    let has_said = false
     loop {
-        // A connection that breaks for a moment does not end the wait.
-        let found = sync.answer_to(mut h.s, h.me, r.id) catch { t => {
-            if !t.is_offline() { fail failure(t.message) }
-            std.tasks.sleep(std.time.millis(1500)) catch { std.tasks.Cancelled { .. } => fail failure("Stopped") }
-            Option<approval.Answer>.None
-        } }
-        if found is .Some(answer) { return answer }
+        h.s = vault.load() catch { e => fail failure(e.message) }
+        if answer_here(h.s, r.id) is .Some(answer) { return answer }
         let left = r.at + approval.WAIT_MS - vault.now()
         if left <= 0 { fail failure("Nobody answered in 10 minutes. Run it again to ask again") }
-        news = sync.wait_news(h.s, h.me, news, left.to_u64()) catch { t => if t.is_offline() { news } else { fail failure(t.message) } }
+        let heard = tell(dir, .Wait { news, ms: std.num.min(left, 5_000).to_u64() })?
+        news = heard.news
+        // Who could approve it has to be there to hear of it.
+        if !has_said && !heard.standing.there.any({ id => h.s.devices.get_view(id) is .Some(d) && d.is_approver }) {
+            has_said = true
+            note(if heard.standing.is_connected { "None of them is online. Open Inkan on one of them" } else { heard.standing.problem() })
+        }
     }
 }

@@ -1,0 +1,49 @@
+/// The engine in an app. One call runs it for as long as the app does, and another one tells what changed.
+namespace core
+
+/// Hands what changed from the call that runs the engine to those that wait for it.
+pub shareable service News {
+    fn tell(text: str)
+    /// Waits for `ms` until something was told after `count`, where 0 is before everything. Answers its count and the text.
+    fn next(count: u64, ms: u64) -> (u64, str)
+}
+
+/// How things are now. `items` and `letters` change whenever the vault did, or requests, activity and who wants to join.
+@derive(std.Json)
+priv struct Now { priv items: i64, priv letters: i64, priv standing: peers.Standing }
+
+/// With a `port`, others on this computer reach the vault through this app.
+@derive(Copy, std.Json)
+priv struct Follow { priv port: Option<u32> = .None }
+
+/// Keeps the vault alike with the others. Ends only with the app, or when something broke.
+pub fn follow(keeps_files: bool, port: Option<u32>) -> str needs { crypto.Crypto, News, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let now = Now { items: vault.now(), letters: vault.now(), standing: peers.Standing {} }
+    loop {
+        // Without a vault there is nothing to do until a call makes or joins one.
+        let .Some(me) = sync.me()? else { let _ = relay.Lines.next(60_000); continue }
+        let live = if port is .Some(p) { peers.Live.open_door(me, keeps_files, p)? } else { peers.Live.open(me, keeps_files)? }
+        let event = relay.Event.Quiet
+        while sync.me()? is .Some(x) && x.device == me.device {
+            live.take(event)?
+            let (items, letters, standing) = live.take_news()?
+            if items { now.items += 1 }
+            if letters { now.letters += 1 }
+            if standing is .Some(x) { now.standing = x.clone() }
+            if items || letters || standing.is_some() { News.tell(std.json.encode(now)) }
+            event = relay.Lines.next(live.wait_ms())
+        }
+        live.close()
+        now.items += 1
+        News.tell(std.json.encode(Now { standing: peers.Standing {}, ..now }))
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct After { priv count: u64 = 0 }
+
+/// What was told after `count`, or what was told last when nothing was for ten minutes.
+priv fn news_after(q: After) -> str needs { News } {
+    let (count, text) = News.next(q.count, 600_000)
+    if text.is_empty() { "{\"count\":$count}" } else { "{\"count\":$count,\"now\":$text}" }
+}

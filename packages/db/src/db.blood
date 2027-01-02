@@ -10,10 +10,6 @@ pub fn prepare() needs { sql.Db } fails { vault.Problem } {
             create table if not exists board (kind text not null, id text not null, at integer not null, rev integer not null, text text not null, primary key (kind, id)) without rowid;
             create index if not exists board_rev on board (rev);
         """)?
-        // From before there were several meeting points.
-        if sql"select count(*) from sqlite_master where name='desk'".scalar<i64>()? > 0 {
-            sql.exec_script("insert or ignore into board select kind,id,at,at,text from desk; drop table desk;")?
-        }
     } catch { e => fail unable(e) }
 }
 
@@ -91,11 +87,8 @@ pub layer Desk: sync.Desk needs { sql.Db, std.sys.Clock } {
         [t.text.clone() for t in found]
     }
     fn changed(rev: u64, limit: u64) -> Vec<sync.Letter> fails { vault.Problem } {
-        let found = sql"select kind,id,at,rev,text from board where rev>${rev.to_i64()} and kind not in ('server','sign-in') order by rev limit ${limit.to_i64()}".query_as<Changed>() catch { e => fail unable(e) }
+        let found = sql"select kind,id,at,rev,text from board where rev>${rev.to_i64()} and kind in ('request','seen') order by rev limit ${limit.to_i64()}".query_as<Changed>() catch { e => fail unable(e) }
         [sync.Letter { kind: c.kind.clone(), id: c.id.clone(), at: c.at, rev: c.rev.to_u64(), text: c.text.clone() } for c in found]
-    }
-    fn news() -> u64 fails { vault.Problem } {
-        (sql"select coalesce(max(rev),0) from board where kind in ('request','join')".scalar<i64>() catch { e => fail unable(e) }).to_u64()
     }
     fn remove(kind: str, id: str) fails { vault.Problem } {
         let _ = sql"delete from board where kind=$kind and id=$id".exec() catch { e => fail unable(e) }

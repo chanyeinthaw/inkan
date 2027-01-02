@@ -13,9 +13,6 @@ pub struct Item { pub id: str, pub vault: str, pub by: str, pub epoch: u64 = 0, 
 
 pub const OWNER: str = "owner"
 
-@derive(Eq, std.Json)
-pub struct Standby { pub device: str, pub url: str }
-
 @derive(std.Json)
 @std.Json(tag: "type", rename_all: "lowercase")
 pub enum Body {
@@ -27,7 +24,8 @@ pub enum Body {
     /// Ends a phrase that was made apart from the one that counts. `lock` holds its secrets for the one that counts, and
     /// `kept` are the items that it signed.
     Merge { loser: str, lock: str, kept: Vec<str> }
-    Device { device: str, name: str, kind: str, sign: str, box: str, approver: bool }
+    /// `through` is the device on the same computer that connects it to the others, if it does not do so itself.
+    Device { device: str, name: str, kind: str, sign: str, box: str, approver: bool, @std.Json(omit_empty) through: str = "" }
     Remove { device: str }
     /// The public keys that an approver made for itself, whose secrets only Touch ID or Face ID opens. `proof` is the
     /// signature of a phrase, which shows that the owner was there.
@@ -38,13 +36,11 @@ pub enum Body {
     Ack { phrase: str }
     /// What the version of Inkan on a device can do, by the names in `CAN`. The highest `count` counts.
     Can { count: u64, names: Vec<str> }
-    /// A computer that devices sync and ask through, which answers at `url`, or does not anymore when that is empty.
-    /// `was` is where it answers too while it changes its address, until the owner ends that.
-    Point { at: i64, device: str, url: str, rank: i64, is_on: bool, @std.Json(omit_empty) was: str = "" }
-    /// From before there were several. Its computers are points until a `Point` says otherwise.
-    Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }
     /// The relay that devices reach each other through. `ways` holds for each device what lets it into `room`.
     Relay { at: i64, url: str, room: str, ways: Vec<Lock> }
+    /// Where devices met before there was a relay. Vaults from then still hold them.
+    Point {}
+    Primary {}
     Add { at: i64, fields: Vec<FirstValue> }
     Set { entry: str, field: str, at: i64, base: Vec<str>, value: Value }
     Restore { entry: str, field: str, at: i64, base: Vec<str>, version: str }
@@ -55,9 +51,8 @@ pub enum Body {
 }
 
 /// What this version can do that others may have to know. `carry` is to keep a `Newer` item, and `keys` to show an entry of the
-/// kind `key`, `codes` to ask for a code alone, and `moves` to go on using a meeting point's address from before when
-/// the new one does not answer. A name is never used again for something else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
-pub const CAN: [str; 4] = ["carry", "keys", "codes", "moves"]
+/// kind `key`, and `codes` to ask for a code alone. A name is never used again for something else. Names say nothing about encryption or who may do what, because whoever leaves one out would weaken that.
+pub const CAN: [str; 3] = ["carry", "keys", "codes"]
 
 /// What a field holds: text that anyone with the log can read, encrypted text, or both.
 @derive(std.Json)

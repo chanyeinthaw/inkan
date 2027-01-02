@@ -1,4 +1,4 @@
-/// The devices of the vault.
+/// The devices of the vault, and how they reach each other.
 namespace core
 
 @derive(std.Json)
@@ -9,12 +9,10 @@ priv struct Device {
     priv fingerprint: str
     priv is_approver: bool
     priv is_this: bool
-    /// Where it answers, when it is a meeting point.
-    @std.Json(omit_empty) priv url: Option<str> = .None
-    /// Whether the others try it before all other meeting points.
-    priv is_first: bool
-    /// The device on the same computer, for a Mac app and its server, which show as one.
-    @std.Json(omit_empty) priv twin: Option<str> = .None
+    /// The device on the same computer that connects it.
+    @std.Json(omit_empty) priv through: str
+    /// When this device saw it last, or 0. Whether it is there now is in `news`.
+    priv seen_at: i64
 }
 
 @derive(std.Json)
@@ -24,94 +22,60 @@ priv fn devices() -> Devices needs { crypto.Crypto, vault.Log } fails { vault.Pr
     let s = vault.load()?
     let me = need_me()?
     let out: Vec<Device> = []
-    let points = s.points()
     for d in s.devices.values() {
         if d.is_removed { continue }
-        let url: Option<str> = match s.point(d.id) { .Some(p) => .Some(p.url.clone()), .None => .None }
         out.push(Device {
             id: d.id.clone(), name: d.name.clone(), kind: d.kind.clone(), fingerprint: vault.fingerprint(d.sign)?,
-            is_approver: d.is_approver, is_this: d.id == me.device, url, is_first: !points.is_empty() && points[0].device == d.id, twin: s.twin(d.id)
+            is_approver: d.is_approver, is_this: d.id == me.device, through: d.through.clone(), seen_at: peers.seen_at(d.id)?
         })
     }
     Devices { devices: out }
 }
 
-/// The machines that run a server, and where each says it answers.
-priv fn servers() -> sync.Servers needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    sync.Servers { servers: sync.servers(s, me)? }
+/// With `is_here` it is for a device on this computer, which this one connects to the others.
+@derive(Copy, std.Json)
+priv struct AskLink { priv is_here: bool = false }
+
+@derive(std.Json)
+priv struct NewLink { priv link: str }
+
+priv fn new_link(q: AskLink) -> NewLink needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } { NewLink { link: peers.invite(q.is_here)?.text() } }
+
+@derive(std.Json)
+priv struct Guest { priv device: str, priv name: str, priv kind: str, priv fingerprint: str }
+
+@derive(std.Json)
+priv struct Guests { priv devices: Vec<Guest> }
+
+/// Who came with a link and wants to be let in.
+priv fn guests() -> Guests needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    Guests { devices: [Guest { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), fingerprint: g.mark()? } for g in peers.guests(vault.load()?)?] }
 }
 
 @derive(std.Json)
-priv struct Newcomer { priv name: str, priv kind: str, priv fingerprint: str }
+priv struct ApproveJoin { priv device: str, priv can_approve: bool, priv keys: str }
 
-priv fn open_join(q: Linked) -> Newcomer needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
-    let s = vault.load()?
-    let who = sync.open_join(s, need_me()?, sync.read_link(q.link)?)?
-    Newcomer { name: who.name.clone(), kind: who.kind.clone(), fingerprint: vault.fingerprint(vault.unbase64(who.sign)?)? }
-}
-
-@derive(std.Json)
-priv struct ApproveJoin { priv link: str, priv can_approve: bool, priv keys: str }
-
-priv fn approve_join(q: ApproveJoin) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    let _ = sync.run(mut s, me)?
-    sync.approve_join(mut s, me, keys_of(mut s, me, q.keys)?, sync.read_link(q.link)?, q.can_approve)?
+priv fn approve_join(q: ApproveJoin) -> Nothing needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (s, me) = (vault.load()?, need_me()?)
+    peers.admit(mut s, me, keys_of(mut s, me, q.keys)?, q.device, q.can_approve)?
     Nothing {}
 }
 
 @derive(std.Json)
 priv struct KeyedRef { priv id: str, priv keys: str }
 
-priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    let _ = sync.run(mut s, me)?
+priv fn remove_device(q: KeyedRef) -> Nothing needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let (s, me) = (vault.load()?, need_me()?)
     s.remove_device(keys_of(mut s, me, q.keys)?, q.id)?
-    let _ = sync.run(mut s, me)?
     Nothing {}
 }
 
 @derive(std.Json)
-priv struct PlaceDevice { priv id: str, priv url: str, priv keys: str }
+priv struct UseRelay { priv url: str, priv room: str, priv key: str, priv keys: str }
 
-/// Makes a computer a meeting point, or ends that when `url` is empty.
-priv fn set_point(q: PlaceDevice) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    let url = if q.url.is_empty() { "" } else { sync.clean_url(q.url)? }
-    let me = need_me()?
-    let s = vault.load()?
-    let _ = sync.run(mut s, me)?
-    s.set_point(keys_of(mut s, me, q.keys)?, q.id, url)?
-    let _ = sync.run(mut s, me)?
-    Nothing {}
-}
-
-/// Has all devices try this meeting point before the others.
-priv fn put_first(q: KeyedRef) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    let _ = sync.run(mut s, me)?
-    s.put_first(keys_of(mut s, me, q.keys)?, q.id)?
-    let _ = sync.run(mut s, me)?
-    Nothing {}
-}
-
-@derive(std.Json)
-priv struct Away { priv devices: Vec<str> }
-
-/// The computers that are meeting points and do not answer now.
-priv fn away() -> Away needs { sync.Wire, vault.Log } fails { vault.Problem } { Away { devices: sync.away(vault.load()?) } }
-
-@derive(std.Json)
-priv struct SetUp { priv url: str, priv code: str, priv keys: str }
-
-/// Puts the vault on a new computer, which shows a setup code.
-priv fn set_up(q: SetUp) -> Nothing needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    let me = need_me()?
-    let s = vault.load()?
-    sync.set_up(mut s, me, keys_of(mut s, me, q.keys)?, sync.clean_url(q.url)?, q.code)?
+/// Has all devices reach each other through this relay from now on.
+priv fn use_relay(q: UseRelay) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let (s, me) = (vault.load()?, need_me()?)
+    peers.use_relay(mut s, keys_of(mut s, me, q.keys)?, peers.Room { url: sync.clean_url(q.url)?, room: q.room.clone(), key: q.key.clone() })?
     Nothing {}
 }

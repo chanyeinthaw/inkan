@@ -1,5 +1,0 @@
-/// Has Tailscale lead an address of this computer to the server. Only the owner's own devices there reach it.
-Package {
-    name: "tailscale"
-    src: "src"
-}

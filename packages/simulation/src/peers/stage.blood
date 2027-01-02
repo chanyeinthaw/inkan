@@ -23,9 +23,11 @@ priv layer Orders.Live: Orders {
 }
 
 priv layer Lines: relay.Lines needs { Orders } {
-    fn open(line: u64, _url: str, room: str, device: str, pass: str) { Orders.add(.Open { line, room: (std.text.parse_u64(room[0..4]) ?? 1000) - 1000, device: device.clone(), pass: pass.clone() }) }
+    fn open(line: u64, _url: str, room: str, device: str, pass: str) { Orders.add(.Open { line, room: room_at(room), device: device.clone(), pass: pass.clone() }) }
     fn send(line: u64, data: [u8]) { Orders.add(.Send { line, data: data.to_vec() }) }
     fn end(line: u64) { Orders.add(.End { line }) }
+    fn listen(_port: u32) -> bool { false }
+    fn shut(_line: u64, _why: u32) {}
     fn next(_ms: u64) -> relay.Event { .Quiet }
     fn poke() {}
 }
@@ -36,7 +38,7 @@ pub struct Asked { pub id: str, pub who: u64, pub entry: str, pub field: str, pu
 pub struct Stage {
     pub world: simulation.devices.World
     priv folder: str
-    /// The relays that there are. The owner goes from one to the next.
+    /// The relays that there are, after the room in the Mac's program. The owner goes from one to the next.
     priv rooms: Vec<relay.Room>
     priv conns: Vec<Conn> = []
     /// Who has a network.
@@ -47,6 +49,8 @@ pub struct Stage {
     pub asked: Vec<Asked> = []
     /// Devices whose clock was wrong by days. Requests have an age, so others do not keep theirs.
     pub wrong: Set<u64>
+    /// Those whose clock was wrong by more than a link lasts.
+    pub off: Set<u64>
     /// Frames that went by, which a bad relay can send again.
     priv seen: Vec<(u64, Vec<u8>)> = []
     pub passed: u64 = 0
@@ -55,8 +59,14 @@ pub struct Stage {
     pub has_joined: bool = false
 }
 
-/// The one that joins.
+/// The one that joins, and the one that it can reach the others through.
 pub const NEW: u64 = 4
+pub const MAC: u64 = 1
+/// Where the room in the Mac's program is in `rooms`.
+priv const HERE: u64 = 0
+
+/// The first digits say which relay it is. Any other room is that in the Mac's program.
+priv fn room_at(id: str) -> u64 { if id.ends_with("0000000000000000000000000000") { (std.text.parse_u64(id[0..4]) ?? 1000) - 1000 } else { HERE } }
 
 /// The room of relay `i`, whose id says which it is.
 pub fn room_of(i: u64) -> peers.Room { peers.Room { url: "https://relay$i.example", room: "${1000 + i}0000000000000000000000000000", key: vault.base64(key_of(i)) } }
@@ -68,7 +78,7 @@ priv fn key_of(i: u64) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str("$KEY$i")
 pub enum Trick { None, Lose, Twice, Change, Swap, Again, Old }
 
 pub fn Stage.open(world: simulation.devices.World, folder: str) -> Stage {
-    Stage { world: world.clone(), folder: folder.clone(), rooms: [new_room(0)], online: Set.new(), running: Map.new(), wrong: Set.new() }
+    Stage { world: world.clone(), folder: folder.clone(), rooms: [relay.Room.open([], 0, Set.new()), new_room(1)], online: Set.new(), running: Map.new(), wrong: Set.new(), off: Set.new() }
 }
 
 priv fn new_room(i: u64) -> relay.Room { relay.Room.open(key_of(i), 0, Set.new()) }
@@ -100,16 +110,16 @@ priv fn Stage.with_live(mut g: Stage, who: u64, e: relay.Event) needs { crypto.C
             let s = vault.load()?
             if peers.finish_joining(mut s)?.is_some() {
                 g.has_joined = true
-                g.world.people[NEW].is_removed = false
+                // The Mac may have let it in after it was removed itself, which nobody else learns.
+                g.world.people[NEW].is_removed = g.world.people[NEW].through is .Some(mac) && g.world.people[mac].is_removed
             }
         }
     } } catch {
         vault.Problem { message } => fail simulation.devices.unexpected("$name: $message"),
-        sync.Trouble { message, .. } => fail simulation.devices.unexpected("$name: $message"),
         x => fail simulation.devices.unexpected("The database does not open: $x"),
     }
     simulation.Time.set_skew(0)
-    for o in orders { g.obey(who, o.clone())? }
+    for o in orders { g.obey(who, o)? }
 }
 
 priv fn Stage.obey(mut g: Stage, who: u64, o: Order) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
@@ -200,34 +210,40 @@ pub fn Stage.switch(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ff
     simulation.Time.set_skew(g.world.people[by].skew)
     defer simulation.Time.set_skew(0)
     // Now and then it is one from before.
-    let next = if g.rooms.len() > 3 { now_ms().to_u64() / 1000 % g.rooms.len() } else { g.rooms.len() }
+    let next = if g.rooms.len() > 4 { 1 + now_ms().to_u64() / 1000 % (g.rooms.len() - 1) } else { g.rooms.len() }
     if next == g.rooms.len() { g.rooms.push(new_room(next)) }
     try { provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log } {
         let s = vault.load()?
         let .Some(me) = sync.me()? else { return "ok: is out" }
         let keys = g.world.current_keys(by, mut s, me) catch { vault.Problem { .. } => return "refused: waits for the new phrase" }
         peers.use_relay(mut s, keys, room_of(next))?
-    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
+    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
     g.look(by)?
     "ok: uses another"
 }
 
 /// An approver shows a link, and the laptop takes it.
-pub fn Stage.invite(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+pub fn Stage.invite(mut g: Stage, by: u64, is_here: bool) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     if g.has_link { return "ok: has a link already" }
     simulation.Time.set_skew(g.world.people[by].skew)
     defer simulation.Time.set_skew(0)
     try {
         let text = provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log, db.Desk } {
-            if peers.room()?.is_none() { return "ok: has no relay yet" }
-            peers.invite()?.text()
+            if is_here {
+                let here = peers.open_here()?
+                g.rooms[HERE] = relay.Room.open(vault.unbase64(here.key)?, 0, Set.new())
+            } else if peers.room()?.is_none() { return "ok: has no relay yet" }
+            peers.invite(is_here)?.text()
         }
         let link = peers.read_link(text)?
         g.end_program(NEW)?
         provide { host.Sqlite("${g.folder}/${g.name(NEW)}.db", false), db.Log } { sync.forget()?; let _ = peers.start_joining(link, g.name(NEW), "cli")? }
         g.world.people[NEW].device = link.way.device.clone()
-    } catch { vault.Problem { message } | sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open") }
+    } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open") }
     g.has_link = true
+    g.world.people[NEW].through = if is_here { .Some(by) } else { .None }
+    // A program begins to listen when it starts.
+    if is_here { g.restart(by)? }
     g.connect(NEW)?
     "ok: invites"
 }
@@ -244,7 +260,7 @@ pub fn Stage.admit(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi
         let keys = g.world.current_keys(by, mut s, me) catch { vault.Problem { .. } => return "refused: waits for the new phrase" }
         peers.admit(mut s, me, keys, all[0].device, false)?
         "ok: lets it in"
-    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
+    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
     g.look(by)?
     done
 }

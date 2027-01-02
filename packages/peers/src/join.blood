@@ -31,13 +31,18 @@ priv fn unsealed<T: std.Json>(secret: str, data: [u8], context: str) -> T needs 
 
 // ---- On the approver ----
 
-/// A link for one new device, good for 15 minutes.
-pub fn invite() -> Link needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    let .Some(r) = room()? else { fail vault.problem("Connect your devices first") }
+/// The secret of a link, and whether it is for a device on the same computer.
+@derive(std.Json)
+priv struct Invite { priv secret: str, priv is_here: bool }
+
+/// A link for one new device, good for 15 minutes. With `is_here` it is for one on this computer, which this device
+/// connects to the others.
+pub fn invite(is_here: bool = false) -> Link needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let .Some(r) = if is_here { kept<Room>(HERE)? } else { room()? } else { fail vault.problem("Connect your devices first") }
     let device = vault.new_id()?
     let secret = vault.base64(crypto.Crypto.random(32) catch { e => fail broken(e) })
     sync.Desk.remove_before(INVITE, vault.now() - INVITE_MS)?
-    sync.Desk.put(INVITE, device, vault.now(), secret)?
+    sync.Desk.put(INVITE, device, vault.now(), std.json.encode(Invite { secret: secret.clone(), is_here }))?
     Link { way: r.way_for(device)?, secret }
 }
 
@@ -50,11 +55,11 @@ priv fn is_inviting() -> bool needs { sync.Desk, std.sys.Clock } fails { vault.P
 /// Somebody came with a link.
 priv fn take_guest(mut p: Peer, device: str, data: [u8], mut out: Vec<Out>) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
     if sync.Desk.get(WELCOMED, device)? is .Some(text) { return out.push(Out { to: device.clone(), data: with_kind(WELCOME, vault.unbase64(text)?) }) }
-    let .Some(secret) = sync.Desk.get(INVITE, device)? else { return }
-    let who = unsealed<vault.Introduction>(secret, data[1..data.len()], "join|$device") catch { vault.Problem { .. } => return }
+    let .Some(text) = sync.Desk.get(INVITE, device)? else { return }
+    let who = unsealed<vault.Introduction>(vault.read<Invite>(text)?.secret, data[1..data.len()], "join|$device") catch { vault.Problem { .. } => return }
     if who.device != device || sync.Desk.get(JOINING, device)?.is_some() { return }
     // From now on the owner has as long again to let it in.
-    sync.Desk.put(INVITE, device, vault.now(), secret)?
+    sync.Desk.put(INVITE, device, vault.now(), text)?
     sync.Desk.put(JOINING, device, vault.now(), std.json.encode(who))?
     p.has_new_letters = true
 }
@@ -69,9 +74,10 @@ pub fn guests(s: vault.State) -> Vec<vault.Introduction> needs { sync.Desk, std.
 /// Lets a device in. Only one that may approve gets the vault's secrets.
 pub fn admit(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, can_approve: bool) needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let gone = vault.problem("This link is not valid anymore")
-    let (.Some(secret), .Some(text)) = (sync.Desk.get(INVITE, device)?, sync.Desk.get(JOINING, device)?) else { fail gone }
+    let (.Some(invited), .Some(text)) = (sync.Desk.get(INVITE, device)?, sync.Desk.get(JOINING, device)?) else { fail gone }
     let who = vault.read<vault.Introduction>(text)?
-    if !s.devices.contains(device) { s.add_device(keys, who, can_approve)? }
+    let invite = vault.read<Invite>(invited)?
+    if !s.devices.contains(device) { s.add_device(keys, who, can_approve, if invite.is_here { me.device } else { "" })? }
     let .Some(item) = vault.Log.get(s.id)? else { fail vault.problem("The vault is damaged") }
     let .Some(mine) = s.devices.get_view(me.device) else { fail vault.problem("This device is not in the vault") }
     let secrets = ""
@@ -80,7 +86,9 @@ pub fn admit(mut s: vault.State, me: vault.Me, keys: vault.Keys, device: str, ca
         secrets = vault.base64(crypto.Crypto.lock(box, both, std.bytes.of_str("secrets|$device")) catch { e => fail broken(e) })
     }
     let hello = Welcome { item, host: vault.introduce(me, mine.name, mine.kind)?, secrets, room: if can_approve { room()? } else { .None } }
-    sync.Desk.put(WELCOMED, device, vault.now(), vault.base64(sealed(secret, std.json.encode(hello), "welcome|$device")?))?
+    sync.Desk.put(WELCOMED, device, vault.now(), vault.base64(sealed(invite.secret, std.json.encode(hello), "welcome|$device")?))?
+    sync.Desk.remove(INVITE, device)?
+    sync.Desk.remove(JOINING, device)?
 }
 
 /// Sends what those who were let in wait for.
@@ -101,22 +109,30 @@ pub fn start_joining(l: Link, name: str, kind: str) -> vault.Introduction needs 
     if l.secret.is_empty() { fail vault.problem("This link is for a device that is in the vault already") }
     let me = vault.Me { device: l.way.device.clone(), ..vault.new_me()? }
     let who = vault.introduce(me, name, kind)?
-    vault.Log.set_note("me", std.json.encode(me))?
+    // Last who it is, for which a program that runs already waits.
     vault.Log.set_note("joining", std.json.encode(Joining { secret: l.secret.clone(), who: who.clone() }))?
     keep<Way>(WAY, .Some(l.way.clone()))?
+    vault.Log.set_note("me", std.json.encode(me))?
     who
 }
+
+/// Whether this device has a link and not yet the vault.
+pub fn is_joining() -> bool needs { vault.Log } fails { vault.Problem } { joining()?.is_some() }
 
 priv fn joining() -> Option<Joining> needs { vault.Log } fails { vault.Problem } {
     let text = vault.Log.note("joining")? ?? ""
     if text.is_empty() { .None } else { .Some(vault.read<Joining>(text)?) }
 }
 
+/// How many of the vault's items are here.
+@derive(Copy, std.Json)
+pub struct Progress { pub done: u64, pub total: u64 }
+
 /// How much of the vault is here, from 0 until somebody let this device in.
-pub fn joining_progress() -> Option<sync.Progress> needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+pub fn joining_progress() -> Option<Progress> needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let .Some(j) = joining()? else { return .None }
     let done = match j.guide { .Some(g) => place_with(g.device)?.after, .None => 0 }
-    .Some(sync.Progress { done: std.num.min(done, j.total), total: j.total })
+    .Some(Progress { done: std.num.min(done, j.total), total: j.total })
 }
 
 /// Says to all who are there that this device wants to be let in.

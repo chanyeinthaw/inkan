@@ -1,42 +1,33 @@
-/// What meeting points pass on to each other beside the vault's items, so that a request which one took can be answered
-/// through another. Both sides put two versions of a thing together alike, in whichever order they come.
+/// What devices pass on beside the vault's items: requests with their answers, and what was opened. Two devices put two
+/// versions of a letter together alike, in whichever order they come.
 namespace sync
 
-priv const MAIL_PAGE: u64 = 100
-
-/// Brings this machine and the meeting point at `url` to the same: first the items, then what is about them, which is
-/// only for a machine that is a meeting point too.
-pub fn meet(mut s: vault.State, me: vault.Me, url: str) -> bool needs { crypto.Crypto, Desk, vault.Log, Wire, std.sys.Clock } fails { Trouble } {
-    let has_changed = run_at(mut s, me, url)?
-    if s.point(me.device).is_none() { return has_changed }
-    for _ in 0..MOST_STEPS {
-        let c = cursor(url)?
-        let mine = Desk.changed(c.mail_sent, MAIL_PAGE) catch { e => fail trouble(e) }
-        let back = ask_url<Mail, Delivered>(me, url, "mail", Mail { after: c.mail_after, letters: mine.clone() })?
-        if back.after > MOST { fail Trouble { message: "The server's numbers are not valid" } }
-        let did_change = take_letters(s, back.letters)
-        has_changed = has_changed || did_change
-        if !mine.is_empty() { c.mail_sent = mine[mine.len() - 1].rev }
-        c.mail_after = back.after
-        keep_cursor(url, c)?
-        if !back.more && mine.len() < MAIL_PAGE { return has_changed }
-    }
-    fail endless()
+/// What a device keeps beside its log. Every change gets a `rev`, which counts up and is never less than the time.
+pub service Desk {
+    /// `kind` is `request` or `seen`, or one of those that `peers` has for itself.
+    fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem }
+    fn get(kind: str, id: str) -> Option<str> fails { vault.Problem }
+    /// The latest first.
+    fn all(kind: str) -> Vec<str> fails { vault.Problem }
+    /// Up to `limit` from before `before` whose id starts with `start`, the latest first.
+    fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem }
+    fn remove(kind: str, id: str) fails { vault.Problem }
+    fn remove_before(kind: str, at: i64) fails { vault.Problem }
+    /// Up to `limit` letters that changed after `rev`, in order.
+    fn changed(rev: u64, limit: u64) -> Vec<Letter> fails { vault.Problem }
 }
 
-/// Whether there is something here that the meeting point at `url` did not get.
-pub fn has_news_for(url: str) -> bool needs { crypto.Crypto, Desk, vault.Log } fails { Trouble } {
-    let c = cursor(url)?
-    try { vault.Log.last()? > c.sent || !Desk.changed(c.mail_sent, 1)?.is_empty() } catch { e => fail trouble(e) }
-}
+/// How long a request stays.
+priv const KEEP_MS: i64 = 2_592_000_000
 
-/// Waits up to `ms` for news from the meeting point at `url`, which `meet` then takes.
-pub fn hear_from(me: vault.Me, url: str, news: u64, ms: u64) -> u64 needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { listen_at(me, url, true, news, ms)?.news }
+/// `rev` counts up with every change on the device that sends it.
+@derive(std.Json)
+pub struct Letter { pub kind: str, pub id: str, pub at: i64, pub rev: u64, pub text: str }
 
-priv fn take_letters(s: vault.State, letters: Vec<Letter>) -> bool needs { crypto.Crypto, Desk, std.sys.Clock } {
-    let has_changed = false
-    for l in letters { if (try take_letter(s, l)) == .Ok(true) { has_changed = has_changed || l.kind != "seen" } }
-    has_changed
+/// Forgets what is too old to be passed on.
+pub fn sweep_letters() needs { Desk, std.sys.Clock } fails { vault.Problem } {
+    Desk.remove_before("request", vault.now() - KEEP_MS)?
+    Desk.remove_before("seen", vault.now() - SEEN_MS)?
 }
 
 /// Keeps a letter, put together with what is here. Answers whether it said something new, and fails when it does not
@@ -71,16 +62,6 @@ priv fn merge(s: vault.State, l: Letter) -> Option<(str, str)> needs { crypto.Cr
                 if here.revoke is .Some(x) && !(out.revoke is .Some(y) && y.text < x.text) { out.revoke = .Some(x) }
             }
             .Some((r.id.clone(), std.json.encode(out)))
-        },
-        "join" => {
-            if l.at < now - JOIN_MS || !vault.is_id(l.id) { return .None }
-            let given = vault.read<Asking>(l.text)?
-            if given.asked.len() > MOST_ASKED { return .None }
-            if Desk.get("join", l.id)? is .Some(text) {
-                let here = vault.read<Asking>(text)?
-                if !here.answered.is_empty() && (given.answered.is_empty() || here.answered < given.answered) { return .None }
-            }
-            .Some((l.id.clone(), std.json.encode(given)))
         },
         "seen" => {
             if l.at < now - SEEN_MS { return .None }

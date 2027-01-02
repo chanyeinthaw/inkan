@@ -68,26 +68,20 @@ Access, which the owner always decides on
   unattended allow|end NAME... [--collection NAME] [--device NAME]
                                     Without --device it is this computer
   device remove NAME                Remove a device from the vault
-  point add|remove NAME             Have devices sync and ask through a computer, or end that
-  point first NAME                  Have them try it before the other meeting points
 
 This computer
-  join URL [--name NAME]            Ask to join a vault
-  sync                              Take and send changes
-  status [--json]                   The meeting point that this computer uses, and whether it is in sync
+  join LINK [--name NAME]           Join a vault, with a link from Inkan on your Mac or iPhone
+  sync                              Take and send changes, with the devices that are online
+  status [--json]                   Who is online, and what only this computer has
   devices                           The devices of the vault
-  logs [server|cli|keeper] [--lines N]
+  logs [daemon|cli] [--lines N]
                                     What they did and what went wrong, without any secrets
   leave                             Forget the vault on this computer
 
-Server
-  serve [--listen ADDRESS] [--url URL]
-  tunnel [HOSTNAME] [--port PORT]   Reach the server through Cloudflare. Reads an API token from standard input,
-                                    and without HOSTNAME asks which domain and name to use
-  tunnel --domains                  List the domains that the token can use
-  tunnel --remove
-  tunnel --tailscale [--remove]     Reach the server through Tailscale, from the devices of your tailnet
+In the background
   service install|status|restart|uninstall
+                                    Stay connected, so that other devices reach this computer at any time
+  daemon                            What commands start by themselves
 
 Moving
   import FILE [--yes]               Add what another password manager exported: Bitwarden, 1Password, LastPass,
@@ -95,7 +89,6 @@ Moving
   export FILE                       Ask to write all entries into FILE, which anyone can read, for another
                                     password manager. It is a Bitwarden export, which most can import
   backup FILE                       Save all in one encrypted file, which the recovery phrase opens
-  restore FILE                      Fill a new server from a backup. In a vault, use the Mac or iPhone app
 
   completion bash|zsh               Print a script for suggestions with Tab. See its first line
   update [VERSION] [--channel stable|latest]
@@ -108,13 +101,13 @@ pub struct Words { priv plain: Vec<str> = [], priv options: Map<str, Vec<str>>, 
 /// Options and how many words follow them.
 priv fn option_size(name: str) -> Option<u64> {
     match name {
-        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--visible" | "--remove" | "--domains" | "--tailscale" | "--yes" => .Some(0),
-        "--collection" | "--for" | "--kind" | "--format" | "--rename" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--listen" | "--port" | "--lines" | "--channel" | "--words" | "--out" | "--device" => .Some(1),
+        "--terminal" | "--env" | "--json" | "--flat" | "--file" | "--stdin" | "--no-symbols" | "--no-numbers" | "--visible" | "--stay" | "--yes" => .Some(0),
+        "--collection" | "--for" | "--kind" | "--format" | "--rename" | "--title" | "--username" | "--url" | "--hint" | "--tag" | "--name" | "--remove" | "--lines" | "--channel" | "--words" | "--out" | "--device" => .Some(1),
         _ => .None,
     }
 }
 
-priv fn read_words(command: str, args: Vec<str>) -> Words fails { Failure } {
+priv fn read_words(args: Vec<str>) -> Words fails { Failure } {
     let w = Words { options: Map.new() }
     let i: u64 = 0
     while i < args.len() {
@@ -126,8 +119,6 @@ priv fn read_words(command: str, args: Vec<str>) -> Words fails { Failure } {
         }
         if !word.starts_with("--") { w.plain.push(word); continue }
         let .Some(size) = option_size(word) else { fail failure("Unknown option $word. Run: inkan help") }
-        // `tunnel --remove` takes all away, and `edit --remove FIELD` a field.
-        if command == "edit" && word == "--remove" { size = 1 }
         if i + size > args.len() { fail failure("$word needs a value") }
         let values = w.options.get_cloned(word) ?? []
         for _ in 0..size { values.push(args[i].clone()); i += 1 }
@@ -153,14 +144,14 @@ priv fn read_secret(prompt: str) -> str needs { std.sys.Stdio, std.sys.Tty } fai
     text
 }
 
-/// Runs a command and answers the exit code. `main` provides `std.sys.Env.Snapshot`, because the server's tasks share it.
+/// Runs a command and answers the exit code. `main` provides `std.sys.Env.Snapshot`, because the tasks of the background program share it.
 pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } {
     host.harden()
     let command = args.get_cloned(0) ?? "help"
     let rest = if args.is_empty() { args.clone() } else { args.slice(1, args.len()) }
-    if command == "serve" || command == "launcher" || command == "keeper" { host.hold_signals() }
-    let file = if command == "serve" { "server" } else if command == "keeper" { "keeper" } else { "cli" }
-    provide { logs.File(match try data_dir() { .Ok(dir) => "$dir/logs/$file.ndjson", .Err(_) => "" }), native.Crypto, host.Http, host.Socket } {
+    if command == "daemon" || command == "launcher" { host.hold_signals() }
+    let file = if command == "daemon" { "daemon" } else { "cli" }
+    provide { logs.File(match try data_dir() { .Ok(dir) => "$dir/logs/$file.ndjson", .Err(_) => "" }), native.Crypto, host.Http, host.Lines } {
         try {
             match command {
                 "help" | "--help" | "-h" => print(USAGE)?,
@@ -169,17 +160,13 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                 "launcher" => updates.launcher(version, rest)?,
                 "service" => updates.manage(rest)?,
                 "completion" => completion(rest.get_cloned(0) ?? "")?,
-                "keeper" => keep(data_dir()?)?,
                 _ => {
                     let dir = data_dir()?
                     make_dir(dir)?
                     provide { sync.Folder("$dir/blobs") } {
-                        if command == "serve" {
-                            let w = read_words(command, rest)?
+                        if command == "daemon" {
                             logs.Log.info("Starting inkan v$version")
-                            provide { host.Sqlite("$dir/inkan.db", false) } { db.prepare()? }
-                            let listen = w.one("--listen")
-                            serve(Setting { dir: dir.clone(), version: version.clone(), listen: if listen.is_empty() { ADDRESS } else { listen }, url: w.one("--url") })?
+                            run_daemon(dir, read_words(rest)?.has("--stay"))?
                             return 0
                         }
                         if command == "complete" {
@@ -189,11 +176,11 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
                             }
                             return 0
                         }
-                        if command == "logs" { return print_logs(read_words(command, rest)?, dir)? }
+                        if command == "logs" { return print_logs(read_words(rest)?, dir)? }
                         logs.Log.info("inkan $command")
-                        let code = provide { host.Sqlite("$dir/inkan.db", false), db.Log } {
+                        let code = provide { host.Sqlite("$dir/inkan.db", false), db.Log, db.Desk } {
                             db.prepare()?
-                            vault_command(command, args, read_words(command, rest)?, dir)?
+                            vault_command(command, args, read_words(rest)?, dir)?
                         }
                         updates.background(version)
                         return code
@@ -204,7 +191,6 @@ pub fn run(version: str, args: Vec<str>) -> u8 needs { host.Ffi, native.Ffi, std
             Failure { message } => return complain(message),
             updates.Failure { message } => return complain(message),
             vault.Problem { message } => return complain(message),
-            sync.Trouble { message, .. } => return complain(message),
             e => return complain("The database does not work: $e"),
         }
     }
@@ -217,35 +203,34 @@ priv fn complain(message: str) -> u8 needs { logs.Log, std.sys.Stdio } {
     1
 }
 
-/// `inkan logs [server|cli|keeper] [--lines N]`
+/// `inkan logs [daemon|cli] [--lines N]`
 priv fn print_logs(w: Words, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
-    let name = if w.plain.is_empty() { "server" } else { w.plain[0].clone() }
-    if name != "server" && name != "cli" && name != "keeper" { fail failure("There is a log of the server, the cli and the keeper") }
+    let name = if w.plain.is_empty() { "daemon" } else { w.plain[0].clone() }
+    if name != "daemon" && name != "cli" { fail failure("There is a log of the daemon and the cli") }
     let lines = logs.last("$dir/logs/$name.ndjson", std.text.parse_u64(w.one("--lines")) ?? 100)
     print(std.text.join(["${l.at} ${l.level} ${l.message}\n" for l in lines], ""))?
     0
 }
 
 /// Commands that use this computer's vault.
-priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 needs { crypto.Crypto, fetch.Http, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, vault.Problem } {
     match command {
-        "join" => { join(w)?; return 0 },
-        "tunnel" => { set_tunnel(w, dir)?; return 0 },
-        "restore" => { restore(w.need(0, "a backup file")?)?; return 0 },
+        "join" => { join(w, dir)?; return 0 },
         "leave" => {
             sync.forget()?
+            let _ = send_order(dir, .Look)
             note("This computer forgot the vault. Remove it from the vault in the app, too")
             return 0
         },
-        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "health" | "trash" | "history" | "rollback" | "file" | "collection" | "unattended" | "device" | "point" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
+        "session" | "activity" | "ls" | "find" | "info" | "env" | "show" | "otp" | "insert" | "generate" | "edit" | "rm" | "health" | "trash" | "history" | "rollback" | "file" | "collection" | "unattended" | "device" | "sync" | "status" | "devices" | "backup" | "import" | "export" => {},
         _ => fail failure("Unknown command $command. Run: inkan help"),
     }
     let h = open_here()?
-    if command == "status" { status(mut h, w.has("--json"))?; return 0 }
-    refresh(mut h)?
+    if command == "status" { status(mut h, dir, w.has("--json"))?; return 0 }
+    let online = refresh(mut h, dir)?
     match command {
         "session" => session_command(mut h, w, dir)?,
-        "activity" => activity(mut h, w.plain.get_cloned(0) ?? "", w.has("--json"))?,
+        "activity" => activity(h, w.plain.get_cloned(0) ?? "", w.has("--json"))?,
         "ls" => list(h, w.plain.get_cloned(0) ?? "", "", w.has("--json"), std.sys.Stdio.is_tty(1) && !w.has("--flat"))?,
         "find" => list(h, "", w.need(0, "a text to search for")?, w.has("--json"), false)?,
         "info" => describe(h, w.need(0, "a name")?, w.has("--json"))?,
@@ -266,7 +251,6 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         "collection" => collection(mut h, w, args, dir)?,
         "unattended" => unattended(mut h, w, args, dir)?,
         "device" => device(mut h, w, args, dir)?,
-        "point" => point(mut h, w, args, dir)?,
         "edit" => edit(mut h, w, args, dir)?,
         "rm" => {
             let _ = w.need(0, "a name")?
@@ -278,16 +262,16 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
                 for x in approval.writes_of(h.s, e.id, [vault.Text { field: "trashed", text: "1" }])? { writes.push(x.clone()) }
             }
             let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
-            let _ = sync.run(mut h.s, h.me)?
+            h.s = vault.load()?
             for name in names { note("$name is in the trash") }
         },
-        "sync" => note("Up to date with ${sync.point_now(h.s)?}"),
+        "sync" => note(if !online.is_connected { online.problem() } else if online.there.is_empty() { "No other device is online" } else { "Up to date with ${std.text.join([device_name(h.s, id) for id in online.there], ", ")}" }),
         "devices" => for d in h.s.devices.values() {
             if d.is_removed { continue }
             let marks: Vec<str> = [d.kind.clone()]
             if d.is_approver { marks.push("approves") }
-            if h.s.point(d.id).is_some() { marks.push(if h.s.points()[0].device == d.id { "first meeting point" } else { "meeting point" }) }
-            if d.kind == "cli" && h.s.twin(d.id).is_some() { marks.push("on the Mac ${d.name}") }
+            if !d.through.is_empty() { marks.push("through ${device_name(h.s, d.through)}") }
+            if d.id != h.me.device { marks.push(if online.there.contains(d.id) { "online" } else { seen_text(peers.seen_at(d.id)?) }) }
             if d.id == h.me.device { marks.push("this computer") }
             print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
         },
@@ -295,12 +279,12 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
         "export" => export(mut h, w, args, dir)?,
         _ => {
             let file = w.need(0, "a file to write")?
-            let done = sync.save_backup(h.s, h.me, file)?
+            let done = sync.save_backup(h.s, file)?
             note("Saved ${done.entries} entries and ${done.files} files. Your recovery phrase opens it")
-            if done.missing > 0 { fail failure("${done.missing} files are not on this computer and could not be fetched. The backup does not have them") }
+            if done.missing > 0 { fail failure("${done.missing} files are still on another device. The backup does not have them") }
         },
     }
-    sync.send_files(h.s, h.me)?
+    let _ = send_order(dir, .Look)
     0
 }
 
@@ -324,26 +308,31 @@ priv fn inkan_line(args: Vec<str>) -> Vec<str> {
 
 /// What `inkan status --json` prints.
 @derive(std.Json)
-priv struct StatusInfo { priv computer: str, priv point: str, priv is_online: bool, priv synced_at: i64, priv entries: u64, priv unsent: Vec<str>, priv has_newer: bool }
+priv struct StatusInfo { priv computer: str, priv relay: str, priv is_connected: bool, priv online: Vec<str>, priv entries: u64, priv unsent: Vec<str>, priv has_newer: bool }
 
 /// `inkan status`
-priv fn status(mut h: Here, is_json: bool) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Stdio } fails { Failure, sync.Trouble } {
-    let problem = ""
-    let is_online = try { let _ = sync.run(mut h.s, h.me)?; true } catch { t => { problem = t.message.clone(); false } }
-    if is_online { sync.mark_synced()? }
+priv fn status(mut h: Here, dir: str, is_json: bool) needs { vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let now = tell(dir, .Ready { ms: READY_MS })?.standing
+    h.s = vault.load()?
     let waiting = sync.unsent()?
     let unsent = [name_of(e) for e in h.s.entries.values() if waiting.contains(e.id)]
     let name = if h.s.devices.get_view(h.me.device) is .Some(d) { if d.is_removed { "${d.name}, which was removed" } else { d.name.clone() } } else { "waiting for approval" }
-    let info = StatusInfo { computer: name, point: sync.point_now(h.s)?, is_online, synced_at: sync.synced_at()?, entries: listed(h.s).len(), unsent, has_newer: h.s.has_newer }
+    let info = StatusInfo { computer: name, relay: now.url.clone(), is_connected: now.is_connected, online: [device_name(h.s, id) for id in now.there], entries: listed(h.s).len(), unsent, has_newer: h.s.has_newer }
     if is_json { return print("${std.json.encode(info)}\n")? }
-    let last = if info.synced_at == 0 { "never" } else { std.time.format_rfc3339(std.time.Timestamp { ns: info.synced_at / 1000 * 1_000_000_000 }) }
-    print("Computer: ${info.computer}\nMeeting point: ${info.point}\nEntries: ${info.entries}\nSync: ${if is_online { "up to date" } else { "$problem. Last synced $last" }}\n")?
-    if !info.unsent.is_empty() { print("To send: ${std.text.join(info.unsent, ", ")}\n")? }
+    print("Computer: ${info.computer}\nRelay: ${if info.is_connected { info.relay } else { now.problem() }}\nOnline: ${if info.online.is_empty() { "no other device" } else { std.text.join(info.online, ", ") }}\nEntries: ${info.entries}\n")?
+    if !info.unsent.is_empty() { print("Only here: ${std.text.join(info.unsent, ", ")}\n")? }
     if info.has_newer { print("Run inkan update: the vault holds something that only a newer version can read\n")? }
 }
 
+/// When a device was there last, such as `seen 2 h ago`.
+priv fn seen_text(at: i64) -> str needs { std.sys.Clock } {
+    if at == 0 { return "not seen yet" }
+    let minutes = (vault.now() - at) / 60_000
+    if minutes < 2 { "seen just now" } else if minutes < 120 { "seen $minutes min ago" } else if minutes < 48 * 60 { "seen ${minutes / 60} h ago" } else { "seen ${minutes / 1440} d ago" }
+}
+
 /// `inkan show NAME[:FIELD]`. What follows a pipe wants one value, and would take the first line of several for it.
-priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let r = read_ref(w.need(0, "a name")?)
     let e = need_entry(h.s, r.name)?
     let fields = fields_of(e, r.field)?
@@ -359,7 +348,7 @@ priv fn show(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cry
 }
 
 /// `inkan env REF... -- COMMAND`: the values do not show in the list of processes, and are hidden in what it writes.
-priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+priv fn run_with(mut h: Here, w: Words, dir: str) -> u8 needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     if (w.plain.is_empty() && !w.has("--collection")) || w.rest.is_empty() { fail failure("Write: inkan env NAME -- COMMAND") }
     let reads: Vec<approval.Read> = []
     let names: Vec<str> = []
@@ -418,7 +407,7 @@ priv fn write_private_bytes(file: str, content: [u8]) needs { std.sys.Fs } fails
 }
 
 /// `inkan insert NAME[:FIELD]`
-priv fn insert(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn insert(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Failure, vault.Problem } {
     if !w.has("--env") { return save(mut h, w, args, dir, [("", read_secret("Value")?)])? }
     let values: Vec<(str, str)> = []
     for v in read_env(read_secret("NAME=value")?)? { if v.1.is_empty() { note("Left out ${v.0}, which is empty") } else { values.push(v.clone()) } }
@@ -428,7 +417,7 @@ priv fn insert(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.C
 
 /// Makes the entry, or asks to change it. A value without a name goes into the field that the command names, or else
 /// into the one that the entry is about.
-priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, str)>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, str)>) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let r = read_ref(w.need(0, "a name")?)
     let name = r.name.clone()
     if !r.variable.is_empty() { fail failure("A name has no =") }
@@ -460,8 +449,7 @@ priv fn save(mut h: Here, w: Words, args: Vec<str>, dir: str, values: Vec<(str, 
     texts.push(vault.Text { field: "key", text: name.clone() })
     if !w.has("--title") { texts.push(vault.Text { field: "title", text: name.clone() }) }
     let _ = h.s.add(h.me, texts)?
-    let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
-    note("Saved $name${if is_sent { "" } else { ". It is sent when a meeting point can be reached" }}")
+    note("Saved $name")
 }
 
 /// Before the name of a field of one's own.
@@ -509,47 +497,40 @@ priv fn field_to_write(found: Option<vault.Entry>, kind: str, name: str) -> str 
 }
 
 /// Asks the owner to change an entry, and waits until it is changed.
-priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn change(mut h: Here, e: vault.Entry, texts: Vec<vault.Text>, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, texts)?, purpose(inkan_line(args)))?
-    let _ = sync.run(mut h.s, h.me)?
+    h.s = vault.load()?
 }
 
-/// `inkan join URL`
-priv fn join(w: Words) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } fails { Failure, sync.Trouble, vault.Problem } {
+/// How long a link counts.
+priv const JOIN_MS: i64 = 900_000
+
+/// `inkan join LINK`
+priv fn join(w: Words, dir: str) needs { crypto.Crypto, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let s = vault.load()?
-    // It was stopped halfway.
-    if sync.is_let_in()? { return take_vault(mut s, sync.join_step(mut s)?)? }
-    if !s.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
-    let link = sync.start_joining(sync.clean_url(w.need(0, "the address of your vault")?)?, if w.has("--name") { w.one("--name") } else { computer_name() }, "cli")?
-    note("Scan this with Inkan on your iPhone, or paste the link in Inkan on your Mac:\n\n$link\n")
-    if std.sys.Stdio.is_tty(2) { note(draw_qr(link)) }
-    for _ in 0..450 {
-        let now = sync.join_step(mut s) catch { t => if t.is_offline() { sync.Joining.State.Waiting } else { fail t } }
-        if !(now is .Waiting) { return take_vault(mut s, now)? }
-        std.tasks.sleep(std.time.millis(2000)) catch { std.tasks.Cancelled { .. } => return }
+    // One that was stopped halfway goes on.
+    if peers.joining_progress()?.is_none() {
+        if !s.id.is_empty() { fail failure("This computer is in a vault already. Run: inkan leave") }
+        let link = peers.read_link(w.need(0, "a link. In Inkan on your Mac or iPhone, choose Devices, Add Device")?)?
+        let who = peers.start_joining(link, if w.has("--name") { w.one("--name") } else { computer_name() }, "cli")?
+        note("Approve this computer in Inkan, where the link is from. Its code is ${who.mark()?}")
     }
-    fail failure("Nobody approved this computer in 15 minutes")
-}
-
-/// Takes the rest of the vault after the first page, and says how far it is.
-priv fn take_vault(mut s: vault.State, move now: sync.Joining.State) needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } fails { Failure, sync.Trouble } {
     let is_terminal = std.sys.Stdio.is_tty(2)
-    let at = sync.Progress { done: 0, total: 0 }
-    let is_shown = false
-    let tries: u64 = 0
+    let (until, news, is_shown, said) = (vault.now() + JOIN_MS, 0u64, false, "")
     loop {
-        at = match now { .Getting { progress } => progress, _ => break }
-        if is_terminal { show_bar("Getting your vault  ${bar_of(at)}  ${at.done} of ${at.total}")? } else if !is_shown { note("Getting your vault (${at.total} changes)") }
-        is_shown = true
-        now = sync.join_step(mut s) catch { t => {
-            tries += 1
-            if !t.is_offline() || tries > 60 { fail t }
-            if is_terminal { show_bar("Connection lost at ${at.done} of ${at.total}. Trying again…")? }
-            std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled { .. } => return }
-            .Getting { progress: at }
-        } }
+        let .Some(at) = peers.joining_progress()? else { break }
+        s = vault.load()?
+        if peers.finish_joining(mut s)?.is_some() { break }
+        if at.total > 0 {
+            if is_terminal { show_bar("Getting your vault  ${bar_of(at)}  ${at.done} of ${at.total}")? } else if !is_shown { note("Getting your vault (${at.total} changes)") }
+            is_shown = true
+        } else if vault.now() > until { fail failure("Nobody approved this computer in 15 minutes") }
+        let heard = tell(dir, .Wait { news, ms: 2000 })?
+        news = heard.news
+        if !heard.standing.is_connected && heard.standing.why != 0 && heard.standing.problem() != said { said = heard.standing.problem(); note(said) }
     }
     if is_shown && is_terminal { show_bar("")? }
+    let _ = tell(dir, .Look)?
     let n = entry_count(s)
     note("This computer is in the vault, with $n ${if n == 1 { "entry" } else { "entries" }}")
 }
@@ -561,7 +542,7 @@ priv fn entry_count(s: vault.State) -> u64 {
 }
 
 /// 24 characters, filled as far as it is.
-priv fn bar_of(at: sync.Progress) -> str {
+priv fn bar_of(at: peers.Progress) -> str {
     let filled = if at.total == 0 { 0 } else { std.num.min(at.done * 24 / at.total, 24) }
     let out = ""
     for i in 0..24u64 { out.push(if i < filled { "━" } else { "─" }) }
@@ -585,57 +566,4 @@ priv fn ask_line(prompt: str, usual: str) -> str needs { std.os.Libc, std.sys.St
     if n == 0 { fail failure("Nothing was chosen") }
     let text = std.text.from_utf8_lossy(typed).trim().clone()
     if text.is_empty() { usual.clone() } else { text }
-}
-
-/// Asks for a domain of the token and a name before it, until the address is free.
-priv fn choose_hostname(token: str, dir: str) -> str needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Failure } {
-    let all = [z.name.clone() for z in tunnel.zones(token) catch { e => fail failure(e.message) }]
-    if all.is_empty() { fail failure("This token has no domains") }
-    let domain = all[0].clone()
-    if all.len() > 1 {
-        note("")
-        for i in 0..all.len() { note("  ${i + 1}  ${all[i]}") }
-        loop {
-            let at = std.text.parse_u64(ask_line("Domain", "1")?) ?? 0
-            if at >= 1 && at <= all.len() { domain = all[at - 1].clone(); break }
-            note("Choose a number from 1 to ${all.len()}")
-        }
-    }
-    loop {
-        let hostname = "${std.text.ascii_lower_str(ask_line("Name before .$domain", tunnel.label_of(computer_name()))?)}.$domain"
-        let found = if tunnel.hostname(dir) == .Some(hostname.clone()) { tunnel.Use.Free } else { tunnel.use_of(token, hostname) catch { e => fail failure(e.message) } }
-        match found {
-            .Free => if std.text.ascii_lower_str(ask_line("Use $hostname?", "y")?).starts_with("y") { return hostname },
-            .Tunnel => note("$hostname is used by another tunnel"),
-            .Other => note("$hostname is used by something else"),
-        }
-    }
-}
-
-/// `inkan tunnel [HOSTNAME]`
-priv fn set_tunnel(w: Words, dir: str) needs { fetch.Http, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Failure } {
-    let port = std.text.parse_u64(if w.has("--port") { w.one("--port") } else { "7900" }) catch { _ => fail failure("The port is a number") }
-    if port == 0 || port > 65535 { fail failure("The port is a number up to 65535") }
-    if w.has("--tailscale") {
-        if w.has("--remove") {
-            tailscale.stop(port.to_u16()) catch { e => fail failure(e.message) }
-            return note("Tailscale does not lead to this server anymore")
-        }
-        let url = tailscale.serve(port.to_u16()) catch { e => fail failure(e.message) }
-        return note("$url leads to this server while inkan serve runs. Restart it now if it does")
-    }
-    let is_asking = w.plain.is_empty() && !w.has("--remove") && !w.has("--domains")
-    if is_asking && !std.sys.Stdio.is_tty(0) { fail failure("Say which hostname, such as vault.example.com") }
-    let token = read_secret("Cloudflare API token")?
-    if w.has("--remove") {
-        tunnel.remove(token, dir) catch { e => fail failure(e.message) }
-        return note("The tunnel is gone")
-    }
-    if w.has("--domains") {
-        for z in tunnel.zones(token) catch { e => fail failure(e.message) } { print("${z.name}\n")? }
-        return
-    }
-    let hostname = if is_asking { choose_hostname(token, dir)? } else { w.plain[0].clone() }
-    tunnel.create(token, hostname, port.to_u16(), dir) catch { e => fail failure(e.message) }
-    note("https://$hostname leads to this server while inkan serve runs. Restart it now if it does")
 }

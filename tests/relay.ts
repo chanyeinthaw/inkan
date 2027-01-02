@@ -4,52 +4,12 @@
  */
 /* oxlint-disable no-await-in-loop -- One step comes after another. */
 import assert from 'node:assert/strict'
-import { createHmac, randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { keyOf, mac, startRelay } from './miniflare.ts'
 
-const secret = process.env.RELAY_SECRET ?? randomBytes(32).toString('base64url')
 const MOST = 3
 
-/** The relay in Cloudflare's runtime, unless one is given. */
-async function start() {
-  if (process.env.RELAY_URL) return { url: process.env.RELAY_URL, end: async () => {} }
-  const { Miniflare } = await import('../apps/relay/node_modules/miniflare/dist/src/index.js')
-  const local = new Miniflare({
-    workers: [
-      {
-        config: {
-          name: 'relay',
-          compatibilityDate: '2026-11-01',
-          compatibilityFlags: ['nodejs_compat'],
-          manifest: {
-            mainModule: 'relay.js',
-            modulesRoot: `${import.meta.dirname}/../apps/relay/dist`,
-            modules: {
-              'relay.js': {
-                type: 'esm',
-                contents: await readFile(
-                  `${import.meta.dirname}/../apps/relay/dist/relay.js`,
-                  'utf8',
-                ),
-              },
-            },
-          },
-          env: {
-            RELAY_SECRET: { type: 'text', value: secret },
-            RELAY_MOST_DEVICES: { type: 'text', value: `${MOST}` },
-            Room: { type: 'durable-object', worker: 'relay', exportName: 'Room' },
-          },
-          exports: { Room: { type: 'durable-object', storage: 'sqlite' } },
-        },
-      },
-    ],
-  })
-  return { url: (await local.ready).origin, end: () => local.dispose() }
-}
-
-const mac = (key: string | Buffer, text: string) => createHmac('sha256', key).update(text).digest()
 const newId = () => randomBytes(16).toString('hex')
-const keyOf = (room: string) => mac(Buffer.from(secret, 'base64url'), `room|${room}`)
 const passOf = (room: string, id: string) => mac(keyOf(room), `pass|${id}`).toString('base64url')
 
 const send = (to: string, data: string | Buffer) =>
@@ -77,7 +37,7 @@ function words(frame: Buffer): string {
   }
 }
 
-const { url, end } = await start()
+const { url, end } = await startRelay(MOST)
 
 /** A device's connection, and what came over it. */
 function device(room: string, id: string, pass = passOf(room, id)) {
@@ -88,7 +48,9 @@ function device(room: string, id: string, pass = passOf(room, id)) {
   const closed = new Promise<number>(resolve => {
     socket.addEventListener('close', ({ code }) => resolve((why = code)))
   })
-  socket.addEventListener('message', ({ data }) => heard.push(words(Buffer.from(data))))
+  socket.addEventListener('message', ({ data }) =>
+    heard.push(typeof data === 'string' ? data : words(Buffer.from(data))),
+  )
   socket.addEventListener('error', () => {})
   const next = async (what: string) => {
     for (let tries = 0; tries < 200; tries++) {
@@ -138,6 +100,13 @@ try {
     b.socket.close()
     await a.next(`left ${b.id}`)
     assert.deepEqual(a.heard, [])
+  })
+
+  step('a browser says ping and hears pong', async () => {
+    const a = device(newId(), newId())
+    await a.next('there')
+    a.socket.send('ping')
+    await a.next('pong')
   })
 
   step('another room hears nothing', async () => {

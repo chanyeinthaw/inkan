@@ -8,6 +8,12 @@ pub layer Lines: relay.Lines needs { Ffi, logs.Log, std.sys.Poll } {
     }
     fn send(line: u64, data: [u8]) { Ffi.line_send(line, data) }
     fn end(line: u64) { Ffi.line_end(line) }
+    fn listen(port: u32) -> bool {
+        let started = try take_reply(Ffi.line_listen(port))
+        if started is .Err(e) { logs.Log.warn("Cannot listen on port $port: ${e.message}") }
+        started.is_ok()
+    }
+    fn shut(line: u64, why: u32) { Ffi.line_shut(line, why) }
     fn next(ms: u64) -> relay.Event {
         let raw = try { wait_job(take_reply(Ffi.line_next(ms))?)? } catch { Failure { message, .. } => { logs.Log.warn(message); return .Quiet } }
         if raw.len() < 9 { return .Quiet }
@@ -17,6 +23,10 @@ pub layer Lines: relay.Lines needs { Ffi, logs.Log, std.sys.Poll } {
             1 => .Opened { line },
             2 => .Frame { line, data: raw.slice(9, raw.len()) },
             3 => .Ended { line, why: if raw.len() == 13 { u32_at(raw, 9) } else { 0u32 } },
+            5 => {
+                let asked = std.text.from_utf8_lossy(raw.slice(9, raw.len())).split(" ")
+                .Came { line, path: asked[0].clone(), protocols: std.text.join(asked.slice(1, asked.len()), "") }
+            },
             _ => .Poked,
         }
     }

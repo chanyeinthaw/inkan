@@ -22,6 +22,8 @@ priv struct Talk {
     /// How far it is with what this device has, and whether it was given more and did not say so yet.
     priv have: Place = Place {}
     priv is_busy: bool = false
+    /// Whether it has items that this device lacks.
+    priv is_behind: bool = false
     /// Up to where this device's items and letters were looked through for it, in this connection.
     priv looked: u64 = 0
     priv looked_rev: u64 = 0
@@ -73,6 +75,9 @@ pub fn Peer.take_news(mut p: Peer) -> (bool, bool) { (std.mem.replace<bool>(mut 
 
 /// The other devices that are there and know this one.
 pub fn Peer.met(p: Peer) -> Vec<str> { [d.clone() for d in p.talks.keys_view() if p.talks.get_view(d) is .Some(l) && l.is_met] }
+
+/// Whether nobody who is there has something to give or to get.
+pub fn Peer.is_calm(p: Peer) -> bool { p.there.items_view().to_vec().all({ id => p.device(id).is_none() || (p.talks.get_view(id) is .Some(l) && l.is_met && !l.is_busy && !l.is_behind) }) }
 
 /// Takes in what is in the log now. Answers whether it is another than before.
 priv fn Peer.read(mut p: Peer) -> bool needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
@@ -164,10 +169,18 @@ pub fn Peer.hear(mut p: Peer, from: str, data: [u8]) -> Vec<Out> needs { crypto.
     match data[0] {
         JOIN => take_guest(mut p, from, data, mut out)?,
         WELCOME => { take_welcome(mut p, data)?; let _ = p.read()? },
+        SHOW => { take_shown(mut p, from, data)?; let _ = p.read()? },
         _ => {},
     }
     let .Some(d) = p.device(from) else {
         if data[0] == SHARE { let _ = p.strangers.insert(from.clone()) }
+        if (data[0] == SHARE || data[0] == AGAIN) && p.joining.is_none() && !p.state.devices.contains(from) { out.push(Out { to: from.clone(), data: [WHO] }) }
+        return out
+    }
+    // Nothing of the others is a part of a conversation, which then still has to begin.
+    if data[0] != SHARE && data[0] != AGAIN && data[0] != SEALED {
+        if data[0] == WHO && p.joining.is_none() { show_self(p, d, mut out)? }
+        for o in p.look()? { out.push(o.clone()) }
         return out
     }
     let l = p.talks.remove(from) ?? Talk { since: vault.now() }
@@ -233,6 +246,7 @@ priv fn Peer.take_words(mut p: Peer, mut l: Talk, d: Other, plain: [u8], mut out
             let mine = place_with(d.id)?
             // Two that have the same items do not go through them. Each then counts as being at the end of the other's log.
             let is_same = sum == p.sum
+            l.is_behind = !is_same && (mine.log != log || mine.after < last)
             if is_same && (mine.log != log || mine.after != last) { keep_place(d.id, Place { log: log.clone(), after: last, rev: if mine.log == log { mine.rev } else { 0 } })? }
             p.heard_of(mut l, d, if is_same { Place { log: p.log.clone(), after: p.last, rev: if have.log == p.log { have.rev } else { 0 } } } else { have }, refused)?
         },
@@ -293,6 +307,7 @@ priv fn Peer.take_gift(mut p: Peer, mut l: Talk, d: Other, g: Gift, mut out: Vec
         if g.rev_from == 0 { here.rev = g.rev }
         keep_place(d.id, here)?
     }
+    l.is_behind = false
     let refused = std.mem.replace<Vec<str>>(mut l.refused, [])
     say(p, mut l, d.id, .Have { have: here, refused }, mut out)?
 }
@@ -330,8 +345,8 @@ pub fn Peer.look(mut p: Peer) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, syn
             if missing_way(p.state, id)? is .Some(g) { say(p, mut l, id, .Enter { way: g.way.clone(), key: g.key.clone() }, mut out)? }
         }
         let is_late = (!l.is_met || l.is_busy) && (now - l.since > LATE_MS || now < l.since)
-        // The other one begins, unless it does not know of this device yet.
-        if is_late || (is_new && (p.begins(id) || p.strangers.remove(id))) { p.begin_again(mut l, d, mut out)? } else if l.is_met && !l.is_busy { p.give(mut l, d, mut out)? }
+        // The other one begins, unless one of the two may not know of the other yet.
+        if is_late || (is_new && (p.begins(id) || p.strangers.remove(id) || place_with(id)?.log.is_empty())) { p.begin_again(mut l, d, mut out)? } else if l.is_met && !l.is_busy { p.give(mut l, d, mut out)? }
         p.talks.insert(id.clone(), l)
     }
     knock(mut p, mut out)?

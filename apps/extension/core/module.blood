@@ -14,19 +14,33 @@ pub shareable extern service Browser {
 @derive(std.Json)
 priv struct Call { priv name: str, priv input: str }
 
-/// Takes a call, answers it and tells the browser how it went.
+/// Takes a call, answers it and tells the browser how it went. `follow` runs the engine and never ends by itself.
 @export("inkan_run") pub fn inkan_run() {
     provide { Browser, native.Ffi } {
-        provide { native.Crypto, Socket, Log, Clock, Random } {
+        provide { native.Crypto, Log, Desk, Blobs, Lines, News, Clock, Random } {
             {
                 let c = ask<Call>("call", "null") catch { vault.Problem { .. } => return }
                 let _ = try {
-                    if c.name == "file.download" { let _ = ask_bytes("file", core.download(c.input)?)? }
-                    say("reply", if c.name == "file.download" { "{}" } else { core.call(c.name, c.input)? })?
+                    let done = match c.name {
+                        "follow" => core.follow(false, .None)?,
+                        "file.download" => download(c.input)?,
+                        _ => core.call(c.name, c.input)?,
+                    }
+                    say("reply", done)?
                 } catch { vault.Problem { message } => say("refuse", message) ?? "" }
             }
         }
     }
+}
+
+@derive(Copy, std.Json)
+priv struct Downloaded { priv is_here: bool }
+
+/// The content goes to the browser beside the reply.
+priv fn download(input: str) -> str needs { Browser, crypto.Crypto, sync.Blobs, vault.Log } fails { vault.Problem } {
+    let found = core.download(input)?
+    if found is .Some(content) { let _ = ask_bytes("file", content)? }
+    std.json.encode(Downloaded { is_here: found.is_some() })
 }
 
 /// Asks the browser, and gives back what it says after a status byte.
@@ -57,19 +71,5 @@ pub layer Random: std.sys.Random needs { Browser } {
         let out: Vec<u8> = Vec.zeroed_u8(n)
         Browser.random(mut out.slice_mut(0, n))
         out
-    }
-}
-
-@derive(std.Json)
-priv struct WireCall { priv url: str, priv name: str, priv token: str, priv body: str, priv ms: u64 }
-
-/// Sends text and takes bytes, because the extension downloads files but adds none. An answer is its status in four
-/// bytes, little endian, and the body.
-pub layer Socket: sync.Wire needs { Browser } {
-    fn call(url: str, name: str, token: str, body: [u8], ms: u64) -> sync.Answer fails { sync.Offline } {
-        let call = std.json.encode(WireCall { url: url.clone(), name: name.clone(), token: token.clone(), body: std.text.from_utf8_lossy(body), ms })
-        let raw = ask_bytes("wire", std.bytes.of_str(call)) catch { vault.Problem { .. } => fail sync.unreachable(url) }
-        let status = raw[1].to_u32() + raw[2].to_u32() * 256
-        sync.Answer { status, body: raw.view_of()[5..].to_vec() }
     }
 }

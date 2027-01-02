@@ -1,0 +1,270 @@
+/// The background program of a computer. It keeps the vault alike with the other devices, and holds approved keys in memory
+/// for as long as the owner said, and requests that wait for an answer, so that a command that was stopped finds its
+/// answer when it runs again. Nothing of those is on disk. Commands start it, or the system does.
+namespace commands
+
+/// Calls to it, each a JSON object.
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "lowercase")
+priv enum Order {
+    Unlock { token: str }
+    Refresh { request: str, until: i64 }
+    Keep { request: str, until: i64, token: str, secret: str }
+    Pending { like: approval.Request }
+    Hold { pending: approval.Pending }
+    Drop { request: str }
+    /// A command wrote something that others lack.
+    Look
+    /// Waits until this computer is alike with those that are online, for `ms` at most.
+    Ready { ms: u64 }
+    /// Waits for news after `news`, for `ms` at most.
+    Wait { news: u64, ms: u64 }
+}
+
+/// `news` counts what changed in the vault or in requests.
+@derive(std.Json)
+priv struct Reply { priv secret: str = "", priv pending: Option<approval.Pending> = .None, priv news: u64 = 0, priv standing: peers.Standing = peers.Standing {} }
+
+priv struct Kept { priv request: str, priv until: i64, priv token: str, priv secret: str }
+
+/// A command that waits, for news after `news` or, without one, until this computer is ready.
+@derive(Copy)
+priv struct Waiter { priv id: u64, priv until: i64, priv news: Option<u64> }
+
+priv struct Memory { priv kept: Vec<Kept> = [], priv asked: Vec<approval.Pending> = [], priv waiters: Vec<Waiter> = [], priv news: u64 = 1, priv used_at: i64 = 0 }
+
+/// How long it stays with nothing to keep, unless the system runs it.
+priv const IDLE_MS: i64 = 600_000
+
+priv fn socket_path(dir: str) -> str { "$dir/inkan.sock" }
+
+/// How long an answer to a request for a session stays useful, so that an agent whose command was stopped can run it
+/// again. An answer to a single read is not kept for longer than the question.
+priv const LATE_MS: i64 = 3_600_000
+
+priv fn is_due(p: approval.Pending, now: i64) -> bool {
+    p.request.at + (if p.request.want == "read" { approval.WAIT_MS } else { LATE_MS }) > now
+}
+
+/// Whether two requests ask for the same. A session is also known by its name and folder.
+priv fn is_again(a: approval.Request, b: approval.Request) -> bool {
+    a.want == b.want && a.parent == b.parent && a.reads == b.reads && (a.want == "read" || (a.command == b.command && a.folder == b.folder))
+}
+
+/// Answers a call, or none when its command has to wait.
+priv fn Memory.answer(mut m: Memory, id: u64, order: Order, now: i64) -> Option<Reply> {
+    m.used_at = now
+    m.asked.retain { p => is_due(p, now) }
+    let out = Reply { news: m.news }
+    match order {
+        .Unlock { token } => for k in m.kept { if !token.is_empty() && k.token == token && k.until > now { out.secret = k.secret.clone() } },
+        .Refresh { request, until } => for i in 0..m.kept.len() { if m.kept[i].request == request { m.kept[i].until = until } },
+        .Keep { request, until, token, secret } => {
+            m.kept.retain { k => k.request != request }
+            m.kept.push(Kept { request: request.clone(), until, token: token.clone(), secret: secret.clone() })
+        },
+        .Pending { like } => for p in m.asked { if is_again(p.request, like) { out.pending = .Some(p.clone()) } },
+        .Hold { pending } => m.asked.push(pending.clone()),
+        .Drop { request } => {
+            m.kept.retain { k => k.request != request }
+            m.asked.retain { p => p.request.id != request }
+        },
+        .Look => {},
+        .Ready { ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .None }); return .None },
+        .Wait { news, ms } => { m.waiters.push(Waiter { id, until: now + ms.to_i64(), news: .Some(news) }); return .None },
+    }
+    .Some(out)
+}
+
+// ---- The side of commands ----
+
+priv fn send_order(dir: str, order: Order) -> Option<Reply> needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let ms = match order { .Ready { ms } | .Wait { ms, .. } => ms, _ => 0 }
+    let text = host.call_local(socket_path(dir), std.json.encode(order), ms + 5000) catch { host.Failure { .. } => return .None }
+    (try std.json.decode<Reply>(text)).ok()
+}
+
+/// Calls it, and starts it when it is not there.
+priv fn tell(dir: str, order: Order) -> Reply needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } fails { Failure } {
+    if send_order(dir, order) is .Some(reply) { return reply }
+    start_daemon()?
+    for _ in 0..50 {
+        std.tasks.sleep(std.time.millis(60)) catch { std.tasks.Cancelled { .. } => break }
+        if send_order(dir, order) is .Some(reply) { return reply }
+    }
+    fail failure("The background program does not start. See: inkan logs")
+}
+
+priv fn start_daemon() needs { std.sys.Process } fails { Failure } {
+    let program = std.sys.Process.self_path() catch { _ => fail failure("Cannot find inkan itself") }
+    let command = std.sys.command(program)
+    command.args = ["daemon"]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command, options) catch { _ => fail failure("Cannot start the background program") }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: held, error: _ } = move e
+            std.sys.IoChild.abort(move held)
+        },
+    }
+}
+
+// ---- The program ----
+
+priv service Held {
+    fn answer(id: u64, order: Order, now: i64) -> Option<Reply>
+    /// Requests whose keys are kept.
+    fn requests() -> Vec<str>
+    /// Lets those go whose time is over. Answers whether nothing is left and nobody asked for a while.
+    fn expire(now: i64) -> bool
+    /// The commands that do not have to wait anymore, each with its news.
+    fn ready(has_news: bool, is_ready: bool, now: i64) -> Vec<(u64, u64)>
+    /// How long the one that waits least still waits.
+    fn wait_ms(now: i64) -> u64
+}
+
+priv layer Held.Live: Held {
+    let memory: std.sync.Mutex<Memory> = std.sync.Mutex.new(Memory {})
+    fn answer(id: u64, order: Order, now: i64) -> Option<Reply> { memory.with { m => m.answer(id, order, now) } }
+    fn requests() -> Vec<str> {
+        memory.with { m =>
+            let out: Vec<str> = []
+            for k in m.kept { if !out.contains(k.request) { out.push(k.request.clone()) } }
+            out
+        }
+    }
+    fn expire(now: i64) -> bool {
+        memory.with { m =>
+            if m.used_at == 0 { m.used_at = now }
+            m.asked.retain { p => is_due(p, now) }
+            m.kept.retain { k => k.until > now }
+            m.kept.is_empty() && m.asked.is_empty() && m.waiters.is_empty() && m.used_at + IDLE_MS < now
+        }
+    }
+    fn ready(has_news: bool, is_ready: bool, now: i64) -> Vec<(u64, u64)> {
+        memory.with { m =>
+            if has_news { m.news += 1 }
+            let out: Vec<(u64, u64)> = []
+            let left: Vec<Waiter> = []
+            for w in m.waiters {
+                let is_done = w.until <= now || (match w.news { .Some(n) => n != m.news, .None => is_ready })
+                if is_done { out.push((w.id, m.news)) } else { left.push(w) }
+            }
+            m.waiters = left
+            out
+        }
+    }
+    fn wait_ms(now: i64) -> u64 {
+        memory.with { m =>
+            let least: i64 = 60_000
+            for w in m.waiters { least = std.num.min(least, std.num.max(w.until - now, 0i64)) }
+            least.to_u64()
+        }
+    }
+}
+
+/// `inkan daemon [--stay]`
+priv fn run_daemon(dir: str, stays: bool) needs { crypto.Crypto, host.Ffi, logs.Log, relay.Lines, sync.Blobs, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { Failure } {
+    provide { host.Local.Live, Held.Live } {
+        host.Local.start(socket_path(dir)) catch { e => fail failure(e.message) }
+        updates.ready() catch { e => fail failure(e.message) }
+        race { take_orders(), follow(dir, stays), wait_for_end()? }
+    }
+}
+
+priv fn take_orders() needs { host.Local, Held, relay.Lines, std.sys.Clock } {
+    while host.Local.next() is .Some(q) {
+        let given: Option<Order> = (try std.json.decode<Order>(q.text)).ok()
+        let reply: Option<Reply> = match given { .Some(order) => Held.answer(q.id, order, vault.now()), .None => .Some(Reply {}) }
+        // The other task answers those that wait, and looks what was written.
+        match given { .Some(.Look) | .Some(.Ready { .. }) | .Some(.Wait { .. }) => relay.Lines.poke(), _ => {} }
+        if reply is .Some(r) { say_to(q.id, r) }
+    }
+}
+
+/// The caller may be gone, which changes nothing.
+priv fn say_to(id: u64, r: Reply) needs { host.Local } { host.Local.answer(id, std.json.encode(r)) catch { host.Failure { .. } => return } }
+
+/// How often it looks for sessions that are over and files that nobody needs.
+priv const CHECK_MS: i64 = 60_000
+priv const SWEEP_MS: i64 = 86_400_000
+
+/// Keeps the vault alike with the others, until nobody needs this program.
+priv fn follow(dir: str, stays: bool) needs { crypto.Crypto, host.Ffi, host.Local, Held, logs.Log, relay.Lines, sync.Blobs, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    loop {
+        let done = try { provide { host.Sqlite("$dir/inkan.db", false), db.Log, db.Desk } {
+            db.prepare()?
+            follow_one(dir, stays)?
+        } } catch { vault.Problem { message } => { logs.Log.error(message); false }, e => { logs.Log.error("The database does not work: $e"); false } }
+        if done { return }
+        std.tasks.sleep(std.time.millis(2000)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
+/// The same for one vault. Answers false when this computer is another device now.
+priv fn follow_one(dir: str, stays: bool) -> bool needs { crypto.Crypto, host.Local, Held, logs.Log, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let me = sync.me()?
+    let live: Option<peers.Live> = match me { .Some(x) => .Some(peers.Live.open(x, true)?), .None => .None }
+    defer { if live is .Some(l) { let x = l.clone(); x.close() } }
+    let (checked_at, swept_at) = (0i64, 0i64)
+    let event = relay.Event.Quiet
+    let said = ""
+    loop {
+        let has_news = false
+        let (standing, is_ready) = (peers.Standing {}, true)
+        if live is .Some(known) {
+            let l = known.clone()
+            l.take(event)?
+            let (items, letters, _) = l.take_news()?
+            has_news = items || letters
+            standing = l.standing()?
+            is_ready = l.is_ready()
+            live = .Some(l)
+        }
+        let now = vault.now()
+        for w in Held.ready(has_news, is_ready, now) { say_to(w.0, Reply { news: w.1, standing: standing.clone() }) }
+        let says = if standing.url.is_empty() { "No relay" } else if standing.is_connected { "Connected to ${standing.url}, with ${standing.there.len()} devices" } else { standing.problem() }
+        if says != said { said = says.clone(); logs.Log.info(says) }
+        if has_news || checked_at + CHECK_MS < now || checked_at > now {
+            checked_at = now
+            end_sessions(dir)?
+            if !stays && Held.expire(now) { return true }
+            // Nobody can ask it anything without its socket.
+            if !(std.sys.Fs.exists(socket_path(dir)) ?? true) { return true }
+        }
+        if swept_at + SWEEP_MS < now || swept_at > now {
+            swept_at = now
+            sync.sweep_files(vault.load()?, "$dir/blobs")?
+        }
+        let ms = std.num.min(Held.wait_ms(now), match live { .Some(l) => l.wait_ms(), .None => 30_000 })
+        event = relay.Lines.next(ms)
+        if std.tasks.scope_cancelled() { return true }
+        if (match sync.me()? { .Some(x) => x.device.clone(), .None => "" }) != (match me { .Some(x) => x.device.clone(), .None => "" }) { return false }
+    }
+}
+
+/// Drops the keys of sessions that ended, and all once this computer left the vault.
+priv fn end_sessions(dir: str) needs { crypto.Crypto, Held, sync.Desk, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let now = vault.now()
+    let kept = Held.requests()
+    if kept.is_empty() { return }
+    let s = vault.load()?
+    let is_out = match sync.me()? { .Some(me) => !(s.devices.get_view(me.device) is .Some(d) && !d.is_removed), .None => true }
+    for id in kept {
+        let t: Option<sync.Ticket> = if is_out { .None } else { (try peers.active(s, id)).ok() }
+        let _ = Held.answer(0, if t is .Some(x) { Order.Refresh { request: id.clone(), until: x.until() } } else { Order.Drop { request: id.clone() } }, now)
+        if t.is_none() && vault.is_id(id) { std.sys.Fs.remove("$dir/sessions/$id.key") ?? () }
+    }
+}
+
+/// Until someone stops the program, or what runs beside it ends. That does not wake a wait for a signal, so it looks
+/// twice a second.
+priv fn wait_for_end() needs { std.sys.Signals } fails { Failure } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail failure("Cannot watch for signals") }
+    while !std.tasks.scope_cancelled() {
+        let signal = std.sys.Signals.wait(signals, .Some(500_000_000)) catch { std.sys.IoError { .. } => break }
+        if signal.is_some() { break }
+    }
+    std.sys.Signals.close(move signals) ?? ()
+}

@@ -4,7 +4,7 @@ namespace commands
 @derive(std.Json)
 priv struct HealthLine { priv name: str, priv problems: Vec<str> }
 
-priv fn check_health(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+priv fn check_health(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let reads: Vec<approval.Read> = []
     for e in listed(h.s) {
         let fields = [f.clone() for f in sealed_fields(e) if health.is_checked(f)]

@@ -3,7 +3,12 @@ namespace core
 
 pub shareable extern service Replies {
     /// Keeps a reply until the caller takes it with `inkan_buf_take`.
-    fn put(status: u32, data: [u8]) -> u64 = "inkan_buf_put";
+    priv fn put(status: u32, data: [u8]) -> u64 = "inkan_buf_put";
+}
+
+priv layer Told: News needs { host.Ffi } {
+    fn tell(text: str) { host.tell(text) }
+    fn next(count: u64, ms: u64) -> (u64, str) { host.next_told(count, ms) }
 }
 
 /// Every call has the folder that holds the database and files.
@@ -14,31 +19,32 @@ priv struct Place { priv dir: str }
     provide { std.sys.Host, host.Ffi, native.Ffi, Replies } {
         let (call, body) = (std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(input))
         let dir = match try read<Place>(body) { .Ok(at) => at.dir, .Err(_) => "" }
-        provide { logs.File(if dir.is_empty() { "" } else { "$dir/logs/app.ndjson" }), native.Crypto, host.Socket } {
+        provide { logs.File(if dir.is_empty() { "" } else { "$dir/logs/app.ndjson" }), native.Crypto, host.Lines, Told } {
             let done: str = answer_here(call, body) catch { e => {
                 logs.Log.warn("$call failed: ${e.message}")
                 return Replies.put(1, std.bytes.of_str(e.message))
             } }
+            // The engine looks whether there is something for the others.
+            if call != "news" { relay.Lines.poke() }
             Replies.put(0, std.bytes.of_str(done))
         }
     }
 }
 
 /// Opens the vault in the call's folder and answers from there.
-priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, host.Ffi, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { vault.Problem } {
+priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, host.Ffi, News, relay.Lines, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Random } fails { vault.Problem } {
     let dir = read<Place>(input)?.dir
     try {
         provide { host.Sqlite(std.path.join(dir, "inkan.db"), false) } {
-            provide { db.Log, sync.Folder(std.path.join(dir, "blobs")) } {
+            provide { db.Log, db.Desk, sync.Folder(std.path.join(dir, "blobs")) } {
                 db.prepare()?
                 match name {
-                    "sync" | "wait" => {
-                        let done = call(name, input)?
-                        if name == "sync" && read<Synced>(done)?.has_more { return done }
-                        send_files()?
+                    "follow" => {
                         sweep(std.path.join(dir, "blobs"))?
-                        done
+                        follow(true, read<Follow>(input)?.port)?
                     },
+                    "news" => news_after(read(input)?),
+                    "vault.recover" => encode(recover(read(input)?)?),
                     "import.read" => encode(preview_import(read(input)?)?),
                     "import.add" => encode(add_import(read(input)?)?),
                     "import.undo" => encode(undo_import(read(input)?)?),
@@ -61,11 +67,6 @@ priv fn answer_here(name: str, input: str) -> str needs { crypto.Crypto, sync.Wi
     }
 }
 
-priv fn send_files() needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log } fails { vault.Problem } {
-    let s = vault.load()?
-    sync.send_files(s, need_me()?)?
-}
-
 priv const DAY_MS: i64 = 86_400_000
 
 /// Deletes files that no entry needs, once a day.
@@ -82,14 +83,11 @@ priv struct NewFile { priv id: str, priv path: str, priv name: str }
 @derive(std.Json)
 priv struct AddedFile { priv file: str }
 
-/// Adds a file and sends it when a meeting point is there. Otherwise the next sync does.
-priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+priv fn add_file(q: NewFile) -> AddedFile needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let content = std.sys.Fs.read(q.path) catch { std.sys.IoError { .. } => fail vault.problem("Cannot read ${q.name}") }
     let s = vault.load()?
-    let file = sync.add_file(mut s, me, q.id, q.name, content)?
-    sync.send_files(s, me)?
-    AddedFile { file }
+    AddedFile { file: sync.add_file(mut s, me, q.id, q.name, content)? }
 }
 
 @derive(std.Json)
@@ -99,14 +97,11 @@ priv struct OpenFile { priv id: str, priv file: str, priv keys: str }
 priv struct OpenedFile { priv path: str }
 
 /// Decrypts a file into the app's temporary folder.
-priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
+priv fn open_file(q: OpenFile) -> OpenedFile needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { vault.Problem } {
     let me = need_me()?
     let s = vault.load()?
-    let content = sync.read_file(s, me, keys_of(mut s, me, q.keys)?, q.id, q.file) catch {
-        sync.Trouble { message, .. } => fail vault.Problem { message },
-        vault.Problem { message } => fail vault.Problem { message },
-    }
-    sync.note_seen(me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["file:${q.file}"] }])?
+    let content = sync.read_file(s, keys_of(mut s, me, q.keys)?, q.id, q.file)?
+    sync.note_seen(s, me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["file:${q.file}"] }])?
     let name = match s.entries.get_view(q.id) { .Some(e) => match sync.file_note(e, "file:${q.file}") { .Some(about) => about.name.clone(), .None => "" }, .None => "" }
     let folder = std.path.join(std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "inkan"), q.file)
     let path = std.path.join(folder, safe_name(name))
@@ -124,10 +119,8 @@ priv struct SiteIcon { priv dir: str, priv host: str }
 @derive(std.Json)
 priv struct IconPath { priv path: str }
 
-priv fn site_icon(q: SiteIcon) -> IconPath needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
-    let me = need_me()?
-    let s = vault.load()?
-    IconPath { path: sync.site_icon(s, me, std.path.join(q.dir, "icons"), q.host) catch { sync.Trouble { message, .. } => fail vault.Problem { message } } }
+priv fn site_icon(q: SiteIcon) -> IconPath needs { host.Ffi, std.sys.Clock, std.sys.Fs, std.sys.Poll } fails { vault.Problem } {
+    IconPath { path: if sync.is_site(q.host) { host.kept_icon(std.path.join(q.dir, "icons"), q.host) catch { e => fail vault.problem(e.message) } } else { "" } }
 }
 
 /// Another device chose the name, which must not lead out of the folder.

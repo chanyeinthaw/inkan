@@ -1,4 +1,4 @@
-/// Import, export and restore.
+/// Import and export.
 namespace commands
 
 priv fn ask_yes(question: str) -> bool needs { std.os.Libc, std.sys.Stdio } fails { Failure } {
@@ -7,7 +7,7 @@ priv fn ask_yes(question: str) -> bool needs { std.os.Libc, std.sys.Stdio } fail
 }
 
 /// `inkan import FILE`
-priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
+priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Failure, vault.Problem } {
     let file = w.need(0, "the file that the other program exported")?
     let bytes = std.sys.Fs.read(file) catch { _ => fail failure("Cannot read $file") }
     let files = host.files_in(file, bytes) catch { e => fail failure("$file is damaged") }
@@ -27,18 +27,17 @@ priv fn import(mut h: Here, w: Words, _dir: str) needs { crypto.Crypto, host.Ffi
     let is_terminal = std.sys.Stdio.is_tty(2)
     for i in 0..total {
         let _ = imports.add(mut h.s, h.me, plan.fresh[i], found.app)?
-        if is_terminal && i % 10 == 0 { show_bar("Importing  ${bar_of(sync.Progress { done: i, total })}  $i of $total")? }
+        if is_terminal && i % 10 == 0 { show_bar("Importing  ${bar_of(peers.Progress { done: i, total })}  $i of $total")? }
     }
     if is_terminal { show_bar("")? }
-    let is_sent = (try sync.run(mut h.s, h.me)).is_ok()
-    note("Imported $total entries, tagged ${found.app}${if is_sent { "" } else { ". They are sent when a meeting point can be reached" }}")
+    note("Imported $total entries, tagged ${found.app}")
     if std.sys.Stdio.is_tty(0) && ask_yes("$file has every password in plain text. Delete it?")? { std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => fail failure("Cannot delete $file") } } else { note("$file has every password in plain text. Delete it when you are done") }
 }
 
 priv fn count_of(n: u64, what: str) -> str { if n == 0 { "" } else if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
 /// `inkan export FILE`
-priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let file = w.need(0, "a file to write")?
     if std.sys.Fs.exists(file) ?? false { fail failure("$file exists already") }
     let entries = listed(h.s)
@@ -49,21 +48,10 @@ priv fn export(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.C
     let (pending, answer) = ask_owner(mut h, dir, reads, [], purpose(inkan_line(args)))?
     let (values, seen, why): (Map<str, str>, Vec<sync.Seen>, Purpose) = (Map.new(), [], purpose(inkan_line(args)))
     for x in reads { saw(mut seen, x, "once", "", why) }
-    tell_seen(mut h, seen)?
+    tell_seen(h, dir, seen)?
     for k in pending.keys(answer)? { values.insert("${k.read.entry}|${k.read.field}", k.open(h.s)?) }
     write_private(file, imports.to_bitwarden(entries, values))?
     note("Wrote ${entries.len()} entries to $file. Anyone who has the file can read it")
     let files = sync.blobs_of(h.s).len()
     if files > 0 { note("Files are not in it: ${count_of(files, "file")}") }
-}
-
-/// `inkan restore FILE`, for a server that is not in a vault yet.
-priv fn restore(file: str) needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Failure, vault.Problem } {
-    let s = vault.load()?
-    if !s.id.is_empty() { fail failure("This computer is in a vault already. Restore in Inkan on your Mac or iPhone, or run inkan leave first") }
-    let keys = vault.phrase_keys(read_secret("Recovery phrase")?.trim())?
-    let .Some(b) = sync.open_backup(s, file, keys)? else { fail failure("This phrase does not open the backup") }
-    let files = b.keep_files()?
-    vault.Log.put(b.rows)?
-    note("Restored ${b.entries()} entries and $files files. Run inkan serve, and choose Recover in Inkan on your Mac or iPhone")
 }

@@ -28,19 +28,22 @@ pub struct Here { pub s: vault.State, pub me: vault.Me }
 
 priv fn open_here() -> Here needs { vault.Log } fails { Failure } {
     let s = vault.load() catch { e => fail failure(e.message) }
-    let mine = sync.me() catch { t => fail failure(t.message) }
-    let .Some(me) = mine else { fail failure("This computer is not in a vault. Run: inkan join https://your-vault") }
-    if s.id.is_empty() { fail failure("This computer is not in a vault yet. Run: inkan join https://your-vault") }
+    let mine = sync.me() catch { e => fail failure(e.message) }
+    let .Some(me) = mine else { fail failure("This computer is not in a vault. In Inkan on your Mac or iPhone, choose Devices, Add Device. Then run: inkan join LINK") }
+    if s.id.is_empty() { fail failure("This computer is not in a vault yet. Run inkan join again") }
     Here { s, me }
 }
 
-/// Takes what is new. Without a connection, commands work with what is here.
-priv fn refresh(mut h: Here) needs { crypto.Crypto, vault.Log, sync.Wire, std.sys.Stdio } fails { Failure } {
-    let _ = sync.run(mut h.s, h.me) catch { t => {
-        if !t.is_offline() { fail failure(t.message) }
-        std.sys.Stdio.eprintln("${t.message}. Using what is on this computer.")
-        false
-    } }
+/// How long a command waits for news at most. A background program that runs already has them.
+priv const READY_MS: u64 = 3_000
+
+/// Takes what is new from those that are online. Without a connection, commands work with what is here.
+priv fn refresh(mut h: Here, dir: str) -> peers.Standing needs { vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
+    let now = tell(dir, .Ready { ms: READY_MS })?.standing
+    h.s = vault.load()?
+    if h.s.devices.get_view(h.me.device) is .Some(d) && d.is_removed { fail failure("This computer was removed from the vault. Run: inkan leave") }
+    if !now.is_connected { note("${now.problem()}. Using what is on this computer") }
+    now
 }
 
 /// What this computer is called.
@@ -56,23 +59,3 @@ priv fn print(text: str) needs { std.sys.Stdio } fails { Failure } {
 }
 
 priv fn note(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
-
-/// A QR code for terminals, two rows in one line. Light modules are drawn, because terminals are mostly dark.
-priv fn draw_qr(link: str) -> str needs { host.Ffi } {
-    let rows = host.qr(link) catch { host.Failure { .. } => return "" }
-    let size = rows.len()
-    let out = ""
-    let y: i64 = -2
-    while y < size.to_i64() + 2 {
-        for x in -2..size.to_i64() + 2 {
-            out.push(match (is_light(rows, y, x), is_light(rows, y + 1, x)) { (true, true) => "█", (true, false) => "▀", (false, true) => "▄", _ => " " })
-        }
-        out.push("\n")
-        y += 2
-    }
-    out
-}
-
-priv fn is_light(rows: Vec<Vec<bool>>, y: i64, x: i64) -> bool {
-    y < 0 || x < 0 || y >= rows.len().to_i64() || x >= rows.len().to_i64() || !rows[y.to_u64()][x.to_u64()]
-}

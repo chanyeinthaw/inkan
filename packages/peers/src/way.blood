@@ -29,6 +29,22 @@ pub fn Room.way_for(r: Room, device: str) -> Way fails { vault.Problem } { Way {
 /// The room of this vault's relay, on an approver.
 pub fn room() -> Option<Room> needs { vault.Log } fails { vault.Problem } { kept<Room>(ROOM)? }
 
+/// The room in this program, for others on the same computer, and the port that it listens on.
+priv const HERE: str = "here"
+priv const PORT: u32 = 46526
+
+/// Has others on this computer reach the vault through this device. The program then runs a `relay.Door` with what this
+/// answers, and listens on its port.
+pub fn open_here(port: u32 = PORT) -> Room needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let url = "http://127.0.0.1:$port"
+    let r = kept<Room>(HERE)? ?? Room { url: "", room: vault.new_id()?, key: vault.base64(crypto.Crypto.random(32) catch { e => fail broken(e) }) }
+    if r.url != url {
+        r.url = url
+        keep<Room>(HERE, .Some(r.clone()))?
+    }
+    r
+}
+
 /// What lets a device into a room. `key` is the room's, for an approver alone.
 @derive(std.Json)
 priv struct Entrance { priv pass: str, @std.Json(omit_empty) priv key: str = "" }
@@ -42,7 +58,7 @@ priv struct Given { priv way: Way, priv key: str }
 /// The way for a device that the newest `Relay` item leaves out. Only an approver can make it.
 priv fn missing_way(s: vault.State, device: str) -> Option<Given> needs { vault.Log } fails { vault.Problem } {
     let .Some(r) = s.relay.clone() else { return .None }
-    if r.ways.any({ l => l.to == device }) { return .None }
+    if r.ways.any({ l => l.to == device }) || (s.devices.get_view(device) is .Some(d) && !d.through.is_empty()) { return .None }
     let .Some(k) = room()? else { return .None }
     if k.room != r.room || k.url != r.url { return .None }
     let is_approver = s.devices.get_view(device) is .Some(d) && d.is_approver
@@ -53,10 +69,19 @@ priv fn missing_way(s: vault.State, device: str) -> Option<Given> needs { vault.
 pub fn use_relay(mut s: vault.State, keys: vault.Keys, r: Room) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let ways: Vec<(str, str)> = []
     for d in s.devices.values() {
-        if d.is_removed { continue }
+        if d.is_removed || !d.through.is_empty() { continue }
         ways.push((d.id.clone(), std.json.encode(Entrance { pass: r.way_for(d.id)?.pass, key: if d.is_approver { r.key.clone() } else { "" } })))
     }
-    s.set_relay(keys, r.url, r.room, ways)?
+    s.set_relay(keys, r.url, r.room, ways, std.json.encode(Entrance { pass: "", key: r.key.clone() }))?
+}
+
+/// Takes the way of a device that got in with the recovery phrase.
+priv fn take_owners_way(s: vault.State, me: vault.Me, keys: vault.Keys) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let .Some(r) = s.relay.clone() else { return }
+    let .Some(text) = s.owners_way(keys)? else { return }
+    let room = Room { url: r.url.clone(), room: r.room.clone(), key: vault.read<Entrance>(text)?.key }
+    keep<Room>(ROOM, .Some(room.clone()))?
+    keep<Way>(WAY, .Some(room.way_for(me.device)?))?
 }
 
 /// Takes the way that the owner chose last. Answers whether it is another than before. Those from before stay too, until

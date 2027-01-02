@@ -14,7 +14,7 @@ pub fn startup(health: Health) -> Decision {
     if health.elapsed_ms >= 45000 { .RollBack } else { .Wait }
 }
 
-/// Call once the server is listening.
+/// Call once the program answers.
 pub fn ready() needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     if std.sys.Env.var("INKAN_READY_FILE") is .Some(file) { save(file, "ready")? }
 }
@@ -60,7 +60,7 @@ priv enum End { Stop, Restart, Failed }
 priv fn watch(mut child: std.sys.IoChild, p: Paths, version: str, trial: bool, signals: std.sys.SignalWatcher) -> End needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { Failure } {
     let start = std.sys.Clock.now()
     loop {
-        let running = child.try_wait() catch { _ => fail problem("Cannot watch the server") }
+        let running = child.try_wait() catch { _ => fail problem("Cannot watch the program") }
         match startup(Health { running: running.is_none(), ready: exists("${p.dir}/ready"), elapsed_ms: (std.sys.Clock.now() - start) / 1000000 }) {
             .RollBack => return .Failed,
             .Activate => break,
@@ -73,7 +73,7 @@ priv fn watch(mut child: std.sys.IoChild, p: Paths, version: str, trial: bool, s
         if version != "0.0.0" && !disabled() && exists("${p.dir}/pending") { return .Restart }
         if ticks % 60 == 0 && exists(p.link) { schedule(p, version, true) ?? () }
         if asked(signals, 1000) { return .Stop }
-        if (child.try_wait() catch { _ => fail problem("Cannot watch the server") }).is_some() { return .Failed }
+        if (child.try_wait() catch { _ => fail problem("Cannot watch the program") }).is_some() { return .Failed }
         ticks += 1
     }
 }
@@ -82,7 +82,7 @@ priv fn supervise(p: Paths, version: str, program: str, args: Vec<str>, trial: b
     let file = "${p.dir}/ready"
     if exists(file) { std.sys.Fs.remove(file) catch { _ => fail problem("Cannot clear the readiness file") } }
     let line: Vec<str> = ["INKAN_READY_FILE=$file", program.clone()]
-    if args.is_empty() || args[0].starts_with("-") { line.push("serve") }
+    if args.is_empty() || args[0].starts_with("-") { line.push("daemon"); line.push("--stay") }
     for arg in args { line.push(arg.clone()) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command("/usr/bin/env", line), options) catch { _ => fail problem("Cannot launch Inkan") }
@@ -96,7 +96,7 @@ priv fn supervise(p: Paths, version: str, program: str, args: Vec<str>, trial: b
     result?
 }
 
-/// Run 'serve' by default. An explicit subcommand and its arguments pass through.
+/// Run 'daemon --stay' by default. An explicit subcommand and its arguments pass through.
 pub fn launcher(version: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { Failure } {
     let p = paths()?
     std.sys.Fs.make_dir_all(p.dir) catch { _ => fail problem("Cannot create ${p.dir}") }

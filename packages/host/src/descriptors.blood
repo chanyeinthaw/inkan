@@ -53,3 +53,6 @@ priv fn send_raw(fd: i32, data: std.bytes.Bytes, from: u64) -> u64 needs { std.s
 }
 
 priv fn is_waiting(e: std.os.Errno) -> bool { e.code == std.os.EAGAIN || e.code == std.os.EINTR }
+
+/// A little endian number.
+priv fn u32_at(raw: [u8], at: u64) -> u32 { raw[at].to_u32() | (raw[at + 1].to_u32() << 8) | (raw[at + 2].to_u32() << 16) | (raw[at + 3].to_u32() << 24) }

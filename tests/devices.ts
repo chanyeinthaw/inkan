@@ -1,16 +1,18 @@
 /**
- * Real devices in one vault: a server and a laptop with the `inkan` program, a Mac and an iPhone with the library that
- * their apps use, and a browser with the extension's WebAssembly. `scripts/devices.sh` builds them and runs this.
+ * Real devices in one vault: two computers with the `inkan` program, a Mac and an iPhone with the library that their apps
+ * use, and a browser with the extension's WebAssembly. They reach each other through the relay, and the browser through
+ * the Mac. `scripts/devices.sh` builds them and runs this.
  */
 /* oxlint-disable no-await-in-loop, no-shadow -- One step comes after another, each with names of its own. */
 import assert from 'node:assert/strict'
-import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
+import { keyOf, startRelay } from './miniflare.ts'
 
 const root = `${import.meta.dirname}/..`
 const program = `${root}/apps/cli/bin/inkan`
@@ -31,6 +33,7 @@ interface Entry {
   readonly key: string
   readonly username: string
   readonly conflicts: ReadonlyArray<string>
+  readonly is_unsent: boolean
   readonly fields: ReadonlyArray<{ name: string; open?: string; is_sealed: boolean }>
   readonly files: ReadonlyArray<{ id: string; name: string }>
 }
@@ -46,13 +49,21 @@ interface Request {
 interface Replies {
   'phrase.new': { words: ReadonlyArray<string> }
   'phrase.change': { keys: string }
-  status: { waiting: ReadonlyArray<string> }
+  status: { stage: string; waiting: ReadonlyArray<string> }
   'vault.create': { keys: string }
   'vault.recover': { keys: string }
-  'join.start': { link: string }
+  'join.start': { fingerprint: string }
   'join.poll': { is_done: boolean; keys?: string }
+  'join.link': { link: string }
+  'join.waiting': {
+    devices: ReadonlyArray<{ device: string; name: string; fingerprint: string }>
+  }
   'join.approve': object
-  sync: { has_more: boolean }
+  'relay.use': object
+  news: {
+    count: number
+    now?: { standing: { url: string; is_connected: boolean; there: ReadonlyArray<string>; moving: object | null } }
+  }
   entries: { entries: ReadonlyArray<Entry> }
   'entry.save': { id: string }
   'entry.read': { values: ReadonlyArray<Value> }
@@ -64,7 +75,7 @@ interface Replies {
   'entry.rollback': object
   'entry.agents': object
   'collection.set': object
-  devices: { devices: ReadonlyArray<{ id: string; name: string }> }
+  devices: { devices: ReadonlyArray<{ id: string; name: string; through?: string }> }
   'device.remove': object
   requests: { waiting: ReadonlyArray<Request>; sessions: ReadonlyArray<Request> }
   'request.answer': object
@@ -83,31 +94,36 @@ interface Replies {
   'passkey.use': { auth_data: string; signature: string; handle: string }
   'file.add': { file: string }
   'file.open': { path: string }
-  'points.away': { devices: ReadonlyArray<string> }
-  servers: { servers: ReadonlyArray<{ device: string; url: string }> }
   'backup.save': { entries: number }
 }
 type Call = <N extends keyof Replies>(name: N, input?: object) => Promise<Replies[N]>
 
 // ---- Devices ----
 
-/** An app's core in a process of its own, as on a Mac or iPhone. */
-async function app(name: string) {
+/** An app's core in a process of its own, as on a Mac or iPhone. With a `port` others on its computer go through it. */
+async function app(name: string, port?: number) {
   const dir = `${home}/${name}`
-  await mkdir(dir)
+  await mkdir(dir, { recursive: true })
   const child = spawn(`${root}/apps/core/bin/linux/driver`, { stdio: ['pipe', 'pipe', 'inherit'] })
-  const waiting: Array<(line: string) => void> = []
-  createInterface({ input: child.stdout }).on('line', line => waiting.shift()?.(line))
+  const waiting = new Map<string, (line: string) => void>()
+  createInterface({ input: child.stdout }).on('line', line => {
+    const at = line.indexOf('\t')
+    waiting.get(line.slice(0, at))?.(line.slice(at + 1))
+  })
+  let last = 0
   const call: Call = (name, input = {}) =>
     new Promise((resolve, reject) => {
-      waiting.push(line =>
+      const number = String(++last)
+      waiting.set(number, line =>
         line.startsWith('0')
           ? resolve(JSON.parse(line.slice(1)))
           : reject(new Error(`${line.slice(1)} (${name})`)),
       )
-      child.stdin.write(`${name}\t${JSON.stringify({ ...input, dir })}\n`)
+      child.stdin.write(`${number}\t${name}\t${JSON.stringify({ ...input, dir })}\n`)
     })
-  return { call, sync: () => syncAll(call), end: () => child.kill() }
+  child.stdin.write(`0\tfollow\t${JSON.stringify({ dir, port })}\n`)
+  waiting.set('0', line => console.error(`The engine of ${name} ended: ${line}`))
+  return { call, end: () => child.kill() }
 }
 
 /** The extension's own module, with memory in place of IndexedDB. */
@@ -126,19 +142,22 @@ async function browser() {
     chrome: { storage: { session: { get: async () => ({}), set: async () => {} } } },
   })
   const { makeRun } = await import('../apps/extension/src/core/module.ts')
+  const { poke } = await import('../apps/extension/src/core/lines.ts')
+  void makeRun()('follow', {}).then(({ text }) => console.error(`The browser's engine ended: ${text}`))
   const run = makeRun()
   const call: Call = async (name, input = {}) => {
     const reply = await run(name, { ...input })
+    poke()
     if (reply.isRefused) throw new Error(reply.text)
     return JSON.parse(reply.text)
   }
-  const download = async (id: string, file: string, key: string) =>
-    (await run('file.download', { id, file, key })).file
-  return { call, download, sync: () => syncAll(call) }
-}
-
-async function syncAll(call: Call) {
-  while ((await call('sync')).has_more);
+  const download = (id: string, file: string, key: string) =>
+    until('The file', async () => {
+      const reply = await run('file.download', { id, file, key })
+      poke()
+      return reply.file
+    })
+  return { call, download }
 }
 
 const environment = (name: string, extra = {}) => {
@@ -173,6 +192,11 @@ function inkan(
   })
 }
 
+/** Takes a link on a computer, and answers once it is in the vault. */
+function join(name: string, link: string) {
+  return inkan(name, ['join', link]).then(({ code, err }) => assert.equal(code, 0, err))
+}
+
 const freePort = () =>
   new Promise<number>(resolve => {
     const server = createServer().listen(0, '127.0.0.1', () => {
@@ -180,36 +204,6 @@ const freePort = () =>
       server.close(() => resolve(typeof address === 'object' && address ? address.port : 0))
     })
   })
-
-const servers: Array<ChildProcess> = []
-
-/** Starts a server and answers what it says first. `known` is for one that says its address: a port, or 0 for any. */
-async function serve(name: string, until: RegExp, known?: number) {
-  const port = known || (await freePort())
-  const address = known !== undefined ? ['--url', `http://127.0.0.1:${port}`] : []
-  const child = spawn(program, ['serve', '--listen', `127.0.0.1:${port}`, ...address], {
-    env: environment(name),
-    stdio: ['ignore', 'ignore', 'pipe'],
-  })
-  servers.push(child)
-  let said = ''
-  for await (const part of child.stderr) {
-    said += String(part)
-    const found = until.exec(said)
-    if (found) {
-      child.stderr.resume()
-      return { url: `http://127.0.0.1:${port}`, said: found[1] ?? '', child }
-    }
-  }
-  throw new Error(`The server of ${name} ended: ${said}`)
-}
-
-const stop = async (child: ChildProcess) => {
-  child.kill()
-  await new Promise(resolve => child.once('exit', resolve))
-}
-
-const port = (at: string) => Number(new URL(at).port)
 
 // ---- Steps ----
 
@@ -237,16 +231,44 @@ const refused = async (what: Promise<unknown>, why?: RegExp) => {
   if (why) assert.match(error.message, why)
 }
 
+/** A new room of a relay, as an app makes it. */
+const newRoom = (url: string) => {
+  const room = randomBytes(16).toString('hex')
+  return { url, room, key: keyOf(room).toString('base64') }
+}
+
+const relay = await startRelay(0)
+const door = await freePort()
 try {
-  const { url, said: code, child: first } = await serve('silicon', /code\s+(\S+)/)
-  const [phone, mac, chrome] = [await app('iphone'), await app('mac'), await browser()]
+  const [phone, mac, chrome] = [await app('iphone'), await app('mac', door), await browser()]
   let phrase = ''
   let keys = ''
   let macKeys = ''
 
-  const all = async () => {
-    for (const device of [phone, mac, chrome]) await device.sync()
+  const standing = async (device: { call: Call }) => (await device.call('news')).now?.standing
+  const online = async (device: { call: Call }, count: number) =>
+    until(`${count} devices online`, async () => {
+      const now = await standing(device)
+      return now?.is_connected && now.there.length === count ? true : undefined
+    })
+  /** Waits until all have the same and nothing is only on one of them. */
+  const all = async (...more: ReadonlyArray<{ call: Call }>) => {
+    await until('Everything is on all devices', async () => {
+      for (const name of computers) {
+        const { code, out } = await inkan(name, ['status', '--json'])
+        if (code !== 0 || JSON.parse(out).unsent.length > 0) return undefined
+      }
+      const seen = new Set<string>()
+      for (const device of [phone, mac, ...browsers, ...more]) {
+        const { entries } = await device.call('entries')
+        if (entries.some(({ is_unsent }) => is_unsent)) return undefined
+        seen.add(JSON.stringify(entries.toSorted((a, b) => a.id.localeCompare(b.id))))
+      }
+      return seen.size === 1 ? true : undefined
+    })
   }
+  let computers: ReadonlyArray<string> = []
+  let browsers: ReadonlyArray<{ call: Call }> = []
   const entryOf = async (device: { call: Call }, key: string) => {
     const { entries } = await device.call('entries')
     const entry = entries.find(entry => entry.key === key || entry.title === key)
@@ -265,38 +287,56 @@ try {
   const waiting = () => until('A request', async () => (await phone.call('requests')).waiting.at(0))
   const approve = async (id: string, more: object = {}) =>
     phone.call('request.answer', { id, is_approved: true, hours: 0, keys, ...more })
+  const guest = (device: { call: Call }) =>
+    until('A new device', async () => (await device.call('join.waiting')).devices.at(0))
 
-  await step('the iPhone makes the vault, and a Mac, a laptop and a browser join', async () => {
+  await step('the iPhone makes the vault, and a Mac and two computers join', async () => {
     phrase = (await phone.call('phrase.new')).words.join(' ')
-    const about = { url, code, phrase, name: 'iPhone', kind: 'iphone' }
-    await refused(phone.call('vault.create', { ...about, code: 'AAAA-AAAA' }), /code is wrong/)
+    const about = { phrase, name: 'iPhone', kind: 'iphone' }
+    await refused(phone.call('vault.create', { ...about, phrase: 'a b c' }))
     keys = (await phone.call('vault.create', about)).keys
-
-    // The phone shows a code, and so has the link of the Mac that scans it.
-    const scanned = `${randomBytes(16).toString('hex')}#${randomBytes(32).toString('base64url')}`
-    const { link } = await mac.call('join.start', {
-      url: `${url}/i/${scanned}`,
-      name: 'Mac',
-      kind: 'mac',
+    // It is a whole vault before there is any relay.
+    await phone.call('entry.save', {
+      fields: [
+        { name: 'kind', value: 'secret' },
+        { name: 'title', value: 'Alone' },
+        { name: 'value', value: 'x' },
+      ],
     })
-    assert.equal(link, `${url}/j/${scanned}`)
-    await phone.call('join.approve', { link, can_approve: true, keys })
+    await refused(phone.call('join.link'), /Connect your devices/)
+    await phone.call('relay.use', { ...newRoom(relay.url), keys })
+    await online(phone, 0)
+
+    const { link } = await phone.call('join.link')
+    assert(link.startsWith(`${relay.url}/i/`))
+    const { fingerprint } = await mac.call('join.start', { link, name: 'Mac', kind: 'mac' })
+    const who = await guest(phone)
+    assert.deepEqual([who.name, who.fingerprint], ['Mac', fingerprint])
+    await phone.call('join.approve', { device: who.device, can_approve: true, keys })
     macKeys = await until('The Mac', async () => (await mac.call('join.poll')).keys)
 
-    const asked = await chrome.call('join.start', { url, name: 'Chrome', kind: 'extension' })
-    await phone.call('join.approve', { link: asked.link, can_approve: false, keys })
-    await until('The browser', async () => (await chrome.call('join.poll')).is_done || undefined)
-
-    const laptop = spawn(program, ['join', url], {
-      env: environment('laptop'),
-      stdio: ['ignore', 'ignore', 'pipe'],
-    })
-    const ended = new Promise(resolve => laptop.on('exit', resolve))
-    for await (const line of createInterface({ input: laptop.stderr })) {
-      const link = /\S+\/j\/\S+/.exec(line)?.[0]
-      if (link) await phone.call('join.approve', { link, can_approve: false, keys })
+    for (const name of ['silicon', 'laptop']) {
+      const { link } = await phone.call('join.link')
+      const joined = join(name, link)
+      await phone.call('join.approve', { device: (await guest(phone)).device, can_approve: false, keys })
+      await joined
+      computers = [...computers, name]
     }
-    assert.equal(await ended, 0)
+    await refused(chrome.call('join.start', { link: 'https://example.com', name: 'x', kind: 'extension' }), /not an Inkan link/)
+  })
+
+  await step('a browser joins through the Mac app', async () => {
+    const { link } = await mac.call('join.link', { is_here: true })
+    assert(link.startsWith(`http://127.0.0.1:${door}/`))
+    await chrome.call('join.start', { link, name: 'Chrome', kind: 'extension' })
+    const { device } = await guest(mac)
+    await mac.call('join.approve', { device, can_approve: false, keys: macKeys })
+    await until('The browser', async () => (await chrome.call('join.poll')).is_done || undefined)
+    browsers = [chrome]
+    await all()
+    const { devices } = await phone.call('devices')
+    const through = devices.find(({ name }) => name === 'Chrome')?.through
+    assert.equal(through, devices.find(({ name }) => name === 'Mac')?.id)
   })
 
   await step('what one device adds is on all of them', async () => {
@@ -313,7 +353,6 @@ try {
         password: 'from-chrome',
       }).map(([name, value]) => ({ name, value })),
     })
-    await all()
     await all()
     for (const [device, own] of [
       [phone, keys],
@@ -332,7 +371,6 @@ try {
     await phone.call('entry.save', change('phone-wrote'))
     await mac.call('entry.save', change('mac-wrote'))
     await all()
-    await all()
     for (const device of [phone, mac, chrome]) {
       assert.deepEqual((await entryOf(device, 'demo/server')).conflicts, ['value'])
     }
@@ -344,7 +382,6 @@ try {
         await mac.call('entry.rollback', { id, field: 'value', version })
       }
     }
-    await all()
     await all()
     for (const device of [phone, mac, chrome]) {
       assert.deepEqual((await entryOf(device, 'demo/server')).conflicts, [])
@@ -362,11 +399,14 @@ try {
     assert.match((await again).err, /Denied by iPhone/)
 
     const { id } = await entryOf(chrome, 'Shop')
-    const ask = { id, names: ['password'], site: 'shop.example.com', is_local: false }
+    const ask = { id, names: ['password'], site: 'shop.example.com' }
     const { request } = await chrome.call('ask', ask)
     assert.equal((await chrome.call('ask.poll', { request })).state, 'waiting')
     await approve((await waiting()).id)
-    const { values } = await chrome.call('ask.poll', { request })
+    const values = await until(
+      'The answer',
+      async () => (await chrome.call('ask.poll', { request })).values,
+    )
     assert.deepEqual(values, [{ name: 'password', value: 'from-chrome' }])
   })
 
@@ -384,7 +424,7 @@ try {
     // A new value is asked for, and only that.
     const fields = [{ name: 'value', value: 'new-value' }]
     await phone.call('entry.save', { id: server, fields })
-    await phone.sync()
+    await all()
     const after = show('demo/server')
     const more = await waiting()
     assert.equal(more.want, 'expand')
@@ -403,7 +443,7 @@ try {
     const set = async (members: ReadonlyArray<string>, names: ReadonlyArray<string>) => {
       const devices = await Promise.all(names.map(deviceId))
       await phone.call('collection.set', { name: 'Deploy', members, devices, keys })
-      await phone.sync()
+      await all()
     }
     const { id } = await entryOf(phone, 'demo/laptop')
     await set([id], ['laptop'])
@@ -543,7 +583,6 @@ try {
     const about = { rp: 'example.com', title: 'Example', user: 'mika', handle }
     const made = await chrome.call('passkey.make', about)
     await all()
-    await all()
     const entry = await entryOf(phone, 'Example')
     const field = `passkey:${made.id}`
     const note = entry.fields.find(({ name }) => name === field)?.open ?? ''
@@ -572,16 +611,20 @@ try {
     const add = { id, path: `${home}/codes.bin`, name: 'codes.bin' }
     const { file } = await phone.call('file.add', add)
     await all()
-    const { path } = await mac.call('file.open', { id, file, keys: macKeys })
+    const { path } = await until('The file', () =>
+      mac.call('file.open', { id, file, keys: macKeys }).catch(() => undefined),
+    )
     assert.deepEqual(await readFile(path), content)
     const { request } = await chrome.call('ask', {
       id,
       names: [`file:${file}`],
       site: '',
-      is_local: false,
     })
     await approve((await waiting()).id)
-    const [key] = (await chrome.call('ask.poll', { request })).values ?? []
+    const [key] = await until(
+      'The key',
+      async () => (await chrome.call('ask.poll', { request })).values,
+    )
     const got = await chrome.download(id, file, key?.value ?? '')
     assert.deepEqual(Buffer.from(got ?? []), content)
   })
@@ -660,11 +703,11 @@ try {
     const one = JSON.parse((await inkan('laptop', ['info', 'names/one', '--json'])).out)
     assert.deepEqual([one.title, one.tags], ['One Name', ['a', 'b']])
 
-    const clearing = inkan('laptop', ['edit', 'names/second', '--hint', '', '--title', 'Two'])
+    const clearing = inkan('laptop', ['edit', 'names/second', '--hint', '', '--title', 'Second'])
     await approve((await waiting()).id)
     assert.equal((await clearing).code, 0)
     const two = JSON.parse((await inkan('laptop', ['info', 'names/second', '--json'])).out)
-    assert.deepEqual([two.title, two.hint], ['Two', undefined])
+    assert.deepEqual([two.title, two.hint], ['Second', undefined])
     const listed = (await inkan('laptop', ['ls', '--json'])).out
     assert.match(
       (await inkan('laptop', ['edit', '--json'], { input: listed })).err,
@@ -801,7 +844,6 @@ try {
     })
     await phone.call('entry.save', { fields: fields.map(([name, value]) => ({ name, value })) })
     await all()
-    await all()
     const now = async () => (await phone.call('otp.code', { address: otp })).code
     const running = inkan('laptop', ['otp', 'bank'])
     const asked = await waiting()
@@ -856,154 +898,99 @@ try {
     assert.doesNotMatch((await inkan('laptop', ['devices'])).out, /Chrome/)
   })
 
-  const marks = async () => (await inkan('laptop', ['devices'])).out
   const save = (device: { call: Call }, title: string) =>
     device.call('entry.save', {
       fields: Object.entries({ kind: 'secret', title, key: title, value: title }).map(
-        ([name, value]) => ({
-          name,
-          value,
-        }),
+        ([name, value]) => ({ name, value }),
       ),
     })
-  const has = (device: Awaited<ReturnType<typeof app>>, title: string) =>
-    until(title, async () => {
-      await device.sync()
-      const { entries } = await device.call('entries')
-      return entries.some(entry => entry.title === title) || undefined
-    })
 
-  let silicon = first
-  /** Waits until the laptop has said that it answers at `address`. */
-  const announced = async (address: string) => {
-    const device = await deviceId('laptop')
-    await until('The address of the laptop', async () =>
-      (await phone.call('servers')).servers.find(
-        one => one.device === device && one.url === address,
-      ),
-    )
-  }
-
-  await step(
-    'either of two meeting points is enough, and both end up with everything',
-    async () => {
-      const laptop = await serve('laptop', /(\S+:\d+)/, 0)
-      await announced(laptop.url)
-      await allowed(['point', 'add', 'laptop'])
-      assert.match(await marks(), /laptop {2}cli, meeting point/)
-      for (const device of [phone, mac]) await device.sync()
-      assert.deepEqual((await phone.call('points.away')).devices, [])
-
-      // Without silicon, the laptop takes what is written, and requests and answers.
-      await stop(silicon)
-      assert.deepEqual((await phone.call('points.away')).devices, [await deviceId('silicon')])
-      await save(mac, 'without-silicon')
-      await mac.sync()
-      await has(phone, 'without-silicon')
-      assert.equal((await allowed(['show', 'without-silicon'])).out, 'without-silicon\n')
-
-      // Silicon learns it when it comes back, and is enough without the laptop.
-      silicon = (await serve('silicon', /(This is a meeting point)/, port(url))).child
-      await stop(laptop.child)
-      await save(phone, 'without-laptop')
-      await phone.sync()
-      await has(mac, 'without-laptop')
-      const late = await app('late')
-      const about = { url, phrase, name: 'Late', kind: 'iphone' }
-      await late.call('vault.recover', about)
-      await has(late, 'without-silicon')
-      late.end()
-      await phone.sync()
-      await phone.call('device.remove', { id: await deviceId('Late'), keys })
-
-      // A request that one took is answered through the other.
-      const again = await serve('laptop', /(This is a meeting point)/, port(laptop.url))
-      await allowed(['point', 'first', 'laptop'])
-      assert.match(await marks(), /laptop {2}cli, first meeting point/)
-      await has(mac, 'without-laptop')
-      await allowed(['point', 'remove', 'laptop'])
-      assert.doesNotMatch(await marks(), /laptop.*meeting point/)
-      for (const device of [phone, mac]) await device.sync()
-      await stop(again.child)
-    },
-  )
-
-  await step('a new phrase reaches every device, and the old words stop working', async () => {
-    const laptop = await serve('laptop', /(This is a meeting point|\S+:\d+)/, 0)
-    await announced(laptop.url)
-    await allowed(['point', 'add', 'laptop'])
-    for (const device of [phone, mac]) await device.sync()
-    await stop(laptop.child)
-
-    // Nobody types anything on the Mac, whose keys go on working.
-    const words = (await phone.call('phrase.new')).words.join(' ')
-    assert.equal((await phone.call('phrase.change', { phrase: words, keys })).keys, keys)
-    await mac.sync()
-    assert.equal(await readOn(mac, macKeys, 'demo/server'), 'new-value')
-    await save(mac, 'new-phrase')
-    await mac.sync()
-    await has(phone, 'new-phrase')
-    assert.equal(await readOn(phone, keys, 'new-phrase'), 'new-phrase')
-
-    // The laptop is off, and the app says so until it has it.
-    const behind = async (names: ReadonlyArray<string>) => {
-      await phone.sync()
-      const { waiting } = await phone.call('status')
-      return String(waiting) === String(names) ? true : undefined
+  await step('all follow the owner to another relay, also one that was away', async () => {
+    browsers = []
+    const other = await startRelay(0)
+    try {
+      mac.end()
+      await online(phone, 2)
+      await phone.call('relay.use', { ...newRoom(other.url), keys })
+      // It stays on the old one for the Mac, which is not there.
+      await until('The move', async () => (await standing(phone))?.moving ?? undefined)
+      await save(phone, 'moving')
+      const back = await app('mac', door)
+      await until('The Mac has it', async () =>
+        (await back.call('entries')).entries.some(({ title }) => title === 'moving') || undefined,
+      )
+      await until('All are there', async () => {
+        const now = await standing(phone)
+        return now?.url === other.url && now.moving === null && now.there.length === 3 ? true : undefined
+      })
+      await relay.end()
+      await save(back, 'after the move')
+      await until('The iPhone has it', async () =>
+        (await phone.call('entries')).entries.some(({ title }) => title === 'after the move') || undefined,
+      )
+      await after(back)
+    } finally {
+      await other.end()
     }
-    await until('Only the laptop is left', () => behind(['laptop']))
-    const again = await serve('laptop', /(This is a meeting point)/, port(laptop.url))
-    await until('Every device has the phrase', () => behind([]))
-
-    const late = await app('late-phrase')
-    const about = { url, name: 'Late', kind: 'iphone' }
-    await refused(late.call('vault.recover', { ...about, phrase }), /does not open/)
-    const { keys: own } = await late.call('vault.recover', { ...about, phrase: words })
-    assert.equal(await readOn(late, own, 'demo/server'), 'new-value')
-    late.end()
-    phrase = words
-    await phone.sync()
-    await phone.call('device.remove', { id: await deviceId('Late'), keys })
-    await allowed(['point', 'remove', 'laptop'])
-    for (const device of [phone, mac]) await device.sync()
-    await stop(again.child)
   })
 
-  await step('a removed laptop learns nothing new', async () => {
-    await phone.call('device.remove', { id: await deviceId('laptop'), keys })
-    await phone.sync()
-    await mac.call('entry.save', {
-      fields: [
-        { name: 'kind', value: 'secret' },
-        { name: 'title', value: 'After' },
-        { name: 'value', value: 'x' },
-      ],
+  /** What comes after the move, while the other relay is there. */
+  async function after(mac: Awaited<ReturnType<typeof app>>) {
+    await step('a new phrase reaches every device, and the old words stop working', async () => {
+      // Nobody types anything on the Mac, whose keys go on working.
+      const words = (await phone.call('phrase.new')).words.join(' ')
+      assert.equal((await phone.call('phrase.change', { phrase: words, keys })).keys, keys)
+      await until('Every device has the phrase', async () =>
+        (await phone.call('status')).waiting.length === 0 || undefined,
+      )
+      assert.equal(await readOn(mac, macKeys, 'demo/server'), 'new-value')
+      await save(mac, 'new-phrase')
+      await until('The iPhone has it', () =>
+        readOn(phone, keys, 'new-phrase').catch(() => undefined),
+      )
+
+      const path = `${home}/backup`
+      await phone.call('backup.save', { path })
+      const late = await app('late')
+      const about = { path, name: 'Late', kind: 'iphone' }
+      await refused(late.call('vault.recover', { ...about, phrase }), /does not open/)
+      late.end()
+      phrase = words
     })
-    await mac.sync()
-    assert.match((await inkan('laptop', ['ls'])).err, /removed/)
-  })
 
-  await step('without the server, a backup and the phrase bring all of it back', async () => {
-    for (const device of [phone, mac]) await device.sync()
-    await phone.call('backup.save', { path: `${home}/backup` })
-    await stop(silicon)
-    await refused(phone.sync(), /reach/)
-    const restored = await inkan('new', ['restore', `${home}/backup`], { input: phrase })
-    assert.equal(restored.code, 0, restored.err)
-    const { url } = await serve('new', /(\S+:\d+)/)
-    const fresh = await app('fresh')
-    const about = { url, phrase, name: 'Fresh', kind: 'iphone' }
-    const { keys: own } = await fresh.call('vault.recover', about)
-    assert.equal(await readOn(fresh, own, 'demo/server'), 'new-value')
-    assert.equal(await readOn(fresh, own, 'Shop', 'password'), 'from-chrome')
-    fresh.end()
-  })
+    await step('a removed laptop learns nothing new', async () => {
+      await phone.call('device.remove', { id: await deviceId('laptop'), keys })
+      await until('The laptop is out', async () =>
+        /removed/.test((await inkan('laptop', ['ls'])).err) || undefined,
+      )
+      await save(mac, 'After')
+      await until('The iPhone has it', () => readOn(phone, keys, 'After').catch(() => undefined))
+      assert.doesNotMatch((await inkan('laptop', ['ls'])).out, /After/)
+    })
+
+    await step('with no approver left, a backup and the phrase bring all of it back', async () => {
+      phone.end()
+      mac.end()
+      const added = await inkan('silicon', ['insert', 'demo/late'], { input: 'late' })
+      assert.equal(added.code, 0, added.err)
+      const fresh = await app('fresh')
+      const about = { path: `${home}/backup`, phrase, name: 'Fresh', kind: 'iphone' }
+      const { keys: own } = await fresh.call('vault.recover', about)
+      assert.equal(await readOn(fresh, own, 'demo/server'), 'new-value')
+      assert.equal(await readOn(fresh, own, 'Shop', 'password'), 'from-chrome')
+      // Silicon has never heard of it, and gives it what is newer than the backup.
+      await until('What silicon has', () =>
+        readOn(fresh, own, 'demo/late').then(text => text === 'late' || undefined, () => undefined),
+      )
+      fresh.end()
+    })
+  }
 
   phone.end()
   mac.end()
 } finally {
-  for (const server of servers) server.kill()
+  await relay.end()
   await rm(home, { recursive: true, force: true })
 }
-// The browser's connection to the server that is gone would keep this waiting.
+// The browser's engine would keep this waiting.
 process.exit()

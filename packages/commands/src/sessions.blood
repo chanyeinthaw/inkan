@@ -1,21 +1,24 @@
 /// Sessions, which a command uses when `INKAN_SESSION` names the session's file.
 namespace commands
 
-/// Whoever can read this file can use the session. A short session's `secret` is only in the keeper's memory, under
+/// Whoever can read this file can use the session. A short session's `secret` is only in the background program's memory, under
 /// `token`. That of a lasting one is in the file, so that it is there after a restart.
 @derive(std.Json)
 priv struct SessionFile { priv id: str, priv token: str = "", priv secret: str = "" }
 
-priv fn active_session(mut h: Here, dir: str) -> (sync.Ticket, str, approval.Answer) needs { crypto.Crypto, vault.Log, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Failure } {
+priv fn active_session(mut h: Here, dir: str) -> (sync.Ticket, str, approval.Answer) needs { crypto.Crypto, sync.Desk, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.tasks.Tasks } fails { Failure } {
     let .Some(path) = std.sys.Env.var("INKAN_SESSION") else { fail failure("Set INKAN_SESSION to the file printed by inkan session start") }
-    let file = std.json.decode<SessionFile>(std.sys.Fs.read_text(path) catch { _ => fail failure("Cannot read the session file") }) catch { _ => fail failure("Invalid session file") }
-    let (t, answer) = sync.session(mut h.s, h.me, file.id) catch { e => fail failure(e.message) }
+    // The background program removes the file when the session ends.
+    if !(std.sys.Fs.exists(path) ?? false) { fail failure("This session ended") }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail failure("Cannot read the session file") }
+    let file = std.json.decode<SessionFile>(text) catch { _ => fail failure("Invalid session file") }
+    let (t, answer) = session_here(h.s, file.id) catch { e => fail failure(e.message) }
     let r = t.request
-    if r.device != h.me.device { fail failure("This session belongs to another device") }
+    if r.device != h.me.device { fail failure(ELSEWHERE) }
     let secret = file.secret.clone()
     if secret.is_empty() {
-        let _ = ask_keeper(dir, .Refresh { request: r.id.clone(), until: t.until() })
-        secret = ask_keeper(dir, .Unlock { token: file.token.clone() }).secret
+        let _ = tell(dir, .Refresh { request: r.id.clone(), until: t.until() })?
+        secret = tell(dir, .Unlock { token: file.token.clone() })?.secret
         // The owner may have made it longer.
         if !secret.is_empty() && t.hours >= approval.LASTING_HOURS {
             file.secret = secret.clone()
@@ -30,8 +33,19 @@ priv fn active_session(mut h: Here, dir: str) -> (sync.Ticket, str, approval.Ans
     (t, secret, answer)
 }
 
+priv const ELSEWHERE: str = "This session belongs to another device"
+
+/// A session that can still be used, with the owner's answer.
+priv fn session_here(s: vault.State, id: str) -> (sync.Ticket, approval.Answer) needs { crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+    // A device only gets its own requests, and one that approves gets all.
+    if sync.Desk.get("request", id)?.is_none() { fail vault.problem(ELSEWHERE) }
+    let t = peers.active(s, id)?
+    let .Some(answer) = peers.answer_to(s, id)? else { fail vault.problem("Session has no approval") }
+    (t, answer)
+}
+
 /// The keys of what is wanted and in the session. A value that changed since the approval is asked for again.
-priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> (Vec<approval.Key>, str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> (Vec<approval.Key>, str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let (t, secret, answer) = active_session(mut h, dir)?
     let changed = [w.clone() for w in wanted if !t.request.reads.contains(w) && t.request.reads.any({ r => r.entry == w.entry && r.field == w.field })]
     if !changed.is_empty() {
@@ -49,7 +63,7 @@ priv fn session_keys(mut h: Here, dir: str, wanted: Vec<approval.Read>) -> (Vec<
 }
 
 /// Asks the owner for more in a session.
-priv fn add_reads(mut h: Here, dir: str, t: sync.Ticket, secret: str, reads: Vec<approval.Read>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn add_reads(mut h: Here, dir: str, t: sync.Ticket, secret: str, reads: Vec<approval.Read>) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let p = try {
         let request = approval.Request { id: vault.new_id()?, want: "expand", at: vault.now(), parent: t.request.id.clone(), issuer: "", delivery: "", hours: 0, reads: reads.clone(), ..t.request.clone() }
         let signed = vault.sign(vault.unbase64(h.me.sign)?, "request", request)?
@@ -87,10 +101,10 @@ priv fn selected_reads(s: vault.State, w: Words, start: u64) -> Vec<approval.Rea
     out
 }
 
-priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, host.Ffi, vault.Log, sync.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem, sync.Trouble } {
+priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, host.Ffi, vault.Log, sync.Desk, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let op = w.need(0, "start, add, extend, status or end")?
     if op == "list" {
-        for t in sync.tickets(mut h.s, h.me)? {
+        for t in peers.tickets(h.s)? {
             if t.request.is_session() && t.request.device == h.me.device && t.is_active(vault.now()) {
                 let state = if !t.request.issuer.is_empty() && !(std.sys.Fs.exists("$dir/sessions/${t.request.id}.key") ?? false) { "  available to claim" } else { "" }
                 print("${t.request.id}  ${t.request.command}  ${left_of(t)} left$state\n")?
@@ -99,7 +113,7 @@ priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, 
         return
     }
     if op == "claim" {
-        let (t, _) = sync.session(mut h.s, h.me, w.need(1, "the session id from inkan session list")?)?
+        let t = peers.active(h.s, w.need(1, "the session id from inkan session list")?)?
         let r = t.request
         if r.device != h.me.device || r.issuer.is_empty() { fail failure("No invitation for this computer") }
         let context = std.bytes.of_str("session|${h.s.id}|${r.id}|${r.device}")
@@ -115,7 +129,7 @@ priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, 
         p.request.hours = if w.has("--for") { hours_of(w.one("--for"))? } else { 1 }
         p.signed = vault.sign(vault.unbase64(h.me.sign)?, "request", p.request)?
         let (asked, _) = ask_with(mut h, dir, p)?
-        let (t, _) = sync.session(mut h.s, h.me, asked.request.id)?
+        let t = peers.active(h.s, asked.request.id)?
         return save_session(dir, t, asked.secret)?
     }
     let (active, secret, _) = active_session(mut h, dir)?
@@ -125,8 +139,8 @@ priv fn session_command(mut h: Here, w: Words, dir: str) needs { crypto.Crypto, 
             for x in active.request.reads { if h.s.entries.get_view(x.entry) is .Some(e) { print("${name_of(e)}:${short_name(x.field)}\n")? } }
         },
         "end" => {
-            sync.revoke_request(mut h.s, h.me, active.request.id)?
-            let _ = ask_keeper(dir, .Drop { request: active.request.id.clone() })
+            peers.revoke(h.s, h.me, active.request.id)?
+            let _ = tell(dir, .Drop { request: active.request.id.clone() })?
             std.sys.Fs.remove("$dir/sessions/${active.request.id}.key") ?? ()
             note("Session ended")
         },
@@ -163,11 +177,11 @@ priv fn save_session(dir: str, t: sync.Ticket, secret: str) needs { crypto.Crypt
     }
     if t.hours >= approval.LASTING_HOURS {
         file.secret = secret.clone()
-        tell_keeper(dir, .Keep { request: file.id.clone(), until: t.until(), token: "", secret: "" })
+        let _ = tell(dir, .Keep { request: file.id.clone(), until: t.until(), token: "", secret: "" })?
     } else {
         file.token = vault.new_id()?
-        tell_keeper(dir, .Keep { request: file.id.clone(), until: t.until(), token: file.token.clone(), secret: secret.clone() })
-        if ask_keeper(dir, .Unlock { token: file.token.clone() }).secret.is_empty() { fail failure("Cannot keep the session in memory") }
+        let _ = tell(dir, .Keep { request: file.id.clone(), until: t.until(), token: file.token.clone(), secret: secret.clone() })?
+        if tell(dir, .Unlock { token: file.token.clone() })?.secret.is_empty() { fail failure("Cannot keep the session in memory") }
     }
     write_private(path, std.json.encode(file))?
     print("$path\n")?

@@ -2,7 +2,7 @@
 import { Schema } from 'effect'
 import type { Value } from './core.ts'
 import * as database from './database.ts'
-import { callServer } from './socket.ts'
+import * as lines from './lines.ts'
 
 export type Input = Readonly<
   Record<
@@ -37,25 +37,37 @@ const readRows = json(
   ),
 )
 const readNote = json(Schema.Struct({ key: Schema.String, value: Schema.String }))
-const readCall = json(
+const readOpening = json(
   Schema.Struct({
+    line: Schema.String,
     url: Schema.String,
-    name: Schema.String,
-    token: Schema.String,
-    body: Schema.String,
-    ms: Schema.Finite,
+    room: Schema.String,
+    device: Schema.String,
+    pass: Schema.String,
   }),
 )
+const readPaper = json(
+  Schema.Struct({
+    kind: Schema.String,
+    id: Schema.String,
+    at: Schema.Finite,
+    text: Schema.String,
+  }),
+)
+const readSome = json(
+  Schema.Struct({
+    kind: Schema.String,
+    start: Schema.String,
+    before: Schema.Finite,
+    limit: Schema.Finite,
+  }),
+)
+const readAfter = json(Schema.Struct({ rev: Schema.Finite, limit: Schema.Finite }))
 
-/** An answer of the server as the module reads it: the status in four bytes, little endian, and the body. */
-async function callWire(input: string) {
-  const { url, name, token, body, ms } = readCall(input)
-  const answer = await callServer(url, name, token, body, ms)
-  const packed = new Uint8Array(4 + answer.body.length)
-  new DataView(packed.buffer).setUint32(0, answer.status, true)
-  packed.set(answer.body, 4)
-  return packed
-}
+const heard = new Set<(news: string) => void>()
+
+/** Hears what the engine tells, which is the same JSON as in the `news` of docs/core.md. */
+export const onNews = (hear: (news: string) => void) => void heard.add(hear)
 
 /** What the module may ask for besides its call. */
 const services = new Map<string, (input: string) => Promise<unknown>>([
@@ -68,6 +80,22 @@ const services = new Map<string, (input: string) => Promise<unknown>>([
   ['log.settle', input => database.settle(readIds(input))],
   ['note.get', input => database.note(readText(input))],
   ['note.set', input => database.setNote(readNote(input))],
+  ['desk.put', input => database.putPaper(readPaper(input))],
+  ['desk.get', input => database.paper(readPaper(input))],
+  ['desk.all', input => database.papers({ ...readPaper(input), start: '' })],
+  ['desk.some', input => database.papers(readSome(input))],
+  ['desk.changed', input => database.changedPapers(readAfter(input))],
+  ['desk.remove', input => database.removePaper(readPaper(input))],
+  ['desk.sweep', input => database.sweepPapers(readPaper(input))],
+  ['blob.has', async input => (await database.blob(readText(input))) !== undefined],
+  ['line.open', async input => lines.open(readOpening(input))],
+  ['line.end', async input => lines.end(readText(input))],
+  [
+    'news',
+    async input => {
+      for (const hear of heard) hear(input)
+    },
+  ],
 ])
 
 const encoder = new TextEncoder()
@@ -92,8 +120,18 @@ async function start(): Promise<(name: string, input: Input) => Promise<Reply>> 
       return ''
     }
     if (what === 'call') return call
+    if (what === 'line.send') {
+      lines.send(new Uint8Array(sent))
+      return ''
+    }
+    if (what === 'blob.put') {
+      // Its name is 64 letters, and its bytes follow.
+      await database.putBlob(decoder.decode(sent.subarray(0, 64)), new Uint8Array(sent.subarray(64)))
+      return ''
+    }
     const input = decoder.decode(sent)
-    if (what === 'wire') return callWire(input)
+    if (what === 'line.next') return lines.next(Number(input))
+    if (what === 'blob.get') return (await database.blob(readText(input))) ?? ''
     if (what === 'reply' || what === 'refuse') {
       reply = { isRefused: what === 'refuse', text: input, file }
       return ''

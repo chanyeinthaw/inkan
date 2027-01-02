@@ -38,6 +38,26 @@ pub fn site_icon(site: str) -> Vec<u8> needs { Ffi, std.sys.Poll } fails { Failu
     wait_job(take_reply(Ffi.icon(std.bytes.of_str(site)))?)?
 }
 
+priv const DAY_MS: i64 = 86_400_000
+
+/// Where in `folder` the icon of a website is kept, or empty when the site has none. One that was found is kept for a
+/// week, and that there was none for a day.
+pub fn kept_icon(folder: str, site: str) -> str needs { Ffi, std.sys.Clock, std.sys.Fs, std.sys.Poll } fails { Failure } {
+    let (file, none) = ("$folder/$site.png", "$folder/$site.none")
+    if is_fresh(file, 7 * DAY_MS) { return file }
+    if is_fresh(none, DAY_MS) { return "" }
+    let found = try site_icon(site)
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        match found { .Ok(png) => { std.sys.Fs.write(file, png)?; file }, .Err(_) => { std.sys.Fs.write(none, [])?; "" } }
+    } catch { std.sys.IoError { .. } => fail Failure { code: SYSTEM, message: "Cannot keep the icon" } }
+}
+
+priv fn is_fresh(path: str, ms: i64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let info = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    info.modified.ns / 1_000_000 + ms >= std.sys.Clock.wall().ns / 1_000_000
+}
+
 /// Pixels of the side of what `icon_pixels` answers.
 pub const ICON_SIDE: u64 = 64
 

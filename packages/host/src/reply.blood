@@ -5,12 +5,15 @@ namespace host
 pub shareable extern service Ffi {
     priv fn buf_len(handle: u64) -> u64 = "inkan_buf_len";
     priv fn buf_take(handle: u64, mut out: [u8]) -> u64 = "inkan_buf_take";
-    priv fn call_start(head: [u8], body: [u8]) -> u64 = "inkan_call_start";
     priv fn line_open(line: u64, url: [u8], protocols: [u8]) -> u64 = "inkan_line_open";
     priv fn line_send(line: u64, data: [u8]) = "inkan_line_send";
     priv fn line_end(line: u64) = "inkan_line_end";
+    priv fn line_listen(port: u32) -> u64 = "inkan_line_listen";
+    priv fn line_shut(line: u64, why: u32) = "inkan_line_shut";
     priv fn line_poke() = "inkan_line_poke";
     priv fn line_next(ms: u64) -> u64 = "inkan_line_next";
+    priv fn told_put(text: [u8]) = "inkan_told_put";
+    priv fn told_next(count: u64, ms: u64) -> u64 = "inkan_told_next";
     priv fn http_start(head: [u8], body: [u8]) -> u64 = "inkan_http_start";
     priv fn harden() = "inkan_harden";
     priv fn strength(text: [u8], about: [u8]) -> u64 = "inkan_strength";

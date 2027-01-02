@@ -33,6 +33,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
     const state = yield* Cloudflare.DurableObjectState
     const secret = yield* Effect.orDie(secretOf)
     return Effect.sync(() => {
+      // A browser cannot ping by itself. Cloudflare answers this without waking the room.
+      state.raw.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+
       const isOut = Effect.fn(function* (device: string) {
         return ((yield* state.storage.get<ReadonlyArray<string>>(OUT)) ?? []).includes(device)
       })

@@ -14,6 +14,8 @@ Package {
         Dep { name: "keys" }
         Dep { name: "logins", caps: [.Random] }
         Dep { name: "native", allow_ffi: true }
+        Dep { name: "peers" }
+        Dep { name: "relay" }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "imports", caps: [.Random] }
         Dep { name: "logs", caps: [.Clock, .Fs] }

@@ -1,4 +1,4 @@
-/** The device's log and notes in IndexedDB. `core/log.blood` asks for these. */
+/** The device's log, notes, requests and files in IndexedDB. `core/log.blood` and `core/desk.blood` ask for these. */
 
 /** One signed item. */
 export interface Row {
@@ -10,7 +10,7 @@ export interface Row {
 interface Kept extends Row {
   /** The order in which items came. */
   readonly place: number
-  /** Whether a meeting point has it. */
+  /** Whether another device has it. */
   readonly settled: boolean
 }
 
@@ -25,12 +25,27 @@ const done = <T>(request: IDBRequest<T>) =>
     request.addEventListener('error', () => reject(request.error ?? new Error('storage failed')))
   })
 
+/** A request, something that was opened, or what the engine keeps for itself. */
+export interface Paper {
+  readonly kind: string
+  readonly id: string
+  readonly at: number
+  /** Counts up with every change, and is never less than the time. */
+  readonly rev: number
+  readonly text: string
+}
+
 const open = () => {
-  const request = indexedDB.open('inkan', 1)
-  request.addEventListener('upgradeneeded', () => {
-    const log = request.result.createObjectStore('log', { keyPath: 'place', autoIncrement: true })
-    log.createIndex('id', 'id', { unique: true })
-    request.result.createObjectStore('notes', { keyPath: 'key' })
+  const request = indexedDB.open('inkan', 2)
+  request.addEventListener('upgradeneeded', ({ oldVersion }) => {
+    const { result } = request
+    if (oldVersion < 1) {
+      const log = result.createObjectStore('log', { keyPath: 'place', autoIncrement: true })
+      log.createIndex('id', 'id', { unique: true })
+      result.createObjectStore('notes', { keyPath: 'key' })
+    }
+    result.createObjectStore('desk', { keyPath: ['kind', 'id'] }).createIndex('rev', 'rev')
+    result.createObjectStore('blobs')
   })
   return done(request)
 }
@@ -39,7 +54,7 @@ let database: Promise<IDBDatabase> | undefined
 
 /** Runs `work` in one transaction, which ends with all of its changes or none. */
 async function within<T>(
-  name: 'log' | 'notes',
+  name: 'log' | 'notes' | 'desk' | 'blobs',
   mode: IDBTransactionMode,
   work: (store: IDBObjectStore) => Promise<T>,
 ): Promise<T> {
@@ -111,4 +126,77 @@ export const note = async (key: string): Promise<string | undefined> => {
 export const setNote = (changed: Note) =>
   within('notes', 'readwrite', async store => {
     await done(store.put(changed))
+  })
+
+// ---- Requests ----
+
+/** All of a kind whose id starts with `start`. */
+const allOf = (kind: string, start = '') =>
+  IDBKeyRange.bound([kind, start], [kind, `${start}\uffff`])
+
+export const putPaper = ({ kind, id, at, text }: Omit<Paper, 'rev'>) =>
+  within('desk', 'readwrite', async store => {
+    const newest = await done(store.index('rev').openKeyCursor(null, 'prev'))
+    const rev = Math.max(Date.now(), typeof newest?.key === 'number' ? newest.key + 1 : 0)
+    await done(store.put({ kind, id, at, rev, text } satisfies Paper))
+  })
+
+export const paper = async ({ kind, id }: Pick<Paper, 'kind' | 'id'>) => {
+  const found: Paper | undefined = await within('desk', 'readonly', store =>
+    done(store.get([kind, id])),
+  )
+  return found?.text
+}
+
+/** The latest first. */
+export async function papers({
+  kind,
+  start,
+  before = Infinity,
+  limit = Infinity,
+}: Readonly<{ kind: string; start: string; before?: number; limit?: number }>) {
+  const found: ReadonlyArray<Paper> = await within('desk', 'readonly', store =>
+    done(store.getAll(allOf(kind, start))),
+  )
+  return found
+    .filter(({ at }) => at < before)
+    .toSorted((one, other) => other.at - one.at)
+    .slice(0, limit)
+    .map(({ text }) => text)
+}
+
+/** Requests and what was opened, which go to other devices, in the order of their changes. */
+export async function changedPapers({ rev, limit }: Readonly<{ rev: number; limit: number }>) {
+  const found: ReadonlyArray<Paper> = await within('desk', 'readonly', store =>
+    done(store.index('rev').getAll(IDBKeyRange.lowerBound(rev, true))),
+  )
+  return found.filter(({ kind }) => kind === 'request' || kind === 'seen').slice(0, limit)
+}
+
+export const removePaper = ({ kind, id }: Pick<Paper, 'kind' | 'id'>) =>
+  within('desk', 'readwrite', async store => {
+    await done(store.delete([kind, id]))
+  })
+
+export const sweepPapers = ({ kind, at }: Pick<Paper, 'kind' | 'at'>) =>
+  within('desk', 'readwrite', async store => {
+    const all: ReadonlyArray<Paper> = await done(store.getAll(allOf(kind)))
+    await Promise.all(
+      all.filter(old => old.at < at).map(async old => done(store.delete([old.kind, old.id]))),
+    )
+  })
+
+// ---- Files ----
+
+export const blob = (id: string): Promise<Uint8Array<ArrayBuffer> | undefined> =>
+  within('blobs', 'readonly', store => done(store.get(id)))
+
+export const putBlob = (id: string, bytes: Uint8Array<ArrayBuffer>) =>
+  within('blobs', 'readwrite', async store => {
+    await done(store.put(bytes, id))
+  })
+
+export const clearBlobs = () =>
+  within('blobs', 'readwrite', async store => {
+    await done(store.clear())
   })

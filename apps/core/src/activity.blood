@@ -16,9 +16,9 @@ priv struct Opened {
 @derive(std.Json)
 priv struct OpenedList { priv items: Vec<Opened>, priv has_more: bool }
 
-priv fn activity(q: sync.Lookup) -> OpenedList needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn activity(q: sync.Lookup) -> OpenedList needs { crypto.Crypto, sync.Desk, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
-    let (found, has_more) = sync.activity(s, need_me()?, q)?
+    let (found, has_more) = sync.activity(s, q)?
     let items: Vec<Opened> = []
     for a in found {
         let (device, device_kind) = match s.devices.get_view(a.device) { .Some(d) => (d.name.clone(), d.kind.clone()), .None => ("", "") }

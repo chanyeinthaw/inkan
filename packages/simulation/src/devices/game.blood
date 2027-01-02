@@ -1,4 +1,4 @@
-/// Plays the moves against the real vault, sync and database. Every move opens a device anew from its file, as a
+/// Plays the moves against the real vault and database. Every move opens a device anew from its file, as a
 /// command does.
 namespace simulation.devices
 
@@ -57,77 +57,6 @@ pub fn World.note_edit(mut w: World, before: vault.State, after: vault.State, en
     fail unexpected("The change of $field made no version")
 }
 
-/// The start of every run: a vault on silicon, made by the Mac, with the phone, the box and an agent's laptop.
-priv fn begin(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, std.sys.Clock } fails { simulation.Broken } {
-    try {
-        for p in w.people { provide { host.Sqlite("$folder/${p.name}.db", false), db.Log, db.Desk, Lossy(folder) } { db.prepare()? } }
-        for i in [0u64, 3] {
-            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-                let me = vault.new_me()?
-                vault.Log.set_note("me", std.json.encode(me))?
-                w.people[i].device = me.device.clone()
-                Net.put(w.people[i].url, sync.Host.open(vault.introduce(me, w.people[i].name, "cli")?, "1.0.0", "ABCD-EFGH")?)
-            }
-        }
-        w.words.push(crypto.Crypto.new_phrase()?)
-        let keys = vault.phrase_keys(w.words[0])?
-        provide { host.Sqlite("$folder/mac.db", false), db.Log, db.Desk, Lossy(folder) } {
-            w.people[1].keys = sync.create(w.people[0].at, "abcdefgh", keys, "mac", "mac")?.own.to_text()
-            if sync.me()? is .Some(me) { w.people[1].device = me.device.clone() }
-        }
-        for i in [2u64, 3, 4] {
-            let link = provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-                // The box is a machine, whose secrets are there already.
-                let old = sync.me()?
-                let link = sync.start_joining(w.people[0].at, w.people[i].name, if i == 2 { "iphone" } else { "cli" })?
-                if old is .Some(_) { if sync.me()? is .Some(me) { Net.put(w.people[i].url, sync.Host.open(vault.introduce(me, w.people[i].name, "cli")?, "1.0.0", "")?) } }
-                link
-            }
-            provide { host.Sqlite("$folder/mac.db", false), db.Log, db.Desk, Lossy(folder) } {
-                let s = vault.load()?
-                let .Some(me) = sync.me()? else { fail unexpected("The Mac forgot itself") }
-                let signer = s.current_keys(me, vault.Keys.from_text(w.people[1].keys)?)?
-                sync.approve_join(mut s, me, signer, sync.read_link(link)?, w.people[i].is_approver)?
-                if i == 3 {
-                    s.set_point(signer, s.devices.keys()[s.devices.len() - 1], w.people[3].at)?
-                    let _ = sync.run(mut s, me)?
-                }
-            }
-            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-                let s = vault.load()?
-                let .Some(done) = sync.finish_joining(mut s)? else { fail unexpected("Nobody let ${w.people[i].name} in") }
-                if done.keys.is_some() != w.people[i].is_approver { fail simulation.broken("only approvers get the keys", w.people[i].name) }
-                if done.keys is .Some(k) { w.people[i].keys = k.to_text() }
-                if sync.me()? is .Some(me) { w.people[i].device = me.device.clone() }
-                if i == 3 { let _ = meet_others(w, 3)? }
-            }
-        }
-    } catch {
-        vault.Problem { message } => fail unexpected(message),
-        sync.Trouble { message, .. } => fail unexpected(message),
-        crypto.Failure { message } => fail unexpected(message),
-        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
-        _ => fail unexpected("The database does not open"),
-    }
-}
-
-/// What a server does all the time: it brings the other meeting points and itself to the same. Answers the first failure.
-priv fn meet_others(w: World, who: u64) -> Option<sync.Trouble> needs { crypto.Crypto, sync.Desk, vault.Log, sync.Wire, std.sys.Clock } fails { vault.Problem, sync.Trouble } {
-    let .Some(me) = sync.me()? else { return .None }
-    let first: Option<sync.Trouble> = .None
-    let known = vault.load()?
-    let _ = known.acknowledge(me)?
-    for p in known.points() {
-        if p.device == w.people[who].device { continue }
-        let s = vault.load()?
-        for url in p.urls() {
-            let done = try { let _ = sync.meet(mut s, me, url)? }
-            if done is .Err(t) && first.is_none() { first = .Some(t) }
-        }
-    }
-    first
-}
-
 /// Compares what happened with what should have.
 priv fn judge(did_work: bool, should_work: bool, rule: str, what: str) -> str fails { simulation.Broken } {
     if did_work != should_work { fail simulation.broken(rule, "It ${if did_work { "worked" } else { "was refused" }}: $what") }
@@ -135,7 +64,7 @@ priv fn judge(did_work: bool, should_work: bool, rule: str, what: str) -> str fa
 }
 
 /// One move of a device that has its file open.
-priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, sync.Desk, vault.Log, sync.Wire, Net, std.sys.Clock } fails { simulation.Broken, vault.Problem, sync.Trouble } {
+priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { simulation.Broken, vault.Problem } {
     let s = vault.load()?
     let .Some(me) = sync.me()? else { return "ok: is out" }
     let before = s.clone()
@@ -199,73 +128,18 @@ priv fn make(mut w: World, act: Act, who: u64) -> str needs { crypto.Crypto, syn
             if !is_so { w.note_edit(before, s, entry, "agents", agents, who)? }
             "ok: allows"
         },
-        .Sync { fault, at, .. } => {
-            Net.plan(fault, at)
-            let outcome = try sync.run(mut s, me)
-            if !p.url.is_empty() && outcome.is_ok() { if meet_others(w, who)? is .Some(t) && !t.is_offline() { outcome = .Err(t) } }
-            Net.plan(.None, 0)
-            match outcome {
-                .Ok(_) => "ok: syncs",
-                .Err(t) => {
-                    if t.is_removed() != p.is_removed && !t.is_offline() && fault == .None { fail unexpected("Cannot sync: ${t.message}") }
-                    if t.is_offline() { "refused: nobody answers" } else if p.is_removed { "refused: was removed" } else if fault == .None { "refused: ${t.message}" } else { "refused: meets $fault" }
-                },
-            }
-        },
-        .Point { machine, is_on, .. } => {
-            let m = w.people[machine].clone()
-            let is_there = s.devices.get_view(m.device) is .Some(d) && !d.is_removed
-            let all = s.points()
-            if !is_there || s.point(m.device).is_some() == is_on || (!is_on && (all.len() == 1 || Net.is_off(all[0].url) || Net.is_off(all[1].url))) { return "ok: stays" }
-            s.set_point(w.current_keys(who, mut s, me)?, m.device, if is_on { m.at.clone() } else { "" })?
-            "ok: changes the meeting points"
-        },
-        .First { machine, .. } => {
-            let m = w.people[machine].clone()
-            // It writes the addresses too, which may be from before a change.
-            if (try sync.run(mut s, me)).is_err() || s.point(m.device).is_none() { return "ok: stays" }
-            s.put_first(w.current_keys(who, mut s, me)?, m.device)?
-            "ok: puts it first"
-        },
-        .Move { machine, works, is_back, .. } => {
-            let m = w.people[machine].clone()
-            if (try sync.run(mut s, me)).is_err() { return "ok: stays" }
-            let .Some(p) = s.point(m.device) else { return "ok: is none" }
-            if p.was.is_empty() {
-                let to = "${m.url}:${w.fresh("at")}"
-                if !s.cannot("moves").is_empty() { return "ok: waits for an update" }
-                if !works { Net.end(to) }
-                s.move_point(w.current_keys(who, mut s, me)?, m.device, to)?
-                return "ok: has two addresses"
-            }
-            if !is_back {
-                let seen = sync.sign_ins(s, me, m.device) catch { t => if t.is_offline() { return "ok: does not answer there" } else { fail t } }
-                if !sync.not_moved(s, p, seen).is_empty() { return "ok: waits for others" }
-            }
-            let (stays, ends) = if is_back { (p.was.clone(), p.url.clone()) } else { (p.url.clone(), p.was.clone()) }
-            s.set_point(w.current_keys(who, mut s, me)?, m.device, stays)?
-            let _ = try sync.run(mut s, me)
-            Net.end(ends)
-            w.people[machine].at = stays
-            if is_back { "ok: goes back" } else { "ok: has the new address" }
-        },
         .Remove { device, .. } => {
             let d = w.people[device].clone()
             if device == who || d.is_removed { return "ok: stays" }
-            // Nobody removes the last computer, or one of two that do not know of each other.
-            let all = s.points()
-            if !d.url.is_empty() && w.people.all({ o => o.device == d.device || o.url.is_empty() || o.is_removed }) { return "ok: stays" }
-            if !d.url.is_empty() && (all.len() < 2 || all.any({ p => Net.is_off(p.url) })) { return "ok: stays" }
-            if (try sync.run(mut s, me)).is_err() { return "ok: stays" }
-            if s.points().all({ p => p.device == d.device }) { return "ok: stays" }
             s.remove_device(w.current_keys(who, mut s, me)?, d.device)?
             w.people[device].is_removed = true
-            if (try sync.run(mut s, me)).is_ok() { "ok: removes" } else { "ok: removes, and sends it later" }
+            for i in 0..w.people.len() { if w.people[i].through == .Some(device) { w.people[i].is_removed = true } }
+            "ok: removes"
         },
         .ChangePhrase { .. } => {
             let phrase = crypto.Crypto.new_phrase() catch { crypto.Failure { message } => fail unexpected(message) }
             let new = vault.phrase_keys(phrase)?
-            sync.change_phrase(mut s, me, vault.Keys.from_text(p.keys)?, new)?
+            s.change_phrase(me, vault.Keys.from_text(p.keys)?, new)?
             w.words.push(phrase)
             "ok: changes the phrase"
         },
@@ -307,131 +181,24 @@ pub fn World.current_keys_of(w: World, p: Person, mut s: vault.State, me: vault.
     s.current_keys(me, vault.Keys.from_text(p.keys)?)?
 }
 
-/// An agent asks, the owner answers on another device, and the agent uses the answer.
-priv fn ask(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto.Crypto, Net, std.sys.Clock } fails { simulation.Broken } {
-    let .Ask { who, entry, field, owner, is_write, is_yes } = act else { return "ok" }
-    let (agent, approver) = (w.people[who].clone(), w.people[owner].clone())
-    try {
-        let text = w.fresh(if vault.is_open_field(field) { field } else { "value" })
-        let (pending, link) = provide { host.Sqlite("$folder/${agent.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-            let s = vault.load()?
-            let .Some(me) = sync.me()? else { return "ok: is out" }
-            if !s.entries.contains(entry) { return "ok: does not have it yet" }
-            let reads = if is_write { [] } else { approval.reads_of(s, entry, [field.clone()])? }
-            let writes = if is_write { approval.writes_of(s, entry, [vault.Text { field: field.clone(), text: text.clone() }])? } else { [] }
-            if reads.is_empty() && writes.is_empty() { return "ok: nothing to ask for" }
-            let pending = approval.ask(s, me, reads, writes, "sim", "/", "")?
-            let link = sync.send_request(mut s, me, pending)?
-            if (try sync.approve_request(mut s, me, vault.Keys { vault: vault.unbase64(me.box)?, owner: vault.unbase64(me.sign)? }, pending.request, 1)).is_ok() {
-                fail simulation.broken("an agent cannot answer itself", agent.name)
-            }
-            (pending, link)
-        }
-        provide { host.Sqlite("$folder/${approver.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-            let s = vault.load()?
-            let .Some(me) = sync.me()? else { return "ok: is out" }
-            let _ = sync.run(mut s, me)?
-            let before = s.clone()
-            let t = sync.open_request(mut s, me, sync.read_link(link)?)?
-            if t.outcome != .Waiting { return "refused: ${t.outcome}" }
-            if s.erased.contains(entry) || !s.entries.contains(entry) { return "refused: it is gone" }
-            let keys = w.current_keys(owner, mut s, me)?
-            let done = try { if is_yes { sync.approve_request(mut s, me, keys, t.request, 2)? } else { sync.deny_request(mut s, me, t.request)? } }
-            // It is written also when the answer does not arrive.
-            // A new phrase came while the owner answered, so that the keys are old. The next try has the new ones.
-            if done is .Err(e) && e.status == 1 && is_yes {
-                let fresh = w.current_keys(owner, mut s, me)?
-                done = try { sync.approve_request(mut s, me, fresh, t.request, 2)? }
-            }
-            // The phrase was changed elsewhere, and what this approver needs of it is still on its way. Nothing was written.
-            if done is .Err(e) && e.message.contains("has to connect first") { return "refused: waits for the new phrase" }
-            // The approver was asked about a version before it came. Syncing once more brings it.
-            if done is .Err(_) && is_yes && t.request.reads.any({ r => s.version(r.entry, r.field, r.change).is_none() }) { return "refused: has not come yet" }
-            if is_yes && is_write { w.note_edit(before, s, entry, field, text, owner)? }
-            if done is .Err(t) { fail t.clone() }
-        }
-        provide { host.Sqlite("$folder/${agent.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-            let s = vault.load()?
-            let .Some(me) = sync.me()? else { return "ok: is out" }
-            let .Some(answer) = sync.answer_to(mut s, me, pending.request.id)? else { fail simulation.broken("an answer arrives", agent.name) }
-            if answer.approved != is_yes { fail simulation.broken("an agent gets what the owner said", agent.name) }
-            if !is_yes && !answer.locks.is_empty() { fail simulation.broken("no gives no key", agent.name) }
-            if is_yes && !is_write {
-                for key in pending.keys(answer)? {
-                    let .Some(e) = w.edit(field, key.read.change) else { fail simulation.broken("an agent reads what it asked for", agent.name) }
-                    if key.open(s)? != e.text { fail simulation.broken("an agent reads what it asked for", "${e.text} on ${agent.name}") }
-                }
-            }
-        }
-        if is_yes { "ok: is approved" } else { "ok: is denied" }
-    } catch {
-        vault.Problem { message } => fail unexpected(message),
-        // A meeting point that was off may take what the owner then refuses.
-        sync.Trouble { message, status } => if agent.is_removed { "refused: was removed" } else if status == 1 { fail unexpected(message) } else { "refused: ${if status == 0 { "nobody answers" } else { message }}" },
-        simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
-        _ => fail unexpected("The database does not open"),
-    }
-}
-
-/// Moves that are not a device's own.
-priv fn happen(mut w: World, act: Act, folder: str) -> Option<str> needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    match act {
+pub fn act_on(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto.Crypto, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    let who = match act {
+        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Remove { who, .. } | .ChangePhrase { who } | .Later { who } | .Forge { who, .. } => who,
         .Skew { who, seconds } => {
             w.people[who].skew = seconds
             w.has_skew = true
-            .Some("ok: has a wrong clock")
-        },
-        .Power { who, is_off } => {
-            Net.set_off(w.people[who].url, is_off)
-            if !is_off { start(w, who, folder)? }
-            .Some("ok: ${if is_off { "goes off" } else { "comes back" }}")
-        },
-        .Restart { who } => {
-            if Net.is_off(w.people[who].url) { return .Some("ok: is off") }
-            start(w, who, folder)?
-            .Some("ok: restarts")
+            return "ok: has a wrong clock"
         },
         .Wait { seconds } => {
             simulation.Time.set(simulation.Time.now() + seconds)
-            .Some("ok: waits")
+            return "ok: waits"
         },
-        _ => .None,
-    }
-}
-
-/// Starts a machine's server from its disk. It first learns what happened meanwhile.
-priv fn start(w: World, who: u64, folder: str) needs { host.Ffi, crypto.Crypto, Net, std.sys.Clock } fails { simulation.Broken } {
-    let p = w.people[who].clone()
-    try {
-        provide { host.Sqlite("$folder/${p.name}.db", false), db.Log, db.Desk, Lossy(folder) } {
-            let .Some(me) = sync.me()? else { return }
-            let _ = meet_others(w, who)?
-            Net.put(p.url, sync.Host.open(vault.introduce(me, p.name, "cli")?, "1.0.0", "")?)
-        }
-    } catch {
-        vault.Problem { message } => fail unexpected(message),
-        sync.Trouble { message, .. } => fail unexpected(message),
-        _ => fail unexpected("The database does not open"),
-    }
-}
-
-pub fn act_on(mut w: World, act: Act, folder: str) -> str needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    if happen(mut w, act, folder)? is .Some(done) { return done }
-    if act is .Ask { who, .. } {
-        let url = w.people[who].url.clone()
-        return if !url.is_empty() && Net.is_off(url) { "ok: is off" } else { ask(mut w, act, folder)? }
-    }
-    let who = match act {
-        .Add { who } | .Edit { who, .. } | .Trash { who, .. } | .Restore { who, .. } | .Erase { who, .. } | .Allow { who, .. } | .Sync { who, .. } | .Point { who, .. } | .First { who, .. } | .Move { who, .. } | .Remove { who, .. } | .ChangePhrase { who } | .Later { who } | .Forge { who, .. } => who,
-        _ => 0,
     }
     let p = w.people[who].clone()
-    if !p.url.is_empty() && Net.is_off(p.url) { return "ok: is off" }
     simulation.Time.set_skew(p.skew)
     defer simulation.Time.set_skew(0)
-    try { provide { host.Sqlite("$folder/${p.name}.db", false), db.Log, db.Desk, Lossy(folder) } { make(mut w, act, who)? } } catch {
+    try { provide { host.Sqlite("$folder/${p.name}.db", false), db.Log } { make(mut w, act, who)? } } catch {
         vault.Problem { message } => fail unexpected(message),
-        sync.Trouble { message, status } => if status == 1 { fail unexpected(message) } else { "refused: $message" },
         simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
         _ => fail unexpected("The database does not open"),
     }

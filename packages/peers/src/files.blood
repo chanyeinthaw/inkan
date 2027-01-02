@@ -1,9 +1,21 @@
 /// The contents of files, which devices fetch from each other in parts.
 namespace peers
 
+/// Note of the files that a device wants to open which does not keep all of them.
+priv const WANTED: str = "wanted"
+
+priv fn wanted() -> Vec<str> needs { vault.Log } fails { vault.Problem } { [id.clone() for id in (vault.Log.note(WANTED)? ?? "").split(" ") if !id.is_empty()] }
+
+/// Has the engine fetch a file, or with `is_wanted` false forget that.
+pub fn want_file(blob: str, is_wanted: bool) needs { vault.Log } fails { vault.Problem } {
+    let all = wanted()?
+    all.retain { id => id != blob }
+    if is_wanted { all.push(blob.clone()) }
+    vault.Log.set_note(WANTED, std.text.join(all, " "))?
+}
+
 /// Asks for the next file that is missing here, one at a time, of whoever is there.
-priv fn fetch(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs, std.sys.Clock } fails { vault.Problem } {
-    if !p.keeps_files { return }
+priv fn fetch(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let now = vault.now()
     if p.coming.clone() is .Some(c) {
         if c.is_next { return ask_part(mut p, Coming { is_next: false, since: now, ..c }, mut out)? }
@@ -12,8 +24,8 @@ priv fn fetch(mut p: Peer, mut out: Vec<Out>) needs { crypto.Crypto, sync.Blobs,
     }
     let met = p.met()
     if met.is_empty() { return }
-    for blob in sync.blobs_of(p.state) {
-        if sync.Blobs.get(blob)?.is_some() { continue }
+    for blob in if p.keeps_files { sync.blobs_of(p.state) } else { wanted()? } {
+        if sync.Blobs.has(blob)? { continue }
         for from in met {
             if p.missed.contains("$from/$blob") { continue }
             return ask_part(mut p, Coming { blob: blob.clone(), from: from.clone(), since: now }, mut out)?

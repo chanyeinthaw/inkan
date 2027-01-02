@@ -1,0 +1,11 @@
+/// What one call of a library tells another one, done by `native/src/told.rs`.
+namespace host
+
+pub fn tell(text: str) needs { Ffi } { Ffi.told_put(std.bytes.of_str(text)) }
+
+/// Blocks its thread until something was told after `count`, for `ms` at most. Answers the new count and what was told last.
+pub fn next_told(count: u64, ms: u64) -> (u64, str) needs { Ffi } {
+    let raw = take_reply(Ffi.told_next(count, ms)) catch { Failure { .. } => return (count, "") }
+    let r = std.bytes.Reader.new(raw)
+    (r.u64_le() ?? 0, std.text.from_utf8_lossy(raw.slice(8, raw.len())))
+}

@@ -18,9 +18,9 @@ Package {
         Dep { name: "keys" }
         Dep { name: "imports", caps: [.Random] }
         Dep { name: "logs", caps: [.Clock, .Fs] }
+        Dep { name: "peers" }
+        Dep { name: "relay" }
         Dep { name: "sync" }
-        Dep { name: "tailscale", caps: [.Fs, .Process] }
-        Dep { name: "tunnel", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "updates", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "vault" }
     ]

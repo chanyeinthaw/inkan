@@ -11,6 +11,8 @@ priv const IDLE_MS: i64 = 30_000
 /// A relay and this device's connection to it. `line` is 0 while there is none.
 priv struct Route {
     priv way: Way
+    /// The room in this program, for others on the same computer.
+    priv is_here: bool = false
     priv line: u64 = 0
     priv is_open: bool = false
     priv there: Set<str> = Set.new()
@@ -24,10 +26,13 @@ priv struct Route {
 
 pub struct Live {
     pub peer: Peer
-    /// The relay that counts first, and after it those from before.
+    /// The relay that counts first, after it those from before, and last the room in this program.
     priv routes: Vec<Route> = []
+    /// The relay that this program is for others on the same computer.
+    priv door: Option<relay.Door> = .None
     priv last_line: u64
-    priv has_new_standing: bool = true
+    /// What was told last of how it stands.
+    priv told: Option<Standing> = .None
 }
 
 /// How a device stands with its relay. `why` says why there is no connection, as `relay.Event.Ended` does.
@@ -44,11 +49,21 @@ pub fn Live.open(me: vault.Me, keeps_files: bool) -> Live needs { crypto.Crypto,
     l
 }
 
+/// The same, and lets others on this computer connect to this program.
+pub fn Live.open_door(me: vault.Me, keeps_files: bool, port: u32 = PORT) -> Live needs { crypto.Crypto, relay.Lines, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let r = open_here(port)?
+    let l = Live.open(me, keeps_files)?
+    if relay.Lines.listen(port) { l.door = .Some(relay.Door.open(r.room, vault.unbase64(r.key)?)) }
+    l
+}
+
 priv fn Live.find_routes(mut l: Live) needs { vault.Log } fails { vault.Problem } {
     l.routes = []
-    let .Some(mine) = way()? else { return }
-    l.routes.push(Route { way: mine })
-    for w in kept<Vec<Way>>(OLD_WAYS)? ?? [] { l.routes.push(Route { way: w.clone() }) }
+    if way()? is .Some(mine) {
+        l.routes.push(Route { way: mine })
+        for w in kept<Vec<Way>>(OLD_WAYS)? ?? [] { l.routes.push(Route { way: w.clone() }) }
+    }
+    if kept<Room>(HERE)? is .Some(r) { l.routes.push(Route { way: r.way_for(l.peer.me.device)?, is_here: true }) }
 }
 
 /// Ends all connections.
@@ -59,28 +74,50 @@ pub fn Live.close(mut l: Live) needs { relay.Lines } {
 }
 
 /// What changed since somebody asked last: the vault, requests and what was opened, and how the device stands.
-pub fn Live.take_news(mut l: Live) -> (bool, bool, bool) {
+pub fn Live.take_news(mut l: Live) -> (bool, bool, Option<Standing>) needs { vault.Log } fails { vault.Problem } {
     let (items, letters) = l.peer.take_news()
-    (items, letters, std.mem.replace<bool>(mut l.has_new_standing, false))
+    let now = l.standing()?
+    if l.told is .Some(x) && x == now { return (items, letters, .None) }
+    l.told = .Some(now.clone())
+    (items, letters, .Some(now))
 }
 
 pub fn Live.standing(l: Live) -> Standing needs { vault.Log } fails { vault.Problem } {
-    if l.routes.is_empty() { return Standing {} }
-    let r = l.routes[0]
     let there: Vec<str> = []
     for x in l.routes { for id in x.there.items_view() { if !there.contains(id) && l.peer.state.devices.contains(id) { there.push(id.clone()) } } }
     there.sort()
+    if l.routes.is_empty() || l.routes[0].is_here { return Standing { there } }
+    let r = l.routes[0]
     let moving: Option<Moving> = .None
-    if l.routes.len() > 1 {
+    if l.is_moving() {
         let all = l.others()
         let seen = moved()?
-        moving = .Some(Moving { from: l.routes[1].way.url.clone(), done: [id.clone() for id in all if seen.contains(id)].len() + 1, total: all.len() + 1 })
+        let done = [id.clone() for id in all if seen.contains(id)].len()
+        // The old relay may stay longer for a link, which is nothing to wait for.
+        if done < all.len() { moving = .Some(Moving { from: l.routes[1].way.url.clone(), done: done + 1, total: all.len() + 1 }) }
     }
     Standing { url: r.way.url.clone(), is_connected: r.is_open, why: r.why, there, moving }
 }
 
-/// The devices of the vault but this one.
-priv fn Live.others(l: Live) -> Vec<str> { [d.id.clone() for d in l.peer.state.devices.values() if !d.is_removed && d.id != l.peer.me.device] }
+/// Whether there is a relay from before.
+priv fn Live.is_moving(l: Live) -> bool { l.routes.len() > 1 && !l.routes[1].is_here }
+
+/// The other devices that use the relay.
+priv fn Live.others(l: Live) -> Vec<str> { [d.id.clone() for d in l.peer.state.devices.values() if !d.is_removed && d.through.is_empty() && d.id != l.peer.me.device] }
+
+/// Whether nothing is known to be on its way between this device and those that are there.
+pub fn Live.is_ready(l: Live) -> bool { l.routes.is_empty() || (l.routes.any({ r => r.is_open && r.waiting.is_empty() }) && l.peer.is_calm()) }
+
+/// Why there is no connection, in words for people.
+pub fn Standing.problem(s: Standing) -> str {
+    match s.why {
+        relay.SHUT_OUT => "This device was removed",
+        relay.FULL => "The relay has no room for another device",
+        relay.REPLACED => "This device is connected twice",
+        relay.BAD_PASS | 401 | 403 | 404 => "The relay does not let this device in",
+        _ => "Cannot reach ${s.url.replace("https://", "").replace("http://", "")}",
+    }
+}
 
 /// Whether the owner removed this device. Nothing else ends its connections for good.
 pub fn Live.is_removed(l: Live) -> bool { l.peer.state.devices.get_view(l.peer.me.device) is .Some(d) && d.is_removed }
@@ -98,10 +135,15 @@ pub fn Live.wait_ms(l: Live) -> u64 needs { std.sys.Clock } {
 
 /// Takes an event, and does all that there is to do now.
 pub fn Live.take(mut l: Live, e: relay.Event) needs { crypto.Crypto, relay.Lines, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    if l.door.clone() is .Some(d) {
+        let is_theirs = d.take(e)
+        l.door = .Some(d)
+        if is_theirs { return }
+    }
     let out = match e {
         .Frame { line, data } => match l.at(line) { .Some(i) => l.hear(i, data)?, .None => [] },
         .Ended { line, why } => match l.at(line) { .Some(i) => l.ended(i, why)?, .None => [] },
-        .Opened { .. } | .Poked | .Quiet => l.peer.look()?,
+        .Opened { .. } | .Came { .. } | .Poked | .Quiet => l.peer.look()?,
     }
     l.send(out)
     if follow(l.peer.state, l.peer.me)? { l.change_routes()? }
@@ -130,7 +172,6 @@ priv fn Live.hear(mut l: Live, i: u64, data: [u8]) -> Vec<Out> needs { crypto.Cr
             l.routes[i].is_open = true
             l.routes[i].tries = 0
             l.routes[i].why = 0
-            l.has_new_standing = true
             let out: Vec<Out> = []
             for d in devices { for o in l.came(i, d)? { out.push(o.clone()) } }
             if devices.is_empty() { l.peer.look()? } else { out }
@@ -145,14 +186,12 @@ priv fn Live.hear(mut l: Live, i: u64, data: [u8]) -> Vec<Out> needs { crypto.Cr
 /// Also one that was there comes again, because what was on its way to it is lost.
 priv fn Live.came(mut l: Live, i: u64, device: str) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let _ = l.routes[i].there.insert(device.clone())
-    l.has_new_standing = true
     note_seen(device)?
     l.peer.came(device)?
 }
 
 priv fn Live.left(mut l: Live, i: u64, device: str) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let _ = l.routes[i].there.remove(device)
-    l.has_new_standing = true
     note_seen(device)?
     // What went by this route may be lost, so the two begin again on the other.
     if l.is_elsewhere(i, device) { return l.peer.came(device)? }
@@ -168,7 +207,6 @@ priv fn Live.ended(mut l: Live, i: u64, why: u32) -> Vec<Out> needs { crypto.Cry
     let is_refused = why == relay.REPLACED || why == relay.SHUT_OUT || why == relay.FULL || why == relay.BAD_PASS || (why >= 400 && why < 500)
     let pause = if is_refused || r.tries > 6 { MOST_MS } else { std.num.min(FIRST_MS << r.tries.to_i64(), MOST_MS) }
     l.routes[i] = Route { way: r.way, tries: r.tries + 1, next_at: vault.now() + pause, why }
-    l.has_new_standing = true
     out
 }
 
@@ -204,12 +242,11 @@ priv fn Live.change_routes(mut l: Live) needs { relay.Lines, vault.Log } fails {
         for i in 0..l.routes.len() { if l.routes[i].way == r.way { l.routes[i] = r.clone(); is_kept = true } }
         if !is_kept && r.line != 0 { relay.Lines.end(r.line) }
     }
-    l.has_new_standing = true
 }
 
 /// Leaves the relays from before once all others were seen on the new one, and nobody can come there with a link.
 priv fn Live.end_move(mut l: Live) needs { relay.Lines, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    if l.routes.len() < 2 { return }
+    if !l.is_moving() { return }
     let seen = moved()?
     let count = seen.len()
     for id in l.routes[0].there.items_view() { if !seen.contains(id) { seen.push(id.clone()) } }
@@ -221,9 +258,9 @@ priv fn Live.end_move(mut l: Live) needs { relay.Lines, sync.Desk, vault.Log, st
 
 /// Has the relay keep out the devices that the owner removed. Only an approver can.
 priv fn Live.shut_out(mut l: Live) needs { vault.Log } fails { vault.Problem } {
-    if l.routes.is_empty() || !l.routes[0].is_open { return }
     let gone = [d.id.clone() for d in l.peer.state.devices.values() if d.is_removed]
     if gone.is_empty() { return }
+    if l.routes.is_empty() || !l.routes[0].is_open { return }
     let .Some(r) = room()? else { return }
     if r.room != l.routes[0].way.room { return }
     let key = "out ${r.room}"

@@ -38,6 +38,7 @@ priv fn retry(mut p: Peer) -> bool needs { crypto.Crypto, sync.Desk, vault.Log, 
     let now = vault.now()
     sync.Desk.remove_before(LIMBO, now - LIMBO_MS)?
     sync.Desk.remove_before(LATER, now - LATER_MS)?
+    sync.sweep_letters()?
     let did_help = false
     loop {
         let all = limbo()?

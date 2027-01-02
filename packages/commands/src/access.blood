@@ -1,15 +1,15 @@
-/// Who reads what by itself, and the devices that serve the vault. The owner decides on each, by a request that an app
+/// Who reads what by itself, and the devices of the vault. The owner decides on each, by a request that an app
 /// describes in its own words.
 namespace commands
 
-/// The one device that people mean by a name or id. A Mac and its server have one name: `kind` chooses, and without it
-/// the Mac stands for both.
+/// The one device that people mean by a name or id. A Mac and the `inkan` command there can have one name: `kind` chooses,
+/// and without it the Mac stands for both.
 priv fn need_device(s: vault.State, name: str, kind: str) -> vault.Device fails { Failure } {
     let lower = std.text.ascii_lower_str(name)
     let all = [d.clone() for d in s.devices.values() if !d.is_removed && (kind.is_empty() || d.kind == kind)]
     for d in all { if d.id == name { return d.clone() } }
     let found = [d.clone() for d in all if std.text.ascii_lower_str(d.name) == lower]
-    if kind.is_empty() && found.len() == 2 && s.twin(found[0].id) == .Some(found[1].id.clone()) { return if found[0].kind == "mac" { found[0].clone() } else { found[1].clone() } }
+    if kind.is_empty() && found.len() == 2 && (found[0].through == found[1].id || found[1].through == found[0].id) { return if found[0].through.is_empty() { found[0].clone() } else { found[1].clone() } }
     if found.len() > 1 { fail failure("${found.len()} devices are called $name. Use an id: ${std.text.join([d.id.clone() for d in found], ", ")}") }
     if found.is_empty() { fail failure("There is no ${if kind == "cli" { "computer" } else { "device" }} $name. It is one of: ${std.text.join([d.name.clone() for d in all], ", ")}") }
     found[0].clone()
@@ -32,7 +32,7 @@ priv fn collections_of(s: vault.State) -> Vec<CollectionLine> {
 }
 
 /// `inkan collection`
-priv fn collection(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn collection(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let all = collections_of(h.s)
     let op = w.plain.get_cloned(0) ?? ""
     if op.is_empty() {
@@ -68,7 +68,7 @@ priv fn collection(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { cryp
 priv struct UnattendedLine { priv device: str, @std.Json(omit_empty) priv name: str, @std.Json(omit_empty) priv collection: str }
 
 /// `inkan unattended`
-priv fn unattended(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn unattended(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let op = w.plain.get_cloned(0) ?? ""
     if op.is_empty() {
         let all: Vec<UnattendedLine> = []
@@ -102,30 +102,10 @@ priv fn unattended(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { cryp
 }
 
 /// `inkan device remove NAME`
-priv fn device(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn device(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     if w.need(0, "remove")? != "remove" { fail failure("Use inkan device remove NAME. inkan devices lists them") }
     let d = need_device(h.s, w.need(1, "the name of a device")?, "")?
-    if h.s.points().all({ p => p.device == d.id || h.s.twin(d.id) == .Some(p.device.clone()) }) { fail failure("${d.name} is the only meeting point. Add another first: inkan point add NAME") }
     if d.id == h.me.device { fail failure("This is this computer. Remove it in an app, or from another computer") }
     act(mut h, dir, [.Remove { device: d.id.clone() }], args)?
     note("${d.name} is removed")
-}
-
-/// `inkan point add|remove|first NAME`
-priv fn point(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
-    let op = w.need(0, "add, remove or first")?
-    if op != "add" && op != "remove" && op != "first" { fail failure("Use inkan point add NAME, inkan point remove NAME or inkan point first NAME") }
-    let d = need_device(h.s, w.need(1, "the name of a computer")?, "cli")?
-    let all = h.s.points()
-    let is_point = h.s.point(d.id).is_some()
-    if op == "first" {
-        if !is_point { fail failure("${d.name} is no meeting point. Add it first: inkan point add ${d.name}") }
-        if all[0].device == d.id { return note("Nothing to change") }
-        act(mut h, dir, [.First { device: d.id.clone() }], args)?
-        return note("Devices use ${d.name} first")
-    }
-    if is_point == (op == "add") { return note("Nothing to change") }
-    if op == "remove" && all.len() == 1 { fail failure("${d.name} is the only meeting point. Add another first: inkan point add NAME") }
-    act(mut h, dir, [.Point { device: d.id.clone(), is_on: op == "add" }], args)?
-    note(if op == "add" { "${d.name} is a meeting point" } else { "${d.name} is no meeting point anymore" })
 }

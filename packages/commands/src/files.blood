@@ -29,7 +29,7 @@ priv fn plain_name(path: str) -> str {
     if last.is_empty() || last == "." || last == ".." { "file" } else { last }
 }
 
-priv fn file(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn file(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Blobs, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let why = purpose(inkan_line(args))
     match w.need(0, "list, add, get or rm")? {
         "list" => {
@@ -42,12 +42,9 @@ priv fn file(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cry
             let path = w.need(2, "a file")?
             let content = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail failure("Cannot read $path") }
             let field = sync.keep_file(plain_name(path), content)?
-            // It is there, encrypted, before the owner says yes. The server deletes what no entry names.
             let about = vault.read<sync.FileNote>(field.open ?? "")?
-            let .Some(sealed) = sync.Blobs.get(about.blob)? else { fail failure("Cannot keep $path") }
-            sync.send_blob(h.s, h.me, sealed)?
             let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, [field])?, why)?
-            let _ = sync.run(mut h.s, h.me)?
+            h.s = vault.load()?
             note("Added ${about.name} to ${name_of(e)}")
         },
         "get" => {
@@ -55,14 +52,14 @@ priv fn file(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cry
             let to = if w.has("--out") { w.one("--out") } else { plain_name(f.name) }
             if std.sys.Fs.exists(to) ?? false { fail failure("$to exists already. Choose another with --out") }
             let key = read_fields(mut h, dir, approval.reads_of(h.s, e.id, ["file:${f.id}"])?, why)?[0].clone()
-            let content = sync.download(h.s, h.me, e.id, f.id, vault.unbase64(key)?)?
+            let content = sync.read_file_with(h.s, e.id, f.id, vault.unbase64(key)?)?
             write_private_bytes(to, content)?
             note("Saved $to")
         },
         "rm" => {
             let (e, f) = need_file(h.s, w.need(1, "a name and file")?)?
             let _ = ask_owner(mut h, dir, [], approval.writes_of(h.s, e.id, [vault.Text { field: "file:${f.id}", text: "" }])?, why)?
-            let _ = sync.run(mut h.s, h.me)?
+            h.s = vault.load()?
             note("Removed ${f.name} from ${name_of(e)}")
         },
         _ => fail failure("Use inkan file list, add, get or rm"),

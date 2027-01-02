@@ -1,0 +1,38 @@
+/// A new device meets others that did not hear of it yet, because the one that let it in left, or because it is there by the
+/// recovery phrase. It shows them what the owner signed, and they check that like anything else.
+namespace peers
+
+/// What lets this device in: the item that names it, and when an approver signed that with its own key, what makes this an
+/// approver.
+priv fn proof_of(s: vault.State, device: str) -> Vec<vault.Signed> needs { vault.Log } fails { vault.Problem } {
+    let out: Vec<vault.Signed> = []
+    let by = ""
+    let rows = vault.Log.rows()?
+    for r in rows {
+        let item = vault.read_item(r.signed.text)?
+        if item.body is .Device { device: named, .. } && named == device { out.push(r.signed.clone()); by = item.own.clone() }
+    }
+    if by.is_empty() || by == device { return out }
+    let first: Vec<vault.Signed> = []
+    for r in rows {
+        let item = vault.read_item(r.signed.text)?
+        if (item.body is .Device { device: named, .. } && named == by) || (item.body is .Own { .. } && item.by == by) { first.push(r.signed.clone()) }
+    }
+    for x in out { first.push(x.clone()) }
+    first
+}
+
+priv fn shown_to(device: str, by: str) -> Vec<u8> { std.bytes.of_str("show|$by|$device") }
+
+priv fn show_self(p: Peer, d: Other, mut out: Vec<Out>) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let text = std.json.encode(proof_of(p.state, p.me.device)?)
+    let lock = crypto.Crypto.lock(d.box, std.bytes.of_str(text), shown_to(d.id, p.me.device)) catch { e => fail broken(e) }
+    out.push(Out { to: d.id.clone(), data: with_kind(SHOW, lock) })
+}
+
+priv fn take_shown(mut p: Peer, from: str, data: [u8]) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    if p.joining.is_some() || p.state.devices.contains(from) { return }
+    let text = crypto.Crypto.unlock(p.box, data[1..data.len()], shown_to(p.me.device, from)) catch { crypto.Failure { .. } => return }
+    let items = vault.read<Vec<vault.Signed>>(std.text.from_utf8_lossy(text)) catch { vault.Problem { .. } => return }
+    if p.state.take(items, false)?.has_changed { p.has_new_items = true }
+}

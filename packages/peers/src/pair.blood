@@ -9,6 +9,9 @@ priv const AGAIN: u8 = 3
 /// A new device says who it is, and a device of the vault lets it in. See `join.blood`.
 priv const JOIN: u8 = 4
 priv const WELCOME: u8 = 5
+/// Asks one that is not known here who it is, and its answer. See `show.blood`.
+priv const WHO: u8 = 6
+priv const SHOW: u8 = 7
 
 priv struct Pair {
     /// What this device gave, or empty.

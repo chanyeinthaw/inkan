@@ -1,0 +1,41 @@
+/// Connections to relays, done by `src/core/lines.ts`.
+namespace extension
+
+@derive(std.Json)
+priv struct Opening { priv line: str, priv url: str, priv room: str, priv device: str, priv pass: str }
+
+/// The number of a connection is text in JSON, because it has more digits than a number of JavaScript.
+pub layer Lines: relay.Lines needs { Browser } {
+    fn open(line: u64, url: str, room: str, device: str, pass: str) {
+        let _ = say("line.open", std.json.encode(Opening { line: "$line", url: url.clone(), room: room.clone(), device: device.clone(), pass: pass.clone() })) ?? ""
+    }
+    fn send(line: u64, data: [u8]) {
+        let out: Vec<u8> = Vec.with_capacity(8 + data.len())
+        for i in 0..8u64 { out.push(((line >> (i * 8)) & 255).to_u8()) }
+        for b in data { out.push(b) }
+        let _ = ask_bytes("line.send", out) ?? []
+    }
+    fn end(line: u64) { let _ = say("line.end", "\"$line\"") ?? "" }
+    fn listen(_port: u32) -> bool { false }
+    fn shut(_line: u64, _why: u32) {}
+    /// The browser answers as `native/src/relay.rs` does.
+    fn next(ms: u64) -> relay.Event {
+        let raw = ask_bytes("line.next", std.bytes.of_str("$ms")) ?? []
+        if raw.len() < 10 { return .Quiet }
+        let r = std.bytes.Reader.new(raw.slice(2, raw.len()))
+        let line = r.u64_le() ?? 0
+        match raw[1] {
+            1 => .Opened { line },
+            2 => .Frame { line, data: raw.slice(10, raw.len()) },
+            3 => .Ended { line, why: r.u32_le() ?? 0 },
+            _ => .Poked,
+        }
+    }
+    fn poke() {}
+}
+
+/// The background listens to it, so nothing here waits for it.
+pub layer News: core.News needs { Browser } {
+    fn tell(text: str) { let _ = say("news", text) ?? "" }
+    fn next(count: u64, _ms: u64) -> (u64, str) { (count, "") }
+}

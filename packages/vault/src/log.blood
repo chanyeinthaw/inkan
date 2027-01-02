@@ -16,7 +16,7 @@ pub service Log {
     fn unsent(limit: u64) -> Vec<Row> fails { Problem }
     /// Adds the rows that are not there yet, all or none.
     fn put(rows: Vec<Row>) fails { Problem }
-    /// Remembers that a meeting point has these items.
+    /// Remembers that another device has these items.
     fn settle(ids: Vec<str>) fails { Problem }
     fn remove(ids: Vec<str>) fails { Problem }
     /// Small things to remember beside the log.
@@ -121,11 +121,10 @@ priv fn State.settles(s: State, signed: Signed, is_vouched: bool) -> bool needs 
     (try s.check(signed, is_vouched)).is_ok()
 }
 
-/// Forgets what a meeting point refused because its author was removed before it came there. Only an approver or another
-/// meeting point could still pass it on. What a hacked server refused without need comes back, since all others count
-/// anew in a log with another id. Answers whether there was any.
+/// Forgets what an approver refused because its author was removed before it came there. Only another approver could still
+/// pass it on. Answers whether there was any.
 pub fn State.drop_strays(mut s: State, me: Me, refused: Vec<str>) -> bool needs { crypto.Crypto, Log } fails { Problem } {
-    if s.point(me.device).is_some() || (s.devices.get_view(me.device) is .Some(d) && d.is_approver) { return false }
+    if s.devices.get_view(me.device) is .Some(d) && d.is_approver { return false }
     let gone: Vec<str> = []
     for id in refused {
         if !s.known.contains(id) { continue }

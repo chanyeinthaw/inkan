@@ -1,0 +1,28 @@
+/// How a vault begins, and how its phrase opens it again.
+namespace peers
+
+/// A vault, and this approver's own keys for it.
+pub struct Opened { pub state: vault.State, pub own: vault.Keys }
+
+/// Makes a vault on this device alone.
+pub fn create(keys: vault.Keys, name: str, kind: str) -> Opened needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let me = sync.new_me()?
+    let s = vault.create(keys)?
+    s.add_device(keys, vault.introduce(me, name, kind)?, true)?
+    let own = s.make_own(me, keys)?
+    Opened { state: s, own }
+}
+
+/// Gets the vault from a backup with the recovery phrase, and adds this device to it. It then finds the others through
+/// the relay, and they give it what is newer.
+pub fn recover(path: str, keys: vault.Keys, name: str, kind: str) -> Opened needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let .Some(b) = sync.open_backup(vault.State.new(), path, keys)? else { fail vault.problem("This phrase does not open the backup") }
+    let _ = b.keep_files()?
+    vault.Log.put(b.rows)?
+    let s = vault.load()?
+    let me = sync.new_me()?
+    s.add_device(keys, vault.introduce(me, name, kind)?, true)?
+    let own = s.make_own(me, keys)?
+    take_owners_way(s, me, keys)?
+    Opened { state: s, own }
+}

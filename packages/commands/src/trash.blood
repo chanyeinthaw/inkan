@@ -12,7 +12,7 @@ priv fn trashed(s: vault.State) -> Vec<vault.Entry> {
 priv struct TrashLine { priv id: str, priv name: str, priv title: str, priv kind: str, priv trashed_at: i64 }
 
 /// `inkan trash`, `inkan trash restore NAME...` and `inkan trash erase NAME...`
-priv fn trash(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn trash(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let all = trashed(h.s)
     let op = w.plain.get_cloned(0) ?? ""
     if op.is_empty() {
@@ -37,7 +37,7 @@ priv fn trash(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Cr
         for e in chosen { for c in approval.writes_of(h.s, e.id, [vault.Text { field: "trashed", text: "" }])? { writes.push(c.clone()) } }
         let _ = ask_owner(mut h, dir, [], writes, purpose(inkan_line(args)))?
     } else { act(mut h, dir, [.Erase { entry: e.id.clone() } for e in chosen], args)? }
-    let _ = sync.run(mut h.s, h.me)?
+    h.s = vault.load()?
     for e in chosen { note(if op == "restore" { "${name_of(e)} is back" } else { "${name_of(e)} is erased" }) }
 }
 
@@ -47,10 +47,10 @@ priv fn time_of(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { n
 priv fn day_of(at: i64) -> str { time_of(at)[0..10].clone() }
 
 /// Asks the owner to do something, which an app describes in its own words.
-priv fn act(mut h: Here, dir: str, acts: Vec<approval.Act>, args: Vec<str>) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn act(mut h: Here, dir: str, acts: Vec<approval.Act>, args: Vec<str>) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let why = purpose(inkan_line(args))
     let _ = ask_with(mut h, dir, approval.ask_to(h.s, h.me, acts, why.command, why.folder)?)?
-    let _ = sync.run(mut h.s, h.me)?
+    h.s = vault.load()?
 }
 
 @derive(std.Json)
@@ -86,7 +86,7 @@ priv fn history(h: Here, w: Words) needs { std.sys.Stdio } fails { Failure } {
 }
 
 /// `inkan rollback NAME:FIELD VERSION`. The start of a version's id is enough.
-priv fn rollback(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Wire, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, sync.Trouble, vault.Problem } {
+priv fn rollback(mut h: Here, w: Words, args: Vec<str>, dir: str) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Failure, vault.Problem } {
     let r = read_ref(w.need(0, "a name and field, such as stripe/key:value")?)
     let id = w.need(1, "a version from inkan history")?
     if r.field.is_empty() { fail failure("Name the field too, such as ${r.name}:value. inkan history ${r.name} lists them") }

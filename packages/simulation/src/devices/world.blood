@@ -1,16 +1,15 @@
 /// What people did, and what should come of it, worked out without the code under test.
 namespace simulation.devices
 
-/// A device. One with a `url` can be a meeting point.
+/// A device.
 pub struct Person {
     pub name: str
-    pub url: str = ""
-    /// Its address, which changes.
-    pub at: str = ""
     pub is_approver: bool = false
     pub is_removed: bool = false
     pub skew: i64 = 0
     pub device: str = ""
+    /// The device that connects it to the others, if it does not do so itself.
+    pub through: Option<u64> = .None
     /// What an approver's Secure Enclave would hold.
     pub keys: str = ""
 }

@@ -15,11 +15,11 @@ mod qr;
 #[cfg(feature = "host")]
 mod relay;
 #[cfg(feature = "host")]
-mod socket;
-#[cfg(feature = "host")]
 mod sqlite;
 #[cfg(feature = "host")]
 mod strength;
+#[cfg(feature = "host")]
+mod told;
 #[cfg(feature = "host")]
 mod zip;
 

@@ -39,21 +39,17 @@ priv fn undo_import(q: Ids) -> Nothing needs { crypto.Crypto, vault.Log, std.sys
     Nothing {}
 }
 
-priv fn save_backup(q: FileAt) -> sync.Saved needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
-    let me = need_me()?
-    let s = vault.load()?
-    sync.save_backup(s, me, q.path)?
+priv fn save_backup(q: FileAt) -> sync.Saved needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    sync.save_backup(vault.load()?, q.path)?
 }
 
 @derive(Copy, std.Json)
 priv struct LastBackup { priv at: i64, priv has_saved: bool = false }
 
 /// Saves one in the folder at `path` when the last is a week old. Without a path it only says when that was.
-priv fn weekly_backup(q: FileAt) -> LastBackup needs { crypto.Crypto, sync.Blobs, sync.Wire, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+priv fn weekly_backup(q: FileAt) -> LastBackup needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
     let has_saved = if q.path.is_empty() { false } else {
-        let me = need_me()?
-        let s = vault.load()?
-        sync.save_weekly(s, me, q.path)?
+        sync.save_weekly(vault.load()?, q.path)?
     }
     LastBackup { at: sync.last_backup()?, has_saved }
 }
@@ -86,4 +82,13 @@ priv fn restore_backup(q: BackupAt) -> Returned needs { crypto.Crypto, sync.Blob
     let s = vault.load()?
     let .Some(b) = open_backup(mut s, me, q)? else { fail vault.problem("This phrase does not open the backup") }
     Returned { count: b.restore(mut s, me)? }
+}
+
+@derive(std.Json)
+priv struct Recover { priv path: str, priv phrase: str, priv name: str, priv kind: str }
+
+priv fn recover(q: Recover) -> Keyed needs { crypto.Crypto, sync.Blobs, vault.Log, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let keys = vault.phrase_keys(q.phrase)?
+    start_over()?
+    Keyed { keys: peers.recover(q.path, keys, q.name, q.kind)?.own.to_text() }
 }

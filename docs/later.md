@@ -28,12 +28,12 @@ An app's refresh is several actions: `status`, `entries` and `devices`. `inkan f
 
 **When:** it happens to someone, or the simulation finds it with more than the "Update Inkan" hint at stake.
 
-`SIM_NAME=devices SIM_SEED=7410237128 SIM_STEPS=40 scripts/sim.sh` at `597c13f` ends with "all devices show the same". It is rare: about one in some thousand runs.
+It is rare: about one in some thousand runs of `SIM_NAME=peers scripts/sim.sh`.
 
-1. An approver makes its own key (`own`) and syncs only with a meeting point that the owner has just removed.
-2. A device that does not approve gets the key there, and what the approver signed with it.
-3. The approver is removed too, and the other meeting points never saw the key.
+1. An approver makes its own key (`own`) and reaches only one device, which does not approve.
+2. That device gets the key, and what the approver signed with it.
+3. The approver is removed, and the others never saw the key.
 
 They refuse it, because an approver that was removed could make a new key at any time. What it signed fails with it. The device that has both keeps them (`State.drop_strays` leaves out `own`), so it alone goes by them.
 
-**Careful:** neither rule can simply go. To take the key would let a stolen approver that was removed act as the owner. To have the device drop it because a meeting point says so would let a hacked one make devices forget what the owner signed, such as a removal. Until then, removing that device and adding it again solves it.
+**Careful:** neither rule can simply go. To take the key would let a stolen approver that was removed act as the owner. To have the device drop it because another one says so would let a hacked one make devices forget what the owner signed, such as a removal. Until then, removing that device and adding it again solves it.

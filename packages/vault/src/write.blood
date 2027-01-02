@@ -76,6 +76,9 @@ pub fn create(keys: Keys) -> State needs { crypto.Crypto, Log } fails { Problem 
 @derive(std.Json)
 pub struct Introduction { pub device: str, pub name: str, pub kind: str, pub sign: str, pub box: str }
 
+/// What the owner compares on two screens.
+pub fn Introduction.mark(w: Introduction) -> str needs { crypto.Crypto } fails { Problem } { fingerprint(unbase64(w.sign)?)? }
+
 pub fn introduce(me: Me, name: str, kind: str) -> Introduction needs { crypto.Crypto } fails { Problem } {
     let (sign, box) = (unbase64(me.sign)?, unbase64(me.box)?)
     try {
@@ -86,68 +89,28 @@ pub fn introduce(me: Me, name: str, kind: str) -> Introduction needs { crypto.Cr
     } catch { crypto.Failure { message } => fail Problem { message } }
 }
 
-pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver: bool) needs { crypto.Crypto, Log } fails { Problem } {
+pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver: bool, through: str = "") needs { crypto.Crypto, Log } fails { Problem } {
     if s.devices.contains(who.device) { fail problem("This device is in the vault already") }
-    s.write_owner(keys, .Device { device: who.device.clone(), name: who.name.clone(), kind: who.kind.clone(), sign: who.sign.clone(), box: who.box.clone(), approver: is_approver })?
+    s.write_owner(keys, .Device { device: who.device.clone(), name: who.name.clone(), kind: who.kind.clone(), sign: who.sign.clone(), box: who.box.clone(), approver: is_approver, through: through.clone() })?
 }
 
-/// Removes a device. With a Mac goes its server, which shows as a part of it.
+/// Removes a device, and those that it connected.
 pub fn State.remove_device(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log } fails { Problem } {
     let out: Vec<str> = [device.clone()]
-    if s.devices.get_view(device) is .Some(d) && d.kind == "mac" && s.twin(device) is .Some(server) { out.push(server) }
-    if !s.points().is_empty() && s.points().all({ p => out.contains(p.device) }) { fail problem("Add another meeting point first") }
+    for d in s.devices.values() { if d.through == device && !d.is_removed { out.push(d.id.clone()) } }
     for id in out { s.write_owner(keys, .Remove { device: id.clone() })? }
 }
 
-/// A machine keeps up with all others at once, so there is an end to how many.
-pub const MOST_POINTS: u64 = 5
-
-/// Makes `device`, which answers at `url`, a meeting point after the others, or ends that when `url` is empty.
-pub fn State.set_point(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    if !(s.devices.get_view(device) is .Some(d) && !d.is_removed) { fail problem("This device is not in the vault") }
-    let all = s.points()
-    if url.is_empty() && all.all({ p => p.device == device }) { fail problem("Add another meeting point first") }
-    if !url.is_empty() && s.point(device).is_none() && all.len() >= MOST_POINTS { fail problem("There can be up to $MOST_POINTS meeting points") }
-    let rank = match s.point(device) { .Some(p) => p.rank, .None => if all.is_empty() { 0i64 } else { all[all.len() - 1].rank + 1 } }
-    let known = match s.point(device) { .Some(p) => p.url, .None => "" }
-    if url.is_empty() && known.is_empty() { return }
-    s.say_point(keys, device, if url.is_empty() { known } else { url.clone() }, rank, !url.is_empty(), "")?
-}
-
-/// The meeting point, when its address can change now.
-pub fn State.movable(s: State, device: str) -> Point fails { Problem } {
-    let .Some(p) = s.point(device) else { fail problem("This is no meeting point") }
-    if !p.was.is_empty() { fail problem("Its address is changing already") }
-    // An older version knows only one address, and would be left without any.
-    let old = [d.name.clone() for id in s.cannot("moves") if s.devices.get_view(id) is .Some(d)]
-    if !old.is_empty() { fail problem("Update Inkan first on ${std.text.join(old, ", ")}") }
-    p
-}
-
-/// Has a meeting point answer at `url` too, until `set_point` says which of the two stays. Devices try the new one first.
-pub fn State.move_point(mut s: State, keys: Keys, device: str, url: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    let p = s.movable(device)?
-    s.say_point(keys, device, url, p.rank, true, p.url)?
-}
-
-/// Has all devices try this meeting point before the others.
-pub fn State.put_first(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    let .Some(p) = s.point(device) else { fail problem("This is no meeting point") }
-    s.say_point(keys, device, p.url, s.points()[0].rank - 1, true, p.was)?
-}
-
-priv fn State.say_point(mut s: State, keys: Keys, device: str, url: str, rank: i64, is_on: bool, was: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
-    let last = match s.places.get_view(device) { .Some(p) => p.at, .None => 0i64 }
-    s.write_owner(keys, .Point { at: std.num.max(now(), last + 1), device: device.clone(), url: url.clone(), rank, is_on, was: was.clone() })?
-}
-
-/// Has all devices reach each other through a relay. `ways` are what lets each in, which only that device can read.
-pub fn State.set_relay(mut s: State, keys: Keys, url: str, room: str, ways: Vec<(str, str)>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+/// Has all devices reach each other through a relay. `ways` are what lets each in, which only that device can read, and
+/// `owners` is for who has the phrase.
+pub fn State.set_relay(mut s: State, keys: Keys, url: str, room: str, ways: Vec<(str, str)>, owners: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let locks: Vec<Lock> = []
     for w in ways {
         let .Some(d) = s.devices.get_view(w.0) else { continue }
         locks.push(Lock { to: w.0.clone(), box: base64(crypto.Crypto.lock(d.box, std.bytes.of_str(w.1), way_context(room, w.0)) catch { e => fail broken(e) }) })
     }
+    let box = s.owners[s.epoch()].box.clone()
+    locks.push(Lock { to: OWNER, box: base64(crypto.Crypto.lock(box, std.bytes.of_str(owners), way_context(room, OWNER)) catch { e => fail broken(e) }) })
     let last = match s.relay { .Some(r) => r.at, .None => 0i64 }
     s.write_owner(keys, .Relay { at: std.num.max(now(), last + 1), url: url.clone(), room: room.clone(), ways: locks })?
 }
@@ -160,6 +123,19 @@ pub fn Relay.way_of(r: Relay, me: Me) -> Option<str> needs { crypto.Crypto } fai
         if l.to != me.device { continue }
         let (box, lock) = (unbase64(me.box)?, unbase64(l.box)?)
         return .Some(std.text.from_utf8_lossy(crypto.Crypto.unlock(box, lock, way_context(r.room, me.device)) catch { e => fail broken(e) }))
+    }
+    .None
+}
+
+/// What the relay's item has for who has the phrase, this one or a later one.
+pub fn State.owners_way(s: State, keys: Keys) -> Option<str> needs { crypto.Crypto } fails { Problem } {
+    let .Some(r) = s.relay.clone() else { return .None }
+    for l in r.ways {
+        if l.to != OWNER { continue }
+        let lock = unbase64(l.box)?
+        for k in s.all_keys(keys)?.values() {
+            if (try crypto.Crypto.unlock(k.vault, lock, way_context(r.room, OWNER))) is .Ok(text) { return .Some(std.text.from_utf8_lossy(text)) }
+        }
     }
     .None
 }

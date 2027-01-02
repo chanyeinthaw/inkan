@@ -1,0 +1,24 @@
+/// A relay in a program, for the others on the same computer.
+namespace relay
+
+pub struct Door { priv id: str, priv room: Room }
+
+/// `id` and `key` are of its one room.
+pub fn Door.open(id: str, key: [u8]) -> Door { Door { id: id.clone(), room: Room.open(key, 0, Set.new()) } }
+
+/// Takes an event of one that connected to this program. Answers false for any other event.
+pub fn Door.take(mut d: Door, e: Event) -> bool needs { Lines, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let all = match e {
+        .Came { line, path, protocols } => {
+            // `/v1/<room>/<device>` and `inkan,<pass>`, as to any relay.
+            let (parts, names) = (path.split("/"), protocols.split(","))
+            if parts.len() != 4 || parts[1] != "v1" || parts[2] != d.id || names.len() != 2 || names[0] != PROTOCOL { let bad: Vec<Do> = [Do.End { conn: line, why: BAD_PASS }]; bad } else { d.room.enter(line, parts[3], names[1], now) }
+        },
+        .Frame { line, data } => if line > OTHERS { d.room.hear(line, data, now) } else { return false },
+        .Ended { line, .. } => if line > OTHERS { d.room.leave(line) } else { return false },
+        _ => return false,
+    }
+    for x in all { match x { .Send { conn, frame } => Lines.send(conn, frame), .End { conn, why } => Lines.shut(conn, why) } }
+    true
+}

@@ -1,4 +1,4 @@
-/// Keeping the devices of a vault alike: a device's side, and a meeting point's.
+/// What a device keeps and reads by itself: requests, activity, files and backups. `peers` passes them on.
 Package {
     name: "sync"
     src: "src"

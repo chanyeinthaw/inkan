@@ -38,7 +38,7 @@ priv struct Entry {
 @derive(std.Json)
 priv struct Entries { priv entries: Vec<Entry> }
 
-priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem, sync.Trouble } {
+priv fn entries() -> Entries needs { vault.Log } fails { vault.Problem } {
     let s = vault.load()?
     let unsent = sync.unsent()?
     Entries { entries: [entry_of(s, e, unsent) for e in s.entries.values()] }
@@ -106,12 +106,12 @@ priv struct ReadEntry { priv id: str, priv names: Vec<str>, priv version: Option
 @derive(std.Json)
 priv struct Values { priv values: Vec<vault.Plain> }
 
-priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+priv fn read_entry(q: ReadEntry) -> Values needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
     let (s, me) = (vault.load()?, need_me()?)
     let keys: Option<vault.Keys> = .Some(keys_of(mut s, me, q.keys)?)
     let values: Vec<vault.Plain> = []
     for name in q.names { values.push(vault.Plain { name: name.clone(), value: s.reveal(keys, q.id, name, q.version)? }) }
-    sync.note_seen(me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: q.names.clone() }])?
+    sync.note_seen(s, me, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: q.names.clone() }])?
     Values { values }
 }
 
@@ -226,8 +226,8 @@ priv fn read_codes(q: ReadCodes) -> Codes needs { crypto.Crypto, vault.Log } fai
     out
 }
 
-priv fn copied_code(q: Ref) -> Nothing needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
-    sync.note_seen(need_me()?, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["otp"] }])?
+priv fn copied_code(q: Ref) -> Nothing needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    sync.note_seen(vault.load()?, need_me()?, [sync.Seen { entry: q.id.clone(), at: vault.now(), how: "owner", fields: ["otp"] }])?
     Nothing {}
 }
 

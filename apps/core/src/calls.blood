@@ -10,22 +10,15 @@ priv fn read<T: std.Json>(input: str) -> T fails { vault.Problem } {
 
 priv fn encode<T: std.Json>(reply: T) -> str { std.json.encode(reply) }
 
-/// Note that this device was told that it is out.
-priv const REMOVED: str = "removed"
-
 /// Answers a call that needs no files, with JSON.
-pub fn call(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem } {
+pub fn call(name: str, input: str) -> str needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem } {
     answer(name, input) catch {
-        sync.Trouble { message, status } => {
-            if sync.Trouble.is_removed(sync.Trouble { message: message.clone(), status }) { vault.Log.set_note(REMOVED, "1")? }
-            fail vault.Problem { message }
-        },
         crypto.Failure { message } => fail vault.Problem { message },
         vault.Problem { message } => fail vault.Problem { message },
     }
 }
 
-priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem, sync.Trouble, crypto.Failure } {
+priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock, std.sys.Random } fails { vault.Problem, crypto.Failure } {
     match name {
         "status" => encode(status()?),
         "forget" => encode(forget()?),
@@ -35,14 +28,11 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
         "phrase.check" => encode(check_phrase(read(input)?)?),
         "phrase.change" => encode(change_phrase(read(input)?)?),
         "vault.create" => encode(create(read(input)?)?),
-        "vault.recover" => encode(recover(read(input)?)?),
         "join.start" => encode(start_joining(read(input)?)?),
         "join.poll" => encode(poll_joining()?),
-        "join.open" => encode(open_join(read(input)?)?),
+        "join.link" => encode(new_link(read(input)?)?),
+        "join.waiting" => encode(guests()?),
         "join.approve" => encode(approve_join(read(input)?)?),
-        "sync" => encode(sync_now()?),
-        "hear" => encode(hear()?),
-        "wait" => encode(wait()?),
         "entries" => encode(entries()?),
         "entry.save" => encode(save_entry(read(input)?)?),
         "entry.read" => encode(read_entry(read(input)?)?),
@@ -73,21 +63,15 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
         "passkey.use" => encode(use_passkey(read(input)?)?),
         "passkey.allowed" => encode(may_use_passkey(read(input)?)),
         "requests" => encode(requests()?),
-        "request.open" => encode(open_request(read(input)?)?),
         "request.values" => encode(request_values(read(input)?)?),
         "request.answer" => encode(answer_request(read(input)?)?),
         "request.revoke" => encode(revoke_request(read(input)?)?),
         "devices" => encode(devices()?),
         "device.remove" => encode(remove_device(read(input)?)?),
-        "point.set" => encode(set_point(read(input)?)?),
-        "point.first" => encode(put_first(read(input)?)?),
-        "points.away" => encode(away()?),
-        "vault.set_up" => encode(set_up(read(input)?)?),
-        "servers" => encode(servers()?),
+        "relay.use" => encode(use_relay(read(input)?)?),
         "ask" => encode(ask(read(input)?)?),
         "ask.write" => encode(ask_write(read(input)?)?),
         "ask.vault" => encode(ask_vault()?),
-        "ask.take" => encode(take_answer(read(input)?)?),
         "ask.poll" => encode(poll_ask(read(input)?)?),
         "ask.vault.poll" => encode(poll_vault(read(input)?)?),
         "pin.lock" => encode(lock_with_pin(read(input)?)?),
@@ -100,18 +84,19 @@ priv fn answer(name: str, input: str) -> str needs { crypto.Crypto, sync.Wire, v
 priv struct Download { priv id: str, priv file: str, priv key: str }
 
 /// The content of a file, for the extension: it has no folder, and has the file's key from `entry.read` or an approval.
-pub fn download(input: str) -> Vec<u8> needs { crypto.Crypto, sync.Wire, vault.Log } fails { vault.Problem } {
+/// None while the file is on its way from another device.
+pub fn download(input: str) -> Option<Vec<u8>> needs { crypto.Crypto, sync.Blobs, vault.Log } fails { vault.Problem } {
     let q = read<Download>(input)?
     let s = vault.load()?
-    sync.download(s, need_me()?, q.id, q.file, vault.unbase64(q.key)?) catch {
-        sync.Trouble { message, .. } => fail vault.Problem { message },
-        vault.Problem { message } => fail vault.Problem { message },
-    }
+    let note: Option<sync.FileNote> = match s.entries.get_view(q.id) { .Some(e) => sync.file_note(e, "file:${q.file}"), .None => .None }
+    let .Some(about) = note else { fail vault.problem("It does not exist") }
+    let is_here = sync.Blobs.has(about.blob)?
+    peers.want_file(about.blob, !is_here)?
+    if is_here { .Some(sync.read_file_with(s, q.id, q.file, vault.unbase64(q.key)?)?) } else { .None }
 }
 
 priv fn need_me() -> vault.Me needs { vault.Log } fails { vault.Problem } {
-    let found = sync.me() catch { t => fail vault.Problem { message: t.message } }
-    let .Some(me) = found else { fail vault.problem("This device is not in a vault") }
+    let .Some(me) = sync.me()? else { fail vault.problem("This device is not in a vault") }
     me
 }
 

@@ -1,0 +1,39 @@
+/// Requests and files, in the browser's database.
+namespace extension
+
+@derive(std.Json)
+priv struct Paper { priv kind: str, priv id: str = "", priv at: i64 = 0, priv text: str = "" }
+
+@derive(std.Json)
+priv struct Some { priv kind: str, priv start: str, priv before: i64, priv limit: u64 }
+
+@derive(Copy, std.Json)
+priv struct After { priv rev: u64, priv limit: u64 }
+
+pub layer Desk: sync.Desk needs { Browser } {
+    fn put(kind: str, id: str, at: i64, text: str) fails { vault.Problem } { let _ = say("desk.put", std.json.encode(Paper { kind: kind.clone(), id: id.clone(), at, text: text.clone() }))? }
+    fn get(kind: str, id: str) -> Option<str> fails { vault.Problem } { ask<Option<str>>("desk.get", std.json.encode(Paper { kind: kind.clone(), id: id.clone() }))? }
+    fn all(kind: str) -> Vec<str> fails { vault.Problem } { ask<Vec<str>>("desk.all", std.json.encode(Paper { kind: kind.clone() }))? }
+    fn some(kind: str, start: str, before: i64, limit: u64) -> Vec<str> fails { vault.Problem } {
+        // More than any time, and still a whole number in JavaScript.
+        ask<Vec<str>>("desk.some", std.json.encode(Some { kind: kind.clone(), start: start.clone(), before: std.num.min(before, 9_000_000_000_000_000), limit }))?
+    }
+    fn remove(kind: str, id: str) fails { vault.Problem } { let _ = say("desk.remove", std.json.encode(Paper { kind: kind.clone(), id: id.clone() }))? }
+    fn remove_before(kind: str, at: i64) fails { vault.Problem } { let _ = say("desk.sweep", std.json.encode(Paper { kind: kind.clone(), at }))? }
+    fn changed(rev: u64, limit: u64) -> Vec<sync.Letter> fails { vault.Problem } { ask<Vec<sync.Letter>>("desk.changed", std.json.encode(After { rev, limit }))? }
+}
+
+/// Only files that the owner opens here, until they were opened.
+pub layer Blobs: sync.Blobs needs { Browser } {
+    fn has(id: str) -> bool fails { vault.Problem } { ask<bool>("blob.has", std.json.encode(id))? }
+    fn get(id: str) -> Option<Vec<u8>> fails { vault.Problem } {
+        let raw = ask_bytes("blob.get", std.bytes.of_str(std.json.encode(id)))?
+        if raw.len() < 2 { .None } else { .Some(raw.slice(1, raw.len())) }
+    }
+    /// Its name, which is 64 letters, and then its bytes.
+    fn put(id: str, bytes: [u8]) fails { vault.Problem } {
+        let out = std.bytes.of_str(id)
+        for b in bytes { out.push(b) }
+        let _ = ask_bytes("blob.put", out)?
+    }
+}

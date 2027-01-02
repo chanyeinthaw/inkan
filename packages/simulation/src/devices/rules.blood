@@ -1,4 +1,4 @@
-/// What has to hold when all devices could sync again.
+/// What has to hold for a device's vault.
 namespace simulation.devices
 
 /// What a device shows, as text to compare with another's.
@@ -16,60 +16,14 @@ pub fn picture(s: vault.State) -> str {
     }
     for d in s.devices.values() { lines.push("${short(d.id)} ${d.name}: ${d.is_approver} ${d.is_removed}") }
     lines.push("newer ${s.has_newer}")
-    lines.push("points ${std.text.join([std.text.join(p.urls(), " or ") for p in s.points()], " ")}, phrase ${std.enc.hex_str(s.owners[s.epoch()].box)[0..8]}, erased ${s.erased.len()}")
+    lines.push("relay ${if s.relay is .Some(r) { r.room[0..4].clone() } else { "none" }}, phrase ${std.enc.hex_str(s.owners[s.epoch()].box)[0..8]}, erased ${s.erased.len()}")
     lines.sort()
     std.text.join(lines, "\n")
 }
 
-/// Syncs everyone without faults, and checks what they then have.
-pub fn settle(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, Net, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    for i in [0u64, 3, 0, 3] { if !w.people[i].url.is_empty() { let _ = act_on(mut w, .Power { who: i, is_off: false }, folder)? } }
-    // Long enough that each asks all meeting points.
-    for round in 0..(2 * sync.ROUND + 4) {
-        if round == 2 || round == sync.ROUND { heal(mut w, folder)? }
-        for i in 0..w.people.len() {
-            if w.people[i].is_removed { continue }
-            let done = act_on(mut w, .Sync { who: i, fault: .None, at: 0 }, folder)?
-            if done != "ok: syncs" { fail simulation.broken("every device can sync in the end", "${w.people[i].name}: $done") }
-        }
-    }
-    for i in 0..w.people.len() { if !w.people[i].is_removed && is_cut_off(w, i, folder)? { w.people[i].is_removed = true } }
-    let first: Option<str> = .None
-    for i in 0..w.people.len() {
-        if w.people[i].is_removed { continue }
-        try {
-            provide { host.Sqlite("$folder/${w.people[i].name}.db", false), db.Log } {
-                let s = vault.load()?
-                let mine = picture(s)
-                if first is .Some(other) && other != mine { fail simulation.broken("all devices show the same", "${w.people[i].name} has\n$mine\nand another\n$other") }
-                first = .Some(mine)
-                let missing: Vec<str> = [d.clone() for d in s.behind() if w.people.any({ p => p.device == d && !p.is_removed })]
-                if !missing.is_empty() { fail simulation.broken("every device says that it has the phrase", "${w.people[i].name} misses ${sync.behind(s).len()}") }
-                for d in s.cannot("carry") { if w.people.any({ p => p.device == d && !p.is_removed }) { fail simulation.broken("every device says what it can do", "${w.people[i].name} does not know it of ${short(d)}") } }
-                for id in w.later.keys_view() {
-                    if !s.known.contains(id) && !w.people[w.later.get_cloned(id) ?? 0].is_removed { fail simulation.broken("what a newer version wrote is kept", "${w.people[i].name} misses ${short(id)}") }
-                }
-                check(mut w, i, s)?
-            }
-        } catch {
-            vault.Problem { message } => fail simulation.broken("every device can read what it has", "${w.people[i].name}: $message"),
-            sync.Trouble { message, .. } => fail simulation.broken("every device can read what it has", "${w.people[i].name}: $message"),
-            simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail },
-            _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open"),
-        }
-    }
-}
-
-/// Whether all meeting points that a device knows were removed while it was away. It has to join again.
-priv fn is_cut_off(w: World, who: u64, folder: str) -> bool needs { host.Ffi } fails { simulation.Broken } {
-    provide { host.Sqlite("$folder/${w.people[who].name}.db", false), db.Log } {
-        vault.load()?.points().all({ p => w.people.any({ o => o.device == p.device && o.is_removed }) })
-    } catch { _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }
-}
-
 /// The owner does again what one phrase said while the other one that was made apart counts: who was removed, and that an
 /// approver's phrase goes on top.
-pub fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys.Clock } fails { simulation.Broken } {
+pub fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto } fails { simulation.Broken } {
     for i in [1u64, 2] {
         if w.people[i].is_removed { continue }
         for d in 0..w.people.len() {
@@ -79,7 +33,6 @@ pub fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys.
                 let .Some(me) = sync.me()? else { continue }
                 if s.devices.get_view(w.people[d].device) is .Some(x) && !x.is_removed {
                     let keys = w.current_keys(i, mut s, me)?
-                    for m in w.people { if !m.url.is_empty() && !m.is_removed && s.point(m.device).is_none() { s.set_point(keys, m.device, m.at)? } }
                     s.remove_device(keys, w.people[d].device)?
                 }
             } } catch { vault.Problem { message } => fail simulation.broken("a device can be removed again", message), _ => fail simulation.broken("nothing fails unexpectedly", "The database does not open") }
@@ -91,7 +44,7 @@ pub fn heal(mut w: World, folder: str) needs { host.Ffi, crypto.Crypto, std.sys.
     }
 }
 
-pub fn check(mut w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem, sync.Trouble } {
+pub fn check(mut w: World, who: u64, s: vault.State) needs { crypto.Crypto, vault.Log } fails { simulation.Broken, vault.Problem } {
     let p = w.people[who].clone()
     // What a device erased before it was removed may never have reached the others.
     for entry in w.erased.keys_view().to_vec() {
