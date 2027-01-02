@@ -707,13 +707,15 @@ priv fn opened(s: vault.State, keys: vault.Keys, entry: str, field: str) -> Vec<
 /// Waits for changes at a meeting point and fetches them, until the app ends.
 pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Log, sync.Wire, std.sys.Clock, std.tasks.Tasks } {
     let news: u64 = 0
-    let pause: i64 = 5
+    // A connection also ends when the Mac sleeps or changes its network, so the first try after that comes at once, and
+    // only when that fails too is the server unreachable.
+    let pause: i64 = 1
     loop {
         if std.tasks.scope_cancelled() { return }
-        let heard = try { Option.Some(follow_once(d, news, pause > 5)?) } catch {
+        let heard = try { Option.Some(follow_once(d, news, pause > 1)?) } catch {
             sync.Trouble { message, status } => {
                 let t = sync.Trouble { message, status }
-                if t.is_removed() { tell(d, .Removed) } else if t.is_offline() { tell(d, .Online { is_online: false }) }
+                if t.is_removed() { tell(d, .Removed) } else if t.is_offline() && pause > 1 { tell(d, .Online { is_online: false }) }
                 Option<u64>.None
             },
             vault.Problem { .. } => Option<u64>.None,
@@ -722,11 +724,11 @@ pub fn follow(d: std.sync.Channel<News>) needs { Native, crypto.Crypto, vault.Lo
             // 0 says that there is no vault yet.
             if n == 0 { std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return } }
             news = n
-            pause = 5
+            pause = 1
             continue
         }
         std.tasks.sleep(std.time.seconds(pause)) catch { std.tasks.Cancelled {} => return }
-        pause = std.num.min(pause * 2, 60)
+        pause = if pause == 1 { 5 } else { std.num.min(pause * 2, 60) }
     }
 }
 

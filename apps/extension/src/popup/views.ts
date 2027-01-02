@@ -49,7 +49,7 @@ const mark = (h: H, isBig = false) =>
     .class('mark', isBig && 'big')
     .children(SEAL.shapes.map(shape => h.path.attrs(shape)))
 
-/** What this browser still has to send, or that it is offline. Nothing while all is well, as on the iPhone. */
+/** What this browser still has to send, or that no server answers. Nothing while all is well, as on the iPhone. */
 const standing = (h: H, view: View) => {
   const count = view.entries.filter(entry => entry.is_unsent).length
   if (!view.is_offline) return null
@@ -57,7 +57,7 @@ const standing = (h: H, view: View) => {
     .attrs({ role: 'status' })
     .class('standing')
     .children(
-      h.span.class('grow').children('Offline'),
+      h.span.class('grow').children('No server'),
       count === 0 ? null : h.span.children(`${count} to send`),
     )
 }
@@ -1200,7 +1200,7 @@ const settingsView = (h: H, model: Model, view: View) => {
           .on('click', Message.Asked({ what: { ask: 'sync', page: '' } }))
           .children(
             h.span.children('Sync now'),
-            h.span.class('v').children(view.is_offline ? 'Offline' : 'Synced'),
+            h.span.class('v').children(view.is_offline ? 'No server' : 'Synced'),
           ),
         view.has_newer ? h.div.class('line').children(h.span.children('Update Inkan')) : null,
       ),

@@ -452,9 +452,8 @@ export const makeHub = Effect.gen(function* () {
     if (isListening || status.stage !== 'ready') return Effect.void
     isListening = true
     return listening.pipe(
-      Effect.tapError(() => setOffline(true)),
       Effect.ignore,
-      // The network may be back at the next try. What this browser wrote meanwhile goes first.
+      // A connection also ends when the computer sleeps, so the sync says whether the server is there. What this browser wrote meanwhile goes first.
       Effect.andThen(Effect.sleep('5 seconds')),
       Effect.andThen(sync.pipe(Effect.ignore)),
       Effect.andThen(lookAtRequest),

@@ -135,6 +135,8 @@ final class Vault {
     func follow() async {
         defer { progress = nil }
         var hasCaughtUp = false
+        /// A connection also ends when the iPhone sleeps or changes its network, so the first try after that comes at once.
+        var hasFailed = false
         while !Task.isCancelled {
             if status?.stage == .ready {
                 if !hasCaughtUp {
@@ -147,12 +149,12 @@ final class Vault {
                 await refreshRequests()
                 do {
                     try await hear()
-                    isOffline = false
+                    (isOffline, hasFailed) = (false, false)
                 } catch {
-                    isOffline = true
                     // What was written while the connection was gone goes first.
                     hasCaughtUp = false
-                    try? await Task.sleep(for: .seconds(5))
+                    try? await Task.sleep(for: .seconds(hasFailed ? 5 : 1))
+                    hasFailed = true
                 }
                 await refresh()
             } else { try? await Task.sleep(for: .seconds(1)) }
