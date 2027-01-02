@@ -169,8 +169,11 @@ pub fn Backup.compare(b: Backup, s: vault.State) -> Return {
     for e in b.state.entries.values() {
         if e.is_trashed() { continue }
         let .Some(now) = s.entries.get_view(e.id) else {
-            // It may have come back before, as a new entry, which the backup does not have.
-            if !s.entries.values().any({ x => !x.is_trashed() && !b.state.entries.contains(x.id) && is_alike(x, e) }) { out.gone.push(e.id.clone()) }
+            // It may have come back before, as a new entry, which the backup does not have. When fewer came back than were
+            // erased, nobody can tell which, and one too many is better than one too few.
+            let erased = [x.id.clone() for x in b.state.entries.values() if !x.is_trashed() && !s.entries.contains(x.id) && is_alike(x, e)].len()
+            let back = [x.id.clone() for x in s.entries.values() if !x.is_trashed() && !b.state.entries.contains(x.id) && is_alike(x, e)].len()
+            if back < erased { out.gone.push(e.id.clone()) }
             continue
         }
         if now.is_trashed() { out.gone.push(e.id.clone()); continue }
