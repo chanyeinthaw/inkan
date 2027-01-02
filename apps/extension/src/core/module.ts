@@ -27,14 +27,16 @@ const json = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
 
 const readText = json(Schema.String)
 const readIds = json(Schema.Array(Schema.String))
-const readRows = json(
-  Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      text: Schema.String,
-      sig: Schema.String,
-    }),
-  ),
+const Rows = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    text: Schema.String,
+    sig: Schema.String,
+  }),
+)
+const readRows = json(Rows)
+const readSwap = json(
+  Schema.Struct({ gone: Schema.Array(Schema.String), rows: Rows, forget: Schema.String }),
 )
 const readNote = json(Schema.Struct({ key: Schema.String, value: Schema.String }))
 const readOpening = json(
@@ -76,7 +78,7 @@ const services = new Map<string, (input: string) => Promise<unknown>>([
   ['log.last', () => database.last()],
   ['log.unsent', () => database.unsent()],
   ['log.put', input => database.put(readRows(input))],
-  ['log.remove', input => database.remove(readIds(input))],
+  ['log.swap', input => database.swap(readSwap(input))],
   ['log.settle', input => database.settle(readIds(input))],
   ['note.get', input => database.note(readText(input))],
   ['note.set', input => database.setNote(readNote(input))],

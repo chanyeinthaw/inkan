@@ -42,7 +42,8 @@ priv fn State.write(mut s: State, id: str, by: str, secret: [u8], body: Body, ow
     let item = Item { id: id.clone(), vault, by: by.clone(), epoch, phrase, own: own.clone(), body: body.clone() }
     let signed = sign(secret, "item", item)?
     if !(body is .Genesis { .. }) { check_rules(s, item, false) catch { why => fail refused(why) } }
-    Log.put([Row { place: 0, id: id.clone(), signed }])?
+    let gone: Vec<str> = if body is .Erase { entry } { items_of(entry)? } else { [] }
+    Log.swap(gone, [Row { place: 0, id: id.clone(), signed }], false)?
     s.apply(item)
 }
 
@@ -245,7 +246,7 @@ priv fn State.heads(s: State, entry: str, field: str) -> Vec<str> {
     match e.fields.get_view(field) { .Some(f) => f.heads.clone(), .None => [] }
 }
 
-/// So that an item always fits into one exchange.
+/// The most that one field holds.
 pub const MAX_TEXT: u64 = 1_048_576
 
 /// What someone writes into a field: `text`, and for an encrypted field what may be read beside it.
@@ -266,6 +267,8 @@ pub fn State.seal(s: State, id: str, entry: str, t: Text) -> Value needs { crypt
         value.sealed = base64(crypto.Crypto.seal(key, padded(t.text), context)?)
         value.locks.push(Lock { to: owner, box: base64(crypto.Crypto.lock(s.owners[s.epoch()].box, key, context)?) })
         let allowed = match s.entries.get_view(entry) { .Some(e) => e.allowed_devices(), .None => [] }
+        // Only the owner signs in with a passkey.
+        if t.field.starts_with(PASSKEY) { allowed = [] }
         for device in allowed {
             if s.devices.get_view(device) is .Some(d) && !d.is_removed {
                 value.locks.push(Lock { to: device.clone(), box: base64(crypto.Crypto.lock(d.box, key, context)?) })
@@ -326,7 +329,6 @@ pub fn State.restore(mut s: State, me: Me, entry: str, field: str, version: str)
 /// Removes an entry and its history for good, on every device.
 pub fn State.erase(mut s: State, me: Me, entry: str) needs { crypto.Crypto, Log } fails { Problem } {
     s.write_mine(me, .Erase { entry: entry.clone() })?
-    Log.remove(items_of(entry)?)?
 }
 
 /// Says how agents may read an entry. Devices that may read it by themselves get the keys of what it holds now.
@@ -344,7 +346,7 @@ priv fn State.grant_devices(mut s: State, me: Me, keys: Keys, e: Entry, devices:
         for name in e.fields.keys() {
             let .Some(f) = e.fields.get_view(name) else { continue }
             let .Some(v) = f.current() else { continue }
-            if v.value.sealed.is_empty() || s.device_lock(name, v, device).is_some() { continue }
+            if v.value.sealed.is_empty() || name.starts_with(PASSKEY) || s.device_lock(name, v, device).is_some() { continue }
             let key = s.field_key(keys, entry, name, v)?
             let lock = crypto.Crypto.lock(d.box, key, s.context(entry, name, v)) catch { x => fail broken(x) }
             s.write_mine(me, .Grant { change: v.origin.clone(), field: name.clone(), device: device.clone(), lock: base64(lock) })?

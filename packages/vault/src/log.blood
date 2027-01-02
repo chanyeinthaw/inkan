@@ -18,7 +18,9 @@ pub service Log {
     fn put(rows: Vec<Row>) fails { Problem }
     /// Remembers that another device has these items.
     fn settle(ids: Vec<str>) fails { Problem }
-    fn remove(ids: Vec<str>) fails { Problem }
+    /// Takes items out and adds others, all or nothing. What it adds gets places that no item had before. `is_renewed` also
+    /// forgets this log's id, for when places of others do not hold anymore.
+    fn swap(gone: Vec<str>, rows: Vec<Row>, is_renewed: bool) fails { Problem }
     /// Small things to remember beside the log.
     fn note(key: str) -> Option<str> fails { Problem }
     fn set_note(key: str, value: str) fails { Problem }
@@ -37,6 +39,14 @@ pub fn load() -> State needs { Log } fails { Problem } {
     s
 }
 
+/// For checking a whole log again. What a `Restore` brings back can have come again after it: see `settles`.
+pub fn restores_last(rows: Vec<Row>) -> Vec<Row> fails { Problem } {
+    let (out, late) = (Vec.new<Row>(), Vec.new<Row>())
+    for row in rows { if read_item(row.signed.text)?.body is .Restore { .. } { late.push(row.clone()) } else { out.push(row.clone()) } }
+    for row in late { out.push(row.clone()) }
+    out
+}
+
 /// The entry whose versions an item holds, or empty.
 pub fn entry_of(item: Item) -> str {
     match item.body { .Add { .. } => item.id.clone(), .Set { entry, .. } | .Restore { entry, .. } => entry.clone(), _ => "" }
@@ -50,7 +60,7 @@ pub fn items_of(entry: str) -> Vec<str> needs { Log } fails { Problem } {
 }
 
 /// Note of this log's id. Another device counts in this log's places, and starts over when the id changes.
-priv const LOG_ID: str = "log id"
+pub const LOG_ID: str = "log id"
 
 pub fn log_id() -> str needs { crypto.Crypto, Log } fails { Problem } {
     let known = Log.note(LOG_ID)? ?? ""
@@ -78,8 +88,7 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
             if s.settles(signed, is_vouched)? {
                 Log.put(rows)?
                 rows = []
-                Log.remove([id.clone()])?
-                Log.put([Row { place: 0, id, signed: signed.clone() }])?
+                Log.swap([id.clone()], [Row { place: 0, id, signed: signed.clone() }], false)?
                 s = load()?
                 out.has_changed = true
             }
@@ -103,8 +112,9 @@ pub fn State.take(mut s: State, items: Vec<Signed>, is_vouched: bool) -> Taken n
     // Of an erased entry nothing is kept.
     let kept: Vec<Row> = []
     for row in rows { if !s.erased.contains(entry_of(read_item(row.signed.text)?)) { kept.push(row.clone()) } }
-    Log.put(kept)?
-    for entry in erased { Log.remove(items_of(entry)?)? }
+    let gone: Vec<str> = []
+    for entry in erased { for id in items_of(entry)? { gone.push(id.clone()) } }
+    Log.swap(gone, kept, false)?
     out
 }
 
@@ -135,25 +145,24 @@ pub fn State.drop_strays(mut s: State, me: Me, refused: Vec<str>) -> bool needs 
         if s.devices.get_view(item.by) is .Some(author) && author.is_removed { gone.push(id.clone()) }
     }
     if gone.is_empty() { return false }
-    Log.remove(gone)?
-    s = recheck()?
+    s = recheck(gone, [])?
     true
 }
 
-/// Checks the log again after some of it went, and forgets what built on that or does not count anymore.
-priv fn recheck() -> State needs { crypto.Crypto, Log } fails { Problem } {
+/// Takes items out and adds others, and forgets what built on those or does not count anymore.
+priv fn recheck(gone: Vec<str>, added: Vec<Row>) -> State needs { crypto.Crypto, Log } fails { Problem } {
     let fresh = State.new()
-    let strays: Vec<str> = []
-    for row in Log.rows()? {
+    let out = gone.clone()
+    let rows = [r.clone() for r in Log.rows()? if !gone.contains(r.id)]
+    for row in added { rows.push(row.clone()) }
+    for row in restores_last(rows)? {
         let .Ok(item) = (try fresh.check(row.signed, true)) else {
-            strays.push(row.id.clone())
+            out.push(row.id.clone())
             continue
         }
         fresh.apply(item)
     }
-    Log.remove(strays)?
-    // What others counted in this log does not hold anymore.
-    Log.set_note(LOG_ID, "")?
+    Log.swap(out, [r.clone() for r in added if !out.contains(r.id)], true)?
     fresh
 }
 
@@ -163,9 +172,8 @@ priv fn State.renew_log(mut s: State, signed: Signed, change: Item) needs { cryp
     s.apply(change)
     let gone: Vec<str> = []
     for x in s.owned { if s.is_ended(x.1, x.0) { gone.push(x.0.clone()) } }
-    Log.put([Row { place: 0, id: change.id.clone(), signed: signed.clone() }])?
-    if gone.is_empty() { return }
-    Log.remove(gone)?
+    let row = Row { place: 0, id: change.id.clone(), signed: signed.clone() }
+    if gone.is_empty() { return Log.put([row])? }
     // What was by a device that is out now goes too.
-    s = recheck()?
+    s = recheck(gone, [row])?
 }

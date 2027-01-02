@@ -19,8 +19,14 @@ export async function put(more: ReadonlyArray<Row>) {
 export async function settle(ids: ReadonlyArray<string>) {
   all = all.map(kept => (ids.includes(kept.id) ? { ...kept, settled: true } : kept))
 }
-export async function remove(ids: ReadonlyArray<string>) {
-  all = all.filter(({ id }) => !ids.includes(id))
+export async function swap({
+  gone,
+  rows: more,
+  forget,
+}: Readonly<{ gone: ReadonlyArray<string>; rows: ReadonlyArray<Row>; forget: string }>) {
+  all = all.filter(({ id }) => !gone.includes(id))
+  await put(more)
+  notes.delete(forget)
 }
 export const note = async (key: string) => notes.get(key)
 export async function setNote({ key, value }: { key: string; value: string }) {

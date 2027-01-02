@@ -6,7 +6,7 @@ namespace peers
 /// Something to send through the relay.
 pub struct Out { pub to: str, pub data: Vec<u8> }
 
-/// How many items and letters go at once, and how many bytes of them, which has to fit into a relay's frame.
+/// How many items and letters go at once, and about how many bytes of them.
 priv const PAGE: u64 = 500
 priv const GIVE_BYTES: u64 = 600 * 1024
 priv const PART_BYTES: u64 = 768 * 1024
@@ -203,7 +203,7 @@ pub fn Peer.hear(mut p: Peer, from: str, data: [u8]) -> Vec<Out> needs { crypto.
         return out
     }
     // Nothing of the others is a part of a conversation, which then still has to begin.
-    if data[0] != SHARE && data[0] != AGAIN && data[0] != SEALED {
+    if data[0] != SHARE && data[0] != AGAIN && data[0] != SEALED && data[0] != MORE {
         if data[0] == WHO && p.joining.is_none() { show_self(p, d, mut out)? }
         for o in p.look()? { out.push(o.clone()) }
         return out
@@ -212,9 +212,9 @@ pub fn Peer.hear(mut p: Peer, from: str, data: [u8]) -> Vec<Out> needs { crypto.
     match data[0] {
         SHARE => p.take_share(mut l, d, data, mut out)?,
         AGAIN => if p.begins(from) { p.give_share(mut l, d, [], mut out)? },
-        SEALED => if is_ready(l.pair) {
+        SEALED | MORE => if is_ready(l.pair) {
             match try open_sealed(mut l.pair, from, p.me.device, data) {
-                .Ok(plain) => p.take_words(mut l, d, plain, mut out)?,
+                .Ok(plain) => if plain is .Some(whole) { p.take_words(mut l, d, whole, mut out)? },
                 // Something was lost, repeated or changed on the way.
                 .Err(_) => p.begin_again(mut l, d, mut out)?,
             }
@@ -265,7 +265,7 @@ priv fn Peer.take_share(mut p: Peer, mut l: Talk, d: Other, frame: [u8], mut out
 }
 
 priv fn say(p: Peer, mut l: Talk, to: str, w: Words, mut out: Vec<Out>, bytes: [u8] = []) needs { crypto.Crypto } fails { vault.Problem } {
-    out.push(Out { to: to.clone(), data: seal(mut l.pair, p.me.device, to, pack(w, bytes))? })
+    for data in seal(mut l.pair, p.me.device, to, pack(w, bytes))? { out.push(Out { to: to.clone(), data: data.clone() }) }
 }
 
 // ---- What others say ----
@@ -475,7 +475,10 @@ priv fn Peer.give(mut p: Peer, mut l: Talk, d: Other, mut out: Vec<Out>) needs {
 }
 
 /// Tells two items apart that have the same id.
-priv fn mark_of(s: vault.Signed) -> str { s.sig[0..std.num.min(s.sig.len(), 32)].clone() }
+priv fn mark_of(s: vault.Signed) -> str {
+    let sig = std.bytes.of_str(s.sig)
+    std.text.from_utf8_lossy(sig[0..std.num.min(sig.len(), 32)])
+}
 
 /// The items of a page that a device does not know, up to where the page goes, and whether there are more.
 priv fn page_of(rows: Vec<vault.Row>, mut l: Talk) -> (Vec<vault.Signed>, u64, bool) {

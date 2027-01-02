@@ -312,7 +312,6 @@ priv fn do_job(d: std.sync.Channel<News>, folders: Folders, job: Job) needs { ho
         .Erase { id } => {
             let s = vault.load()?
             s.erase(need_me()?, id)?
-            vault.Log.remove(vault.items_of(id)?)?
             wrote(d, s)?
         },
         .SaveAccess { form } => {

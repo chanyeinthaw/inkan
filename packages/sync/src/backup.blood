@@ -132,7 +132,8 @@ pub fn Backup.part(b: Backup, number: u64) -> Vec<u8> needs { crypto.Crypto } fa
 }
 
 pub fn Backup.take(mut b: Backup, items: Vec<vault.Signed>) needs { crypto.Crypto } fails { vault.Problem } {
-    for signed in items {
+    for row in vault.restores_last([vault.Row { place: 0, id: "", signed: x.clone() } for x in items])? {
+        let signed = row.signed
         let item = b.state.check(signed, true) catch { why => fail vault.problem("The backup is damaged: $why") }
         b.state.apply(item)
         b.rows.push(vault.Row { place: 0, id: item.id.clone(), signed: signed.clone() })

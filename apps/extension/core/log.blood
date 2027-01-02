@@ -6,11 +6,16 @@ namespace extension
 priv struct Kept { priv place: u64 = 0, priv id: str, priv text: str, priv sig: str }
 
 @derive(std.Json)
+priv struct Swap { priv gone: Vec<str>, priv rows: Vec<Kept>, priv forget: str }
+
+@derive(std.Json)
 priv struct Note { priv key: str, priv value: str }
 
 priv fn rows_of(kept: Vec<Kept>) -> Vec<vault.Row> {
     [vault.Row { place: k.place, id: k.id.clone(), signed: vault.Signed { text: k.text.clone(), sig: k.sig.clone() } } for k in kept]
 }
+
+priv fn new_rows(rows: Vec<vault.Row>) -> Vec<Kept> { [Kept { id: r.id.clone(), text: r.signed.text.clone(), sig: r.signed.sig.clone() } for r in rows] }
 
 priv fn all_rows() -> Vec<vault.Row> needs { Browser } fails { vault.Problem } { rows_of(ask<Vec<Kept>>("log.rows", "null")?) }
 
@@ -30,10 +35,12 @@ pub layer Log: vault.Log needs { Browser } {
         found.slice(0, std.num.min(limit, found.len()))
     }
     fn put(rows: Vec<vault.Row>) fails { vault.Problem } {
-        let _ = say("log.put", std.json.encode([Kept { id: r.id.clone(), text: r.signed.text.clone(), sig: r.signed.sig.clone() } for r in rows]))?
+        let _ = say("log.put", std.json.encode(new_rows(rows)))?
     }
     fn settle(ids: Vec<str>) fails { vault.Problem } { let _ = say("log.settle", std.json.encode(ids))? }
-    fn remove(ids: Vec<str>) fails { vault.Problem } { let _ = say("log.remove", std.json.encode(ids))? }
+    fn swap(gone: Vec<str>, rows: Vec<vault.Row>, is_renewed: bool) fails { vault.Problem } {
+        let _ = say("log.swap", std.json.encode(Swap { gone: gone.clone(), rows: new_rows(rows), forget: if is_renewed { vault.LOG_ID } else { "" } }))?
+    }
     fn note(key: str) -> Option<str> fails { vault.Problem } { ask<Option<str>>("note.get", std.json.encode(key))? }
     fn set_note(key: str, value: str) fails { vault.Problem } { let _ = say("note.set", std.json.encode(Note { key: key.clone(), value: value.clone() }))? }
 }

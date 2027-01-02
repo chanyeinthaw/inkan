@@ -55,10 +55,17 @@ pub layer Log: vault.Log needs { sql.Db } {
             }?
         } catch { e => fail unable(e) }
     }
-    fn remove(ids: Vec<str>) fails { vault.Problem } {
+    fn swap(gone: Vec<str>, rows: Vec<vault.Row>, is_renewed: bool) fails { vault.Problem } {
         try {
-            sql.tx { tx =>
-                for id in ids { let _ = tx.exec(sql"delete from log where id=$id")? }
+            sql.tx_write { tx =>
+                // SQLite would give the place of the last one again once it is out.
+                let last = tx.scalar<i64>(sql"select coalesce(max(place),0) from log")?
+                for id in gone { let _ = tx.exec(sql"delete from log where id=$id")? }
+                for i in 0..rows.len() {
+                    let r = rows[i]
+                    let _ = tx.exec(sql"insert into log(place,id,text,sig) values(${last + 1 + i.to_i64()},${r.id},${r.signed.text},${r.signed.sig}) on conflict(id) do nothing")?
+                }
+                if is_renewed { let _ = tx.exec(sql"delete from notes where key=${vault.LOG_ID}")? }
                 ()
             }?
         } catch { e => fail unable(e) }

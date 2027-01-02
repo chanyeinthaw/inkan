@@ -205,6 +205,7 @@ The first byte of what goes through the relay says what it is:
 | --- | --- |
 | `1` | A share |
 | `2` | `seal(key, words, "<from>\|<to>\|<number>")`. Each side numbers what it seals from 0, so nothing can be left out or repeated |
+| `8` | The same with `\|more` at the end of the header: a piece of words that are too long for one frame. The next frame goes on, and the words end with a `2` |
 | `3` | Begin again, which anyone can say |
 | `4`, `5` | Joining, see below |
 | `6`, `7` | Asks a device that is not known here who it is, and its answer: the items that let it in |

@@ -838,6 +838,17 @@ try {
     assert.equal((await allowed(['insert', 'many/more'], 'v')).told?.title, 'Add 1 entry')
   })
 
+  await step('a value of 1 MB reaches the others, and so does a request to change it', async () => {
+    const [first, second] = ['a'.repeat(1_000_000), 'b'.repeat(1_000_000)]
+    const added = await inkan('silicon', ['insert', 'big/one'], { input: first })
+    assert.equal(added.code, 0, added.err)
+    await all()
+    assert.equal(await readOn(phone, keys, 'big/one'), first)
+    await allowed(['insert', 'big/one'], second)
+    await all()
+    assert.equal(await readOn(phone, keys, 'big/one'), second)
+  })
+
   await step('the trash, older versions and files work from the command line', async () => {
     const back = await allowed(['trash', 'restore', 'demo/old'])
     assert.match(back.err, /demo\/old is back/)

@@ -52,14 +52,17 @@ const open = () => {
 
 let database: Promise<IDBDatabase> | undefined
 
-/** Runs `work` in one transaction, which ends with all of its changes or none. */
+type Name = 'log' | 'notes' | 'desk' | 'blobs'
+
+/** Runs `work` in one transaction, which ends with all of its changes or none. `others` are more stores that it uses. */
 async function within<T>(
-  name: 'log' | 'notes' | 'desk' | 'blobs',
+  name: Name,
   mode: IDBTransactionMode,
   work: (store: IDBObjectStore) => Promise<T>,
+  others: ReadonlyArray<Name> = [],
 ): Promise<T> {
   database ??= open()
-  const transaction = (await database).transaction(name, mode)
+  const transaction = (await database).transaction([name, ...others], mode)
   const ended = new Promise<void>((resolve, reject) => {
     transaction.addEventListener('complete', () => resolve())
     transaction.addEventListener('abort', () =>
@@ -88,14 +91,17 @@ export const last = () =>
 
 export const unsent = async () => (await rows()).filter(kept => !kept.settled)
 
+const add = (store: IDBObjectStore, added: ReadonlyArray<Row>) =>
+  Promise.all(
+    added.map(async ({ id, text, sig }) => {
+      if (!(await find(store, id))) await done(store.add({ id, text, sig, settled: false }))
+    }),
+  )
+
 /** Adds the rows that are not there. */
 export const put = (added: ReadonlyArray<Row>) =>
   within('log', 'readwrite', async store => {
-    await Promise.all(
-      added.map(async ({ id, text, sig }) => {
-        if (!(await find(store, id))) await done(store.add({ id, text, sig, settled: false }))
-      }),
-    )
+    await add(store, added)
   })
 
 export const settle = (ids: ReadonlyArray<string>) =>
@@ -108,15 +114,27 @@ export const settle = (ids: ReadonlyArray<string>) =>
     )
   })
 
-export const remove = (ids: ReadonlyArray<string>) =>
-  within('log', 'readwrite', async store => {
-    await Promise.all(
-      ids.map(async id => {
-        const place = await done(store.index('id').getKey(id))
-        if (place !== undefined) await done(store.delete(place))
-      }),
-    )
-  })
+/** Takes rows out and adds others, which get places that none had before. `forget` is a note to drop, or empty. */
+export const swap = ({
+  gone,
+  rows: added,
+  forget,
+}: Readonly<{ gone: ReadonlyArray<string>; rows: ReadonlyArray<Row>; forget: string }>) =>
+  within(
+    'log',
+    'readwrite',
+    async store => {
+      await Promise.all(
+        gone.map(async id => {
+          const place = await done(store.index('id').getKey(id))
+          if (place !== undefined) await done(store.delete(place))
+        }),
+      )
+      await add(store, added)
+      if (forget) await done(store.transaction.objectStore('notes').delete(forget))
+    },
+    ['notes'],
+  )
 
 export const note = async (key: string): Promise<string | undefined> => {
   const found: Note | undefined = await within('notes', 'readonly', store => done(store.get(key)))

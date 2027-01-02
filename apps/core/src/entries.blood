@@ -124,7 +124,6 @@ priv fn set_trashed(q: Ref, is_trashed: bool) -> Nothing needs { crypto.Crypto, 
 priv fn erase_entry(q: Ref) -> Nothing needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
     let s = vault.load()?
     s.erase(need_me()?, q.id)?
-    vault.Log.remove(vault.items_of(q.id)?)?
     Nothing {}
 }
 
