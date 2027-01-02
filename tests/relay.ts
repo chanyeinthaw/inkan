@@ -70,7 +70,9 @@ async function claim(token: string, vault: string, replaces = false) {
     headers: { authorization: `Bearer ${token}`, origin: url, 'content-type': 'application/json' },
     body: JSON.stringify({ vault: createHash('sha256').update(vault).digest('hex'), replaces }),
   })
-  return reply.ok ? ((await reply.json()) as { room: string; key: string }) : reply.status
+  if (!reply.ok) return reply.status
+  const got: { room: string; key: string } = await reply.json()
+  return got
 }
 
 async function newRoom(user = newId(), vault = newId()) {
@@ -245,10 +247,7 @@ try {
     assert.equal(await claim(tokenOf(user), other), 409)
     const second = await claim(tokenOf(user), other, true)
     assert(typeof second === 'object' && second.room !== first.room)
-    assert.deepEqual(
-      await Promise.all([a.closed, device(first.room, a.id).closed]),
-      [4001, 4001],
-    )
+    assert.deepEqual(await Promise.all([a.closed, device(first.room, a.id).closed]), [4001, 4001])
     await device(second.room, a.id).next('there')
   })
 

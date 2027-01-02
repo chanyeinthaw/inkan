@@ -57,7 +57,7 @@ struct DevicesPage: View {
             Card {
                 ForEach(vault.devices.sorted { $0.isThis && !$1.isThis }) { device in
                     Button { opened = device } label: {
-                        DeviceRow(name: device.isThis ? "\(device.name) · This iPhone" : device.name, note: note(device), kind: device.kind) { if relay != nil, device.through == nil { OnlineMark(device: device) } }
+                        DeviceRow(name: device.name, note: note(device), kind: device.kind) { if relay != nil, device.through == nil { OnlineMark(device: device) } }
                     }
                     .buttonStyle(.plain)
                 }
@@ -98,7 +98,7 @@ struct DevicesPage: View {
 
     private func note(_ device: Device) -> String {
         if let host = vault.devices.first(where: { $0.id == device.through }) { return "Through \(host.name)" }
-        return device.isApprover ? "Approves" : ""
+        return [device.isThis ? "This iPhone" : "", device.isApprover ? "Approves" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 

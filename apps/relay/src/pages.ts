@@ -45,7 +45,8 @@ export const invitePage = page(
 export const makeConnectPage = Effect.gen(function* () {
   const clerk = yield* clerkUrlOf
   const key = yield* clerkKeyOf
-  const robots = 'https://challenges.cloudflare.com'
+  // Where Clerk finds out whether a robot signs up. It uses other ports too.
+  const robots = 'https://challenges.cloudflare.com https://*.protect.clerk.com'
   return page(
     'Connect Inkan',
     `<h1 id="title">Connect Your Devices</h1>
@@ -56,6 +57,6 @@ export const makeConnectPage = Effect.gen(function* () {
 <p id="problem" role="alert"></p>
 <script src="${clerk}/npm/@clerk/clerk-js@6/dist/clerk.browser.js" data-clerk-publishable-key="${key}" crossorigin="anonymous"></script>
 <script>(${connect})()</script>`,
-    ` ${clerk} ${robots}; connect-src 'self' ${clerk}; frame-src ${robots}; img-src data: https://img.clerk.com; worker-src blob:`,
+    ` ${clerk} ${robots}; connect-src 'self' ${clerk} https://*.protect.clerk.com:*; frame-src ${robots}; img-src data: https://img.clerk.com; worker-src blob:`,
   )
 })

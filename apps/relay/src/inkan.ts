@@ -17,7 +17,12 @@ const Claim = Schema.Struct({
 
 export default Cloudflare.Worker(
   'Inkan',
-  { main: import.meta.url, compatibility: { date: '2026-11-01' } },
+  {
+    main: import.meta.url,
+    compatibility: { date: '2026-11-01' },
+    domain: 'relay.inkan.satslab.xyz',
+    workersDev: false,
+  },
   Effect.gen(function* () {
     const accounts = yield* Account
     const door = yield* makeDoor
