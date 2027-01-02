@@ -33,7 +33,7 @@ priv fn living(s: vault.State) -> u64 {
 
 /// Writes a new file at `path`. It never replaces one.
 pub fn save_backup(s: vault.State, me: vault.Me, path: str) -> Saved needs { Blobs, crypto.Crypto, vault.Log, Wire, std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
-    for p in s.points() { fetch_files(s, me, p.url)? }
+    for p in s.points() { if fetch_files(s, me, p.url)? { break } }
     let key = crypto.Crypto.random(32) catch { e => fail crypto_problem(e) }
     let box = crypto.Crypto.lock(s.owners[s.epoch()].box, key, std.bytes.of_str("backup")) catch { e => fail crypto_problem(e) }
     let head = BackupHead { inkan_backup: BACKUP, at: vault.now(), box: vault.base64(box) }

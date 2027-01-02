@@ -180,14 +180,19 @@ priv fn page(q: host.Request) -> host.Answer {
     refuse(404, "There is nothing here")
 }
 
-/// How long it waits for news at another meeting point, before it also sends what is new here. That one sends its own
-/// news too, unless it cannot reach this machine.
-priv const HEAR_MS: u64 = 15_000
+/// How long it waits for news at another meeting point while it still misses a file, which says nothing when it comes.
+priv const FILE_WAIT_MS: u64 = 15_000
 priv const PAUSE_MS: i64 = 30_000
+/// How often it looks whether there is something here to send.
+priv const LOOK_MS: i64 = 2_000
 
-/// Keeps this machine and the other meeting points alike: one task for each of them.
+/// Keeps this machine and the other meeting points alike, with two tasks for each of them: one hears of what is new
+/// there, and the other sends what is new here. That one may not reach this machine.
 priv fn follow_all(c: Setting) needs { logs.Log, crypto.Crypto, sync.Blobs, std.sys.Clock, std.sys.Fs, host.Ffi, host.Server, sync.Wire, std.sys.Stdio, std.tasks.Tasks } {
-    let _ = all { follow(c, 0), follow(c, 1), follow(c, 2), follow(c, 3), follow(c, 4) }
+    let _ = all {
+        follow(c, 0), follow(c, 1), follow(c, 2), follow(c, 3), follow(c, 4),
+        send(c, 0), send(c, 1), send(c, 2), send(c, 3), send(c, 4)
+    }
 }
 
 /// Follows the meeting point with number `i` among the others.
@@ -202,13 +207,14 @@ priv fn follow(c: Setting, i: u64) needs { logs.Log, crypto.Crypto, sync.Blobs, 
             provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log, db.Desk } {
                 let s = vault.load()?
                 if sync.me()? is .Some(me) && others(s, me).get_cloned(i) is .Some(to) {
-                    if meet(c, mut s, me, to)? { host.Server.wake("news") }
+                    let met = meet(mut s, me, to)?
+                    if met.has_changed { host.Server.wake("news") }
                     if !c.url.is_empty() && (said_to != to || said_at + sync.SERVING_MS < vault.now()) {
                         sync.say_serving(me, to, c.url)?
                         said_at = vault.now()
                         said_to = to.clone()
                     }
-                    news = sync.hear_from(me, to, news, HEAR_MS)?
+                    news = sync.hear_from(me, to, news, if met.has_files { sync.HOLD_MS } else { FILE_WAIT_MS })?
                     pause = 0
                 }
                 if i == 0 { sync.sweep_files(s, "${c.dir}/blobs")? }
@@ -222,6 +228,37 @@ priv fn follow(c: Setting, i: u64) needs { logs.Log, crypto.Crypto, sync.Blobs, 
     }
 }
 
+/// Sends the meeting point with number `i` among the others what is new here.
+priv fn send(c: Setting, i: u64) needs { logs.Log, crypto.Crypto, sync.Blobs, std.sys.Clock, host.Ffi, host.Server, sync.Wire, std.sys.Stdio, std.tasks.Tasks } {
+    loop {
+        try {
+            provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log, db.Desk } {
+                let (last, to) = (0u64, "")
+                loop {
+                    let pause = LOOK_MS
+                    // Only then can the other meeting points be others.
+                    if vault.Log.last()? != last {
+                        last = vault.Log.last()?
+                        to = if sync.me()? is .Some(me) { others(vault.load()?, me).get_cloned(i) ?? "" } else { "" }
+                    }
+                    if !to.is_empty() && sync.has_news_for(to)? {
+                        let s = vault.load()?
+                        if sync.me()? is .Some(me) && meet(mut s, me, to)?.has_changed { host.Server.wake("news") }
+                        // What the other one refuses waits for something else to come first.
+                        if sync.has_news_for(to)? { pause = PAUSE_MS }
+                    }
+                    std.tasks.sleep(std.time.millis(pause)) catch { std.tasks.Cancelled { .. } => return }
+                }
+            }
+        } catch {
+            sync.Trouble { message, status } => if status != 0 { warn("Cannot send to a meeting point: $message") },
+            vault.Problem { message } => warn(message),
+            e => warn("The database does not work: $e"),
+        }
+        std.tasks.sleep(std.time.millis(PAUSE_MS)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}
+
 /// The addresses of the meeting points but this machine's own. One that changes its address has two.
 priv fn others(s: vault.State, me: vault.Me) -> Vec<str> {
     let out: Vec<str> = []
@@ -229,11 +266,13 @@ priv fn others(s: vault.State, me: vault.Me) -> Vec<str> {
     out
 }
 
+@derive(Copy)
+priv struct Met { priv has_changed: bool, priv has_files: bool }
+
 /// Brings this machine and a meeting point to the same, with the files.
-priv fn meet(c: Setting, mut s: vault.State, me: vault.Me, to: str) -> bool needs { crypto.Crypto, sync.Blobs, sync.Desk, sync.Wire, vault.Log, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
+priv fn meet(mut s: vault.State, me: vault.Me, to: str) -> Met needs { crypto.Crypto, sync.Blobs, sync.Desk, sync.Wire, vault.Log, std.sys.Clock } fails { sync.Trouble, vault.Problem } {
     let has_changed = sync.meet(mut s, me, to)?
-    sync.fetch_files(s, me, to)?
-    has_changed
+    Met { has_changed, has_files: sync.fetch_files(s, me, to)? }
 }
 
 /// Before it answers anyone, it learns what happened while it was off.
@@ -243,7 +282,7 @@ priv fn catch_up(c: Setting) needs { logs.Log, crypto.Crypto, sync.Blobs, host.F
             let s = vault.load()?
             let .Some(me) = sync.me()? else { return }
             for to in others(s, me) {
-                let met: Option<bool> = try meet(c, mut s, me, to)
+                let met: Option<Met> = try meet(mut s, me, to)
                 if met.is_some() { return }
             }
         }
@@ -274,6 +313,8 @@ priv fn serve(move given: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, 
         catch_up(c)
         let port = host.Server.start(c.listen) catch { e => fail failure(e.message) }
         announce("Listening on ${c.listen.split(":")[0]}:$port")
+        say_here(c, here_url(c.listen, port))?
+        defer { say_here(c, "") catch { Failure { message } => warn(message) } }
         race {
             host.Server.run() catch { e => fail failure(e.message) },
             run_host(c, who)?,
@@ -283,6 +324,13 @@ priv fn serve(move given: Setting) needs { logs.Log, crypto.Crypto, fetch.Http, 
             wait_for_end()?,
         }
     }
+}
+
+/// Where commands on this machine reach the server, or empty when it only listens for others.
+priv fn here_url(listen: str, port: i64) -> str { match listen.split(":")[0] { "127.0.0.1" | "localhost" | "0.0.0.0" => "http://127.0.0.1:$port", _ => "" } }
+
+priv fn say_here(c: Setting, url: str) needs { host.Ffi } fails { Failure } {
+    provide { host.Sqlite("${c.dir}/inkan.db", false), db.Log } { sync.say_here(url)? } catch { sync.Trouble { message, .. } => fail failure(message), e => fail failure("The database does not open: $e") }
 }
 
 /// Until someone stops the program, or what runs beside it ends. That does not wake a wait for a signal, so it looks

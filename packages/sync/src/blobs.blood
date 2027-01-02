@@ -109,12 +109,15 @@ priv fn sent_note(blob: str) -> str { "sent $blob" }
 pub struct BlobList { pub blobs: Vec<str> }
 
 /// Fetches the files that this machine does not have from the meeting point at `url`, so that each has all of them.
-pub fn fetch_files(s: vault.State, me: vault.Me, url: str) needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { vault.Problem } {
+/// Answers whether it has: a device sends a file after the item that names it.
+pub fn fetch_files(s: vault.State, me: vault.Me, url: str) -> bool needs { Blobs, crypto.Crypto, vault.Log, Wire } fails { vault.Problem } {
+    let has_all = true
     for blob in blobs_of(s) {
         if Blobs.get(blob)?.is_some() { continue }
-        let bytes = call_url(me, url, "file.get", id_body(blob), FILE_MS) catch { Trouble { .. } => continue }
-        if blob_id(bytes)? == blob { Blobs.put(blob, bytes)? }
+        let bytes = call_url(me, url, "file.get", id_body(blob), FILE_MS) catch { Trouble { .. } => { has_all = false; continue } }
+        if blob_id(bytes)? == blob { Blobs.put(blob, bytes)? } else { has_all = false }
     }
+    has_all
 }
 
 priv fn id_body(id: str) -> Vec<u8> { std.bytes.of_str(std.json.encode(Id { id: id.clone() })) }

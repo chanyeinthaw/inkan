@@ -24,6 +24,12 @@ pub fn meet(mut s: vault.State, me: vault.Me, url: str) -> bool needs { crypto.C
     fail endless()
 }
 
+/// Whether there is something here that the meeting point at `url` did not get.
+pub fn has_news_for(url: str) -> bool needs { crypto.Crypto, Desk, vault.Log } fails { Trouble } {
+    let c = cursor(url)?
+    try { vault.Log.last()? > c.sent || !Desk.changed(c.mail_sent, 1)?.is_empty() } catch { e => fail trouble(e) }
+}
+
 /// Waits up to `ms` for news from the meeting point at `url`, which `meet` then takes.
 pub fn hear_from(me: vault.Me, url: str, news: u64, ms: u64) -> u64 needs { crypto.Crypto, vault.Log, Wire } fails { Trouble } { listen_at(me, url, true, news, ms)?.news }
 

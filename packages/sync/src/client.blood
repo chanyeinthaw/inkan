@@ -84,11 +84,24 @@ priv const SKIPS: u64 = 10
 
 priv fn skips(url: str) -> u64 needs { vault.Log } fails { Trouble } { std.text.parse_u64(note("down $url")?) ?? 0 }
 
-/// The addresses in the owner's order, and after them those that did not answer lately. One from before a change comes
-/// right after the new one.
+/// Note of where the server on this machine listens. Its commands have the same log, so they need nobody between them.
+priv const HERE: str = "here"
+
+/// Has commands on this machine call its own server directly, at `url`. Empty when it does not run.
+pub fn say_here(url: str) needs { vault.Log } fails { Trouble } { set_note(HERE, url)? }
+
+/// This machine as a meeting point, or none while its server does not run.
+priv fn own_point(s: vault.State) -> Option<vault.Point> needs { vault.Log } fails { Trouble } {
+    if note(HERE)?.is_empty() { return .None }
+    match me()? { .Some(mine) => s.point(mine.device), .None => .None }
+}
+
+/// The server on this machine, then the addresses in the owner's order, and after them those that did not answer lately.
+/// One from before a change comes right after the new one.
 priv fn points_to_try(s: vault.State) -> Vec<str> needs { vault.Log } fails { Trouble } {
     let out: Vec<str> = []
     let down: Vec<str> = []
+    if own_point(s)?.is_some() { out.push(note(HERE)?) }
     for p in s.points() {
         for url in p.urls() {
             let left = skips(url)?
@@ -114,9 +127,10 @@ priv fn answered(url: str) needs { vault.Log } fails { Trouble } {
     if note("point")? != url { set_note("point", url)? }
 }
 
-/// The address that this device used last.
+/// The address that this device used last, as others reach it.
 pub fn point_now(s: vault.State) -> str needs { vault.Log } fails { Trouble } {
     let used = note("point")?
+    if !used.is_empty() && used == note(HERE)? && own_point(s)? is .Some(p) { return p.url.clone() }
     let all = s.points()
     if all.any({ p => p.urls().contains(used) }) { used } else if all.is_empty() { "" } else { all[0].url.clone() }
 }
