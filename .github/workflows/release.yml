@@ -103,3 +103,8 @@ jobs:
           if [[ "$version" == *-latest.* ]]; then flags=(--prerelease --latest=false); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}" SHA256SUMS "${files[@]}"
+
+  marketing:
+    needs: publish
+    uses: ./.github/workflows/marketing.yml
+    secrets: inherit

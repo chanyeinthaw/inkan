@@ -2,7 +2,11 @@
 /** Where to get each part of Inkan. The links are those of the newest release when the site is built. */
 const repo = 'chanyeinthaw/inkan'
 type Release = Readonly<{ html_url: string; assets: ReadonlyArray<{ name: string; browser_download_url: string }> }>
-const reply = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`)
+// GitHub answers few requests without a token from an address that many share, as its own runners do.
+const token = process.env.GITHUB_TOKEN
+const reply = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, {
+  headers: token ? { authorization: `Bearer ${token}` } : {},
+})
 if (!reply.ok) throw new Error(`GitHub does not list the releases: ${reply.status}`)
 const [release]: ReadonlyArray<Release> = await reply.json()
 const link = (part: string) => {
