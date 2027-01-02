@@ -22,6 +22,8 @@ priv enum Words {
     /// when it is not there.
     Ask { blob: str, at: u64 }
     Part { blob: str, at: u64, size: u64 }
+    /// Lets a device into the relay that counts, which the owner chose before this one was in the vault.
+    Enter { way: Way, key: str }
 }
 
 /// `length of the words (4) || words as JSON || bytes`

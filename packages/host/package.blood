@@ -12,6 +12,7 @@ Package {
         Dep { name: "imports", caps: [.Random] }
         Dep { name: "logs", caps: [.Clock, .Fs] }
         Dep { name: "health" }
+        Dep { name: "relay" }
         Dep { name: "sync" }
     ]
     ffi: Ffi {

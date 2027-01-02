@@ -1,0 +1,24 @@
+/// `relay.Lines`, done by `native/src/relay.rs`.
+namespace host
+
+pub layer Lines: relay.Lines needs { Ffi, logs.Log, std.sys.Poll } {
+    fn open(line: u64, url: str, room: str, device: str, pass: str) {
+        let started = try take_reply(Ffi.line_open(line, std.bytes.of_str("$url/v1/$room/$device"), std.bytes.of_str("${relay.PROTOCOL}, $pass")))
+        if started is .Err(e) { logs.Log.warn("Cannot connect to $url: ${e.message}") }
+    }
+    fn send(line: u64, data: [u8]) { Ffi.line_send(line, data) }
+    fn end(line: u64) { Ffi.line_end(line) }
+    fn next(ms: u64) -> relay.Event {
+        let raw = try { wait_job(take_reply(Ffi.line_next(ms))?)? } catch { Failure { message, .. } => { logs.Log.warn(message); return .Quiet } }
+        if raw.len() < 9 { return .Quiet }
+        let r = std.bytes.Reader.new(raw.slice(1, 9))
+        let line = r.u64_le() ?? 0
+        match raw[0] {
+            1 => .Opened { line },
+            2 => .Frame { line, data: raw.slice(9, raw.len()) },
+            3 => .Ended { line, why: if raw.len() == 13 { u32_at(raw, 9) } else { 0u32 } },
+            _ => .Poked,
+        }
+    }
+    fn poke() { Ffi.line_poke() }
+}

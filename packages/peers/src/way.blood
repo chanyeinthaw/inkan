@@ -5,21 +5,82 @@ namespace peers
 @derive(Eq, std.Json)
 pub struct Way { pub url: str, pub room: str, pub device: str, pub pass: str }
 
+/// Notes of this device's way, of those from before while others may still be there, and of the room's key.
 priv const WAY: str = "way"
+priv const OLD_WAYS: str = "old ways"
+priv const ROOM: str = "room"
 
-/// This device's way, or none while it has no relay.
-pub fn way() -> Option<Way> needs { vault.Log } fails { vault.Problem } {
-    let text = vault.Log.note(WAY)? ?? ""
-    if text.is_empty() { .None } else { .Some(vault.read<Way>(text)?) }
+priv fn kept<T: std.Json>(key: str) -> Option<T> needs { vault.Log } fails { vault.Problem } {
+    let text = vault.Log.note(key)? ?? ""
+    if text.is_empty() { .None } else { .Some(vault.read<T>(text)?) }
 }
 
-pub fn set_way(w: Option<Way>) needs { vault.Log } fails { vault.Problem } { vault.Log.set_note(WAY, match w { .Some(x) => std.json.encode(x), .None => "" })? }
+priv fn keep<T: std.Json>(key: str, value: Option<T>) needs { vault.Log } fails { vault.Problem } { vault.Log.set_note(key, match value { .Some(x) => std.json.encode(x), .None => "" })? }
 
-/// A relay's room and its key, which makes passes. Approvers have it, behind Touch ID or Face ID.
+/// This device's way, or none while it has no relay.
+pub fn way() -> Option<Way> needs { vault.Log } fails { vault.Problem } { kept<Way>(WAY)? }
+
+/// A relay's room and its key, which makes passes. Only approvers have it.
 @derive(Eq, std.Json)
 pub struct Room { pub url: str, pub room: str, pub key: str }
 
 pub fn Room.way_for(r: Room, device: str) -> Way fails { vault.Problem } { Way { url: r.url.clone(), room: r.room.clone(), device: device.clone(), pass: relay.pass_of(vault.unbase64(r.key)?, device) } }
+
+/// The room of this vault's relay, on an approver.
+pub fn room() -> Option<Room> needs { vault.Log } fails { vault.Problem } { kept<Room>(ROOM)? }
+
+/// What lets a device into a room. `key` is the room's, for an approver alone.
+@derive(std.Json)
+priv struct Entrance { priv pass: str, @std.Json(omit_empty) priv key: str = "" }
+
+/// Note of the way that an approver gave to this device alone, because the owner chose the relay before it was in the vault.
+priv const GIVEN: str = "given way"
+
+@derive(std.Json)
+priv struct Given { priv way: Way, priv key: str }
+
+/// The way for a device that the newest `Relay` item leaves out. Only an approver can make it.
+priv fn missing_way(s: vault.State, device: str) -> Option<Given> needs { vault.Log } fails { vault.Problem } {
+    let .Some(r) = s.relay.clone() else { return .None }
+    if r.ways.any({ l => l.to == device }) { return .None }
+    let .Some(k) = room()? else { return .None }
+    if k.room != r.room || k.url != r.url { return .None }
+    let is_approver = s.devices.get_view(device) is .Some(d) && d.is_approver
+    .Some(Given { way: k.way_for(device)?, key: if is_approver { k.key.clone() } else { "" } })
+}
+
+/// Has all devices of the vault use a relay, and this one too.
+pub fn use_relay(mut s: vault.State, keys: vault.Keys, r: Room) needs { crypto.Crypto, vault.Log, std.sys.Clock } fails { vault.Problem } {
+    let ways: Vec<(str, str)> = []
+    for d in s.devices.values() {
+        if d.is_removed { continue }
+        ways.push((d.id.clone(), std.json.encode(Entrance { pass: r.way_for(d.id)?.pass, key: if d.is_approver { r.key.clone() } else { "" } })))
+    }
+    s.set_relay(keys, r.url, r.room, ways)?
+}
+
+/// Takes the way that the owner chose last. Answers whether it is another than before. Those from before stay too, until
+/// all others were seen on the new one.
+priv fn follow(s: vault.State, me: vault.Me) -> bool needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let .Some(r) = s.relay.clone() else { return false }
+    let mine = way()?
+    if mine is .Some(w) && w.room == r.room && w.url == r.url { return false }
+    let e = Entrance { pass: "" }
+    if r.way_of(me)? is .Some(text) { e = vault.read<Entrance>(text)? } else if kept<Given>(GIVEN)? is .Some(g) && g.way.room == r.room && g.way.url == r.url { e = Entrance { pass: g.way.pass.clone(), key: g.key.clone() } } else { return false }
+    let old: Vec<Way> = if mine is .Some(w) { [w.clone()] } else { [] }
+    for w in kept<Vec<Way>>(OLD_WAYS)? ?? [] { old.push(w.clone()) }
+    old.retain { w => w.room != r.room || w.url != r.url }
+    keep<Vec<Way>>(OLD_WAYS, if old.is_empty() { .None } else { .Some(old) })?
+    keep<Way>(WAY, .Some(Way { url: r.url.clone(), room: r.room.clone(), device: me.device.clone(), pass: e.pass.clone() }))?
+    if !e.key.is_empty() { keep<Room>(ROOM, .Some(Room { url: r.url.clone(), room: r.room.clone(), key: e.key.clone() }))? }
+    vault.Log.set_note(MOVED, "")?
+    true
+}
+
+/// Note of the devices that were seen on the new relay.
+priv const MOVED: str = "moved"
+
+priv fn moved() -> Vec<str> needs { vault.Log } fails { vault.Problem } { [id.clone() for id in (vault.Log.note(MOVED)? ?? "").split(" ") if !id.is_empty()] }
 
 /// `<relay>/i/<room>/<device>#<pass>.<secret>`. The relay never sees what follows the `#`. Without a secret it is for a device
 /// that is in the vault already and only lacks a way.

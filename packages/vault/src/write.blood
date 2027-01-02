@@ -95,7 +95,7 @@ pub fn State.add_device(mut s: State, keys: Keys, who: Introduction, is_approver
 pub fn State.remove_device(mut s: State, keys: Keys, device: str) needs { crypto.Crypto, Log } fails { Problem } {
     let out: Vec<str> = [device.clone()]
     if s.devices.get_view(device) is .Some(d) && d.kind == "mac" && s.twin(device) is .Some(server) { out.push(server) }
-    if s.points().all({ p => out.contains(p.device) }) { fail problem("Add another meeting point first") }
+    if !s.points().is_empty() && s.points().all({ p => out.contains(p.device) }) { fail problem("Add another meeting point first") }
     for id in out { s.write_owner(keys, .Remove { device: id.clone() })? }
 }
 
@@ -139,6 +139,29 @@ pub fn State.put_first(mut s: State, keys: Keys, device: str) needs { crypto.Cry
 priv fn State.say_point(mut s: State, keys: Keys, device: str, url: str, rank: i64, is_on: bool, was: str) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
     let last = match s.places.get_view(device) { .Some(p) => p.at, .None => 0i64 }
     s.write_owner(keys, .Point { at: std.num.max(now(), last + 1), device: device.clone(), url: url.clone(), rank, is_on, was: was.clone() })?
+}
+
+/// Has all devices reach each other through a relay. `ways` are what lets each in, which only that device can read.
+pub fn State.set_relay(mut s: State, keys: Keys, url: str, room: str, ways: Vec<(str, str)>) needs { crypto.Crypto, Log, std.sys.Clock } fails { Problem } {
+    let locks: Vec<Lock> = []
+    for w in ways {
+        let .Some(d) = s.devices.get_view(w.0) else { continue }
+        locks.push(Lock { to: w.0.clone(), box: base64(crypto.Crypto.lock(d.box, std.bytes.of_str(w.1), way_context(room, w.0)) catch { e => fail broken(e) }) })
+    }
+    let last = match s.relay { .Some(r) => r.at, .None => 0i64 }
+    s.write_owner(keys, .Relay { at: std.num.max(now(), last + 1), url: url.clone(), room: room.clone(), ways: locks })?
+}
+
+priv fn way_context(room: str, device: str) -> Vec<u8> { std.bytes.of_str("way|$room|$device") }
+
+/// What lets this device into the relay's room, or none when the owner let it in after that.
+pub fn Relay.way_of(r: Relay, me: Me) -> Option<str> needs { crypto.Crypto } fails { Problem } {
+    for l in r.ways {
+        if l.to != me.device { continue }
+        let (box, lock) = (unbase64(me.box)?, unbase64(l.box)?)
+        return .Some(std.text.from_utf8_lossy(crypto.Crypto.unlock(box, lock, way_context(r.room, me.device)) catch { e => fail broken(e) }))
+    }
+    .None
 }
 
 /// An approver's own keys, which no phrase changes. `given` are those, or a phrase's, which it had before them.

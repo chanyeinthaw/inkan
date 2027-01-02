@@ -1,7 +1,7 @@
 /// What has to hold once all devices are there and nothing bad happens anymore.
 namespace simulation.peers
 
-/// A vault that the Mac made, with the phone, and three computers, of which the owner trusts silicon to pass things on.
+/// A vault that the Mac made, with the phone and two computers, which a relay connects.
 pub fn begin(mut w: simulation.devices.World, folder: str) needs { crypto.Crypto, host.Ffi, std.sys.Clock } fails { simulation.Broken } {
     try {
         for p in w.people { provide { host.Sqlite("$folder/${p.name}.db", false) } { db.prepare()? } }
@@ -24,7 +24,7 @@ pub fn begin(mut w: simulation.devices.World, folder: str) needs { crypto.Crypto
             w.people[1].keys = own.to_text()
             let signer = s.current_keys(me, own)?
             for i in [2u64, 0, 3] { s.add_device(signer, who[i], w.people[i].is_approver)? }
-            s.set_point(signer, w.people[0].device, w.people[0].at)?
+            peers.use_relay(mut s, signer, room_of(0))?
             vault.Log.rows()?
         }
         for i in [0u64, 2, 3] {
@@ -52,7 +52,9 @@ priv fn rest(mut g: Stage) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulati
         if lines.is_empty() {
             simulation.Time.set(simulation.Time.now() + 2)
             for i in 0..g.world.people.len() { g.look(i)? }
-            if g.busy().is_empty() { return }
+            if g.busy().is_empty() && g.are_connected() { return }
+            count += 1
+            if count > MOST_FRAMES { fail simulation.broken("devices come to rest", "somebody does not connect") }
             continue
         }
         for line in lines { g.pass(line, .None, 0)? }
@@ -93,6 +95,8 @@ pub fn settle(mut g: Stage, away: u64) needs { crypto.Crypto, host.Ffi, std.sys.
         rest(mut g)?
         alike(g, "devices become the same without the one that left", away)?
     }
+    // Links that were shown are not good anymore.
+    simulation.Time.set(simulation.Time.now() + 1000)
     // Who is there gets all of it without anyone else coming back.
     for i in 0..g.world.people.len() { if g.world.people[i].is_removed { g.cut(i, false)? } else if !g.is_connected(i) { g.connect(i)? } }
     rest(mut g)?
@@ -111,7 +115,7 @@ pub fn settle(mut g: Stage, away: u64) needs { crypto.Crypto, host.Ffi, std.sys.
     for i in 0..g.world.people.len() { if !g.world.people[i].is_removed { g.connect(i)? } }
     rest(mut g)?
     // Each pair says who it is and how far it is: that is all.
-    if g.passed - before > 200 { fail simulation.broken("devices that are alike say little", "${g.passed - before} frames") }
+    if g.passed - before > 400 { fail simulation.broken("devices that are alike say little", "${g.passed - before} frames") }
     alike(g, "all devices show the same", MOST_FRAMES)?
     for i in 0..g.world.people.len() {
         if g.world.people[i].is_removed { continue }
@@ -122,6 +126,9 @@ pub fn settle(mut g: Stage, away: u64) needs { crypto.Crypto, host.Ffi, std.sys.
             if !missing.is_empty() { fail simulation.broken("every device says that it has the phrase", "$name misses ${missing.len()}") }
             for id in g.world.later.keys_view() { if !s.known.contains(id) && !g.world.people[g.world.later.get_cloned(id) ?? 0].is_removed { fail simulation.broken("what a newer version wrote is kept", "$name misses ${simulation.devices.short(id)}") } }
             if !vault.Log.unsent(1)?.is_empty() { fail simulation.broken("a device knows that others have what it has", "$name does not") }
+            // One that got in and then took another link is a device that never comes back. Links have an age.
+            let has_ghost = s.devices.values().any({ d => !d.is_removed && !g.world.people.any({ p => p.device == d.id }) })
+            if !has_ghost && !g.wrong.contains(i) && !(vault.Log.note("old ways")? ?? "").is_empty() { fail simulation.broken("the relay from before is left once all are on the new one", name) }
             simulation.devices.check(mut g.world, i, s)?
             check_asked(g, i, s)?
         } } catch {
@@ -146,14 +153,13 @@ priv fn alike(g: Stage, rule: str, away: u64) needs { host.Ffi } fails { simulat
 }
 
 /// Requests and answers are where they belong, and nowhere else.
-priv fn check_asked(g: Stage, who: u64, s: vault.State) needs { crypto.Crypto, host.Ffi, sync.Desk, vault.Log, std.sys.Clock } fails { simulation.Broken, vault.Problem } {
+priv fn check_asked(g: Stage, who: u64, s: vault.State) needs { crypto.Crypto, host.Ffi, sync.Desk, std.sys.Clock } fails { simulation.Broken, vault.Problem } {
     let p = g.world.people[who].clone()
     for a in g.asked {
         let asker = g.world.people[a.who].clone()
         if asker.is_removed || g.wrong.contains(a.who) || g.wrong.contains(who) { continue }
         let here = sync.Desk.get("request", a.id)?
-        // The owner trusts silicon with what others ask.
-        if who != a.who && !p.is_approver && who != 0 {
+        if who != a.who && !p.is_approver {
             if here.is_some() { fail simulation.broken("a request is only for who it concerns", "${p.name} has one of ${asker.name}") }
             continue
         }

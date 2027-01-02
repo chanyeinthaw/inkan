@@ -43,6 +43,8 @@ pub enum Body {
     Point { at: i64, device: str, url: str, rank: i64, is_on: bool, @std.Json(omit_empty) was: str = "" }
     /// From before there were several. Its computers are points until a `Point` says otherwise.
     Primary { term: u64, device: str, url: str, standbys: Vec<Standby> }
+    /// The relay that devices reach each other through. `ways` holds for each device what lets it into `room`.
+    Relay { at: i64, url: str, room: str, ways: Vec<Lock> }
     Add { at: i64, fields: Vec<FirstValue> }
     Set { entry: str, field: str, at: i64, base: Vec<str>, value: Value }
     Restore { entry: str, field: str, at: i64, base: Vec<str>, version: str }

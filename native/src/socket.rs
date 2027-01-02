@@ -4,19 +4,15 @@
 //! A call is `[id: u32][head length: u32][head as JSON][body]`, and its answer `[id: u32][status: u32][body]`. Numbers
 //! are little endian, and answers come in any order.
 
-use crate::{ERR_NETWORK, ERR_TIMEOUT, Failure, Reply, job, reply, slice};
+use crate::relay::{Pulse, Watched, connect, now, offline};
+use crate::{ERR_TIMEOUT, Failure, Reply, job, reply, slice};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpStream, lookup_host};
+use std::time::Duration;
 use tokio::sync::{Mutex as Turn, Notify, mpsc, oneshot};
-use tokio::task::JoinSet;
 use tokio::time::{interval, sleep, timeout};
 use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -42,54 +38,6 @@ struct Call {
 struct Head<'a> {
     call: &'a str,
     token: &'a str,
-}
-
-/// The clock on the wall, which goes on while the computer sleeps, so that a link from before counts as quiet.
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-fn offline(message: impl Into<String>) -> Failure {
-    Failure::new(ERR_NETWORK, message)
-}
-
-/// When bytes last moved. What is written only counts while a message is on its way, because a dead link takes pings.
-#[derive(Default)]
-struct Pulse {
-    heard: AtomicU64,
-    is_sending: AtomicBool,
-}
-
-struct Watched {
-    stream: TcpStream,
-    pulse: Arc<Pulse>,
-}
-
-impl AsyncRead for Watched {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-        let before = buf.filled().len();
-        let done = Pin::new(&mut self.stream).poll_read(cx, buf);
-        if buf.filled().len() > before {
-            self.pulse.heard.store(now(), Relaxed);
-        }
-        done
-    }
-}
-
-impl AsyncWrite for Watched {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-        let done = Pin::new(&mut self.stream).poll_write(cx, buf);
-        if matches!(done, Poll::Ready(Ok(_))) && self.pulse.is_sending.load(Relaxed) {
-            self.pulse.heard.store(now(), Relaxed);
-        }
-        done
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
 }
 
 type Answers = HashMap<u32, oneshot::Sender<Bytes>>;
@@ -139,27 +87,6 @@ impl Drop for Asked {
 type Slot = Arc<Turn<Option<Arc<Link>>>>;
 
 static LINKS: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
-
-/// Tries the addresses of a host a moment apart, so that one that leads nowhere holds up nothing.
-async fn connect(host: &str, port: u16) -> Result<TcpStream, Failure> {
-    let found = lookup_host((host, port)).await.map_err(|e| offline(e.to_string()))?;
-    let mut tries = JoinSet::new();
-    for (i, address) in found.enumerate() {
-        tries.spawn(async move {
-            sleep(Duration::from_millis(250 * i as u64)).await;
-            TcpStream::connect(address).await
-        });
-    }
-    let mut last = offline("no address");
-    while let Some(done) = tries.join_next().await {
-        match done {
-            Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(e)) => last = offline(e.to_string()),
-            Err(e) => last = offline(e.to_string()),
-        }
-    }
-    Err(last)
-}
 
 async fn open(url: &str) -> Result<Arc<Link>, Failure> {
     let failed = |e: tokio_tungstenite::tungstenite::Error| offline(e.to_string());

@@ -14,6 +14,8 @@ pub enum Act {
     Answer { who: u64, at: u64, is_yes: bool }
     Invite { who: u64 }
     Admit { who: u64 }
+    /// The owner chooses another relay.
+    Switch { who: u64 }
 }
 
 pub fn choose(mut r: std.rand.Rng, g: Stage) -> Act {
@@ -21,7 +23,8 @@ pub fn choose(mut r: std.rand.Rng, g: Stage) -> Act {
     let who = r.below(n)
     // Once somebody asked, it is worth to answer, and sometimes twice.
     let asks: u64 = if g.asked.is_empty() { 1 } else { 16 }
-    match simulation.weighted(mut r, [30, 6, 3, 1, 2, 44, 8, asks, if g.has_link { 0 } else { 6 }, if g.has_joined { 0 } else { 6 }]) {
+    match simulation.weighted(mut r, [30, 6, 3, 1, 2, 44, 8, asks, if g.has_link { 0 } else { 6 }, if g.has_joined { 0 } else { 6 }, 1]) {
+        10 => .Switch { who: 1 + r.below(2) },
         8 => .Invite { who: 1 + r.below(2) },
         9 => .Admit { who: 1 + r.below(2) },
         0 => {
@@ -61,6 +64,7 @@ pub fn describe(a: Act, g: Stage) -> simulation.Move {
         .Ask { who, entry, field, is_write } => said(g, who, "asks to ${if is_write { "change" } else { "read" }} $field of ${simulation.devices.short(entry)}"),
         .Invite { who } => said(g, who, "shows a link, which the laptop takes"),
         .Admit { who } => said(g, who, "lets in who came with a link"),
+        .Switch { who } => said(g, who, "chooses another relay"),
         .Answer { who, is_yes, .. } => said(g, who, if is_yes { "approves a request" } else { "denies a request" }),
     }
 }
@@ -73,13 +77,13 @@ pub fn act_on(mut g: Stage, a: Act) -> str needs { crypto.Crypto, host.Ffi, std.
             if !g.has_joined && is_by(act, NEW) { return "ok: is out" }
             let done = simulation.devices.act_on(mut g.world, act, g.folder)?
             if act is .Skew { who, seconds } && (seconds > 80_000 || seconds < 0 - 80_000) { let _ = g.wrong.insert(who) }
-            if act is .Remove { who, device } && done.starts_with("ok: removes") { g.shut_out(who, g.world.people[device].device) }
             for i in 0..g.world.people.len() { g.look(i)? }
             done
         },
         .Connect { who } => if who == NEW && !g.has_link { "ok: has no link" } else { g.connect(who)?; "ok: connects" },
         .Invite { who } => if g.world.people[who].is_removed { "ok: is out" } else { g.invite(who)? },
         .Admit { who } => g.admit(who)?,
+        .Switch { who } => if g.world.people[who].is_removed { "ok: is out" } else { g.switch(who)? },
         .Cut { who, is_unseen } => { g.cut(who, is_unseen)?; "ok: is cut" },
         .Restart { who } => { g.restart(who)?; "ok: restarts" },
         .Look { who } => { g.look(who)?; "ok: looks" },

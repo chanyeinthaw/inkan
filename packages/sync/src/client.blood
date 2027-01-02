@@ -77,7 +77,7 @@ priv fn call_raw(s: vault.State, me: vault.Me, name: str, body: [u8], ms: u64) -
     fail first ?? nowhere()
 }
 
-priv fn nowhere() -> Trouble { Trouble { message: "This device is not in a vault" } }
+priv fn nowhere() -> Trouble { Trouble { message: "This device is not in a vault", status: 0 } }
 
 /// How many calls leave out a meeting point that did not answer, when there is another.
 priv const SKIPS: u64 = 10

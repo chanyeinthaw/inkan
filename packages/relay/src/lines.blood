@@ -1,0 +1,20 @@
+/// Connections to relays, however the program makes them.
+namespace relay
+
+/// What happens on them. `why` is a close code, the HTTP status with which the relay refused, or 0 when the network failed.
+pub enum Event { Opened { line: u64 }, Frame { line: u64, data: Vec<u8> }, Ended { line: u64, why: u32 }, Poked, Quiet }
+
+/// The name that a WebSocket asks for, and after it the device's pass, because a browser cannot send it in another way.
+pub const PROTOCOL: str = "inkan"
+
+pub shareable service Lines {
+    /// Starts to connect. The caller numbers its connections, and uses no number twice.
+    fn open(line: u64, url: str, room: str, device: str, pass: str)
+    fn send(line: u64, data: [u8])
+    /// Ends one without an event.
+    fn end(line: u64)
+    /// Waits for the next event, for `ms` at most.
+    fn next(ms: u64) -> Event
+    /// Has the one that waits look at once what there is to do.
+    fn poke()
+}

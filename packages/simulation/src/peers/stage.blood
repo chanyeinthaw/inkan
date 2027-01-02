@@ -4,8 +4,31 @@ namespace simulation.peers
 
 priv const KEY: str = "0123456789abcdef0123456789abcdef"
 
-/// A connection and what is on its way, in order. All of that is lost when it breaks.
-priv struct Line { priv conn: u64 = 0, priv up: Vec<Vec<u8>> = [], priv down: Vec<Vec<u8>> = [] }
+/// A connection and what is on its way, in order. All of that is lost when it breaks. `line` is its number for the device
+/// `who`, and `id` the one for the relay.
+priv struct Conn { priv who: u64, priv line: u64, priv id: u64, priv room: u64, priv up: Vec<Vec<u8>> = [], priv down: Vec<Vec<u8>> = [] }
+
+/// What a device wants of its connections.
+priv enum Order { Open { line: u64, room: u64, device: str, pass: str }, Send { line: u64, data: Vec<u8> }, End { line: u64 } }
+
+priv shareable service Orders {
+    fn add(o: Order)
+    fn take() -> Vec<Order>
+}
+
+priv layer Orders.Live: Orders {
+    let all: std.sync.Mutex<Vec<Order>> = std.sync.Mutex.new(Vec.new<Order>())
+    fn add(o: Order) { all.with { v => v.push(o.clone()) } }
+    fn take() -> Vec<Order> { all.with { v => std.mem.replace<Vec<Order>>(mut v, Vec.new<Order>()) } }
+}
+
+priv layer Lines: relay.Lines needs { Orders } {
+    fn open(line: u64, _url: str, room: str, device: str, pass: str) { Orders.add(.Open { line, room: (std.text.parse_u64(room[0..4]) ?? 1000) - 1000, device: device.clone(), pass: pass.clone() }) }
+    fn send(line: u64, data: [u8]) { Orders.add(.Send { line, data: data.to_vec() }) }
+    fn end(line: u64) { Orders.add(.End { line }) }
+    fn next(_ms: u64) -> relay.Event { .Quiet }
+    fn poke() {}
+}
 
 /// What an agent asked for, to compare what came of it.
 pub struct Asked { pub id: str, pub who: u64, pub entry: str, pub field: str, pub is_write: bool, pub pending: approval.Pending }
@@ -13,11 +36,14 @@ pub struct Asked { pub id: str, pub who: u64, pub entry: str, pub field: str, pu
 pub struct Stage {
     pub world: simulation.devices.World
     priv folder: str
-    priv room: relay.Room
-    priv lines: Vec<Line>
+    /// The relays that there are. The owner goes from one to the next.
+    priv rooms: Vec<relay.Room>
+    priv conns: Vec<Conn> = []
+    /// Who has a network.
+    priv online: Set<u64>
     /// The programs that run, by person. What they hold is gone when they end.
-    priv running: Map<u64, peers.Peer>
-    priv conns: u64 = 0
+    priv running: Map<u64, peers.Live>
+    priv last_id: u64 = 0
     pub asked: Vec<Asked> = []
     /// Devices whose clock was wrong by days. Requests have an age, so others do not keep theirs.
     pub wrong: Set<u64>
@@ -32,46 +58,44 @@ pub struct Stage {
 /// The one that joins.
 pub const NEW: u64 = 4
 
-priv fn the_room() -> peers.Room { peers.Room { url: "https://relay.example", room: "00000000000000000000000000000001", key: vault.base64(std.bytes.of_str(KEY)) } }
+/// The room of relay `i`, whose id says which it is.
+pub fn room_of(i: u64) -> peers.Room { peers.Room { url: "https://relay$i.example", room: "${1000 + i}0000000000000000000000000000", key: vault.base64(key_of(i)) } }
+
+priv fn key_of(i: u64) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str("$KEY$i")).to_vec() }
 
 /// What a bad relay does to the next frame between two devices.
 @derive(Copy, Eq, Show)
 pub enum Trick { None, Lose, Twice, Change, Swap, Again, Old }
 
 pub fn Stage.open(world: simulation.devices.World, folder: str) -> Stage {
-    Stage { world: world.clone(), folder: folder.clone(), room: relay.Room.open(std.bytes.of_str(KEY), 0, Set.new()), lines: [Line {} for _ in world.people], running: Map.new(), wrong: Set.new() }
+    Stage { world: world.clone(), folder: folder.clone(), rooms: [new_room(0)], online: Set.new(), running: Map.new(), wrong: Set.new() }
 }
+
+priv fn new_room(i: u64) -> relay.Room { relay.Room.open(key_of(i), 0, Set.new()) }
 
 priv fn now_ms() -> i64 needs { simulation.Time } { simulation.Time.now() * 1000 }
 
 priv fn Stage.name(g: Stage, who: u64) -> str { g.world.people[who].name.clone() }
 
-pub fn Stage.is_connected(g: Stage, who: u64) -> bool { g.lines[who].conn != 0 }
+pub fn Stage.is_connected(g: Stage, who: u64) -> bool { g.conns.any({ c => c.who == who }) }
 
-/// Has the program of a device do something with its database, and sends what comes of it.
-priv fn Stage.with_peer(mut g: Stage, who: u64, what: Event) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+/// Whether all who have a network reached their relay. One that waits for its next try did not.
+pub fn Stage.are_connected(g: Stage) -> bool { g.online.items_view().to_vec().all({ who => g.world.people[who].is_removed || (who == NEW && !g.has_link) || g.is_connected(who) }) }
+
+/// Has the program of a device take an event, and does what it wants of its connections.
+priv fn Stage.with_live(mut g: Stage, who: u64, e: relay.Event) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     simulation.Time.set_skew(g.world.people[who].skew)
-    defer simulation.Time.set_skew(0)
     let name = g.name(who)
     let known = g.running.remove(who)
-    let out: Vec<peers.Out> = []
-    try { provide { host.Sqlite("${g.folder}/$name.db", false), db.Log, db.Desk, sync.Folder("${g.folder}/$name.files") } {
-        let p = match known { .Some(p) => p, .None => {
+    let orders: Vec<Order> = []
+    try { provide { host.Sqlite("${g.folder}/$name.db", false), db.Log, db.Desk, sync.Folder("${g.folder}/$name.files"), Orders.Live, Lines } {
+        let l = match known { .Some(l) => l, .None => {
             let .Some(me) = sync.me()? else { fail vault.problem("$name does not know itself") }
-            peers.Peer.open(me, name != "laptop")?
+            peers.Live.open(me, name != "laptop")?
         } }
-        out = match what {
-            .Look => p.look()?,
-            .Broke => { p.disconnected(); [] },
-            .Frame { f } => match relay.read_from_relay(f) {
-                .There { devices } => p.connected(devices)?,
-                .Came { device } => p.came(device)?,
-                .Left { device } => { p.left(device); p.look()? },
-                .From { device, data } => p.hear(device, data)?,
-                _ => [],
-            },
-        }
-        g.running.insert(who, p)
+        l.take(e)?
+        orders = Orders.take()
+        g.running.insert(who, l)
         if who == NEW && g.has_link && !g.has_joined {
             let s = vault.load()?
             if peers.finish_joining(mut s)?.is_some() {
@@ -82,59 +106,110 @@ priv fn Stage.with_peer(mut g: Stage, who: u64, what: Event) needs { crypto.Cryp
     } } catch {
         vault.Problem { message } => fail simulation.devices.unexpected("$name: $message"),
         sync.Trouble { message, .. } => fail simulation.devices.unexpected("$name: $message"),
-        e => fail simulation.devices.unexpected("The database does not open: $e"),
+        x => fail simulation.devices.unexpected("The database does not open: $x"),
     }
-    if g.lines[who].conn == 0 { return }
-    for o in out {
-        if o.data.len() + 17 > relay.MOST_BYTES { fail simulation.broken("what is sent fits into a frame", "${o.data.len()} bytes") }
-        g.lines[who].up.push(relay.send_frame(o.to, o.data))
+    simulation.Time.set_skew(0)
+    for o in orders { g.obey(who, o.clone())? }
+}
+
+priv fn Stage.obey(mut g: Stage, who: u64, o: Order) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    match o {
+        .Open { line, room, device, pass } => {
+            if !g.online.contains(who) { g.with_live(who, .Ended { line, why: 0u32 })?; return }
+            g.last_id += 1
+            let id = g.last_id
+            g.conns.push(Conn { who, line, id, room })
+            let all = g.rooms[room].enter(id, device, pass, now_ms())
+            g.follow(all)?
+        },
+        .Send { line, data } => {
+            if data.len() > relay.MOST_BYTES { fail simulation.broken("what is sent fits into a frame", "${data.len()} bytes") }
+            if g.at(who, line) is .Some(i) { g.conns[i].up.push(data.clone()) }
+        },
+        .End { line } => if g.at(who, line) is .Some(i) {
+            let c = g.conns[i].clone()
+            g.conns.retain { x => x.id != c.id }
+            let all = g.rooms[c.room].leave(c.id)
+            g.follow(all)?
+        },
     }
 }
 
-priv enum Event { Look, Broke, Frame { f: Vec<u8> } }
+priv fn Stage.at(g: Stage, who: u64, line: u64) -> Option<u64> {
+    for i in 0..g.conns.len() { if g.conns[i].who == who && g.conns[i].line == line { return .Some(i) } }
+    .None
+}
 
-/// What the relay wants done.
+priv fn Stage.with_id(g: Stage, id: u64) -> Option<u64> {
+    for i in 0..g.conns.len() { if g.conns[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// What a relay wants done.
 priv fn Stage.follow(mut g: Stage, all: Vec<relay.Do>) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     for d in all {
         match d {
-            .Send { conn, frame } => for i in 0..g.lines.len() { if g.lines[i].conn == conn { g.lines[i].down.push(frame.clone()) } },
-            .End { conn, why } => for i in 0..g.lines.len() { if g.lines[i].conn == conn {
-                if why == relay.TOO_FAST || why == relay.BAD_FRAME || why == relay.BAD_PASS { fail simulation.broken("a relay ends no connection of a good device", "${g.name(i)} for $why") }
-                g.drop_line(i)?
-            } },
+            .Send { conn, frame } => if g.with_id(conn) is .Some(i) { g.conns[i].down.push(frame.clone()) },
+            .End { conn, why } => if g.with_id(conn) is .Some(i) {
+                let c = g.conns[i].clone()
+                if why == relay.TOO_FAST || why == relay.BAD_FRAME || why == relay.BAD_PASS { fail simulation.broken("a relay ends no connection of a good device", "${g.name(c.who)} for $why") }
+                if why == relay.SHUT_OUT && !g.world.people[c.who].is_removed { fail simulation.broken("only who was removed is shut out", g.name(c.who)) }
+                g.conns.retain { x => x.id != c.id }
+                g.with_live(c.who, .Ended { line: c.line, why })?
+            },
         }
     }
 }
 
-priv fn Stage.drop_line(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    g.lines[who] = Line {}
-    if g.running.contains(who) { g.with_peer(who, .Broke)? }
-}
-
+/// The network of a device is there again. Its program tries again once its pause is over.
 pub fn Stage.connect(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     if who == NEW && !g.has_link { return }
-    g.conns += 1
-    let conn = g.conns
-    // The relay may not know yet that the old connection broke.
-    if g.lines[who].conn != 0 { g.drop_line(who)? }
-    g.lines[who] = Line { conn }
-    let device = g.world.people[who].device.clone()
-    let all = g.room.enter(conn, device, relay.pass_of(std.bytes.of_str(KEY), device), now_ms())
-    g.follow(all)?
+    if g.is_connected(who) { g.cut(who, true)? }
+    let _ = g.online.insert(who)
+    g.look(who)?
 }
 
-/// A connection breaks. With `is_unseen` the relay learns it only when the device is back.
+/// The network goes away. With `is_unseen` the relay learns it only when the device is back.
 pub fn Stage.cut(mut g: Stage, who: u64, is_unseen: bool) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    let conn = g.lines[who].conn
-    if conn == 0 { return }
-    g.drop_line(who)?
-    if !is_unseen { let all = g.room.leave(conn); g.follow(all)? }
+    let _ = g.online.remove(who)
+    loop {
+        let at: Option<u64> = .None
+        for i in 0..g.conns.len() { if g.conns[i].who == who { at = .Some(i) } }
+        let .Some(i) = at else { return }
+        let c = g.conns[i].clone()
+        g.conns.retain { x => x.id != c.id }
+        if g.running.contains(who) { g.with_live(who, .Ended { line: c.line, why: 0u32 })? }
+        if !is_unseen { let all = g.rooms[c.room].leave(c.id); g.follow(all)? }
+    }
 }
 
 /// The program ends and starts again.
 pub fn Stage.restart(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    g.cut(who, false)?
+    let was_online = g.online.contains(who)
+    g.end_program(who)?
+    if was_online { g.connect(who)? }
+}
+
+priv fn Stage.end_program(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
     let _ = g.running.remove(who)
+    g.cut(who, false)?
+}
+
+/// The owner has all devices use another relay from now on.
+pub fn Stage.switch(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
+    simulation.Time.set_skew(g.world.people[by].skew)
+    defer simulation.Time.set_skew(0)
+    // Now and then it is one from before.
+    let next = if g.rooms.len() > 3 { now_ms().to_u64() / 1000 % g.rooms.len() } else { g.rooms.len() }
+    if next == g.rooms.len() { g.rooms.push(new_room(next)) }
+    try { provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log } {
+        let s = vault.load()?
+        let .Some(me) = sync.me()? else { return "ok: is out" }
+        let keys = g.world.current_keys(by, mut s, me) catch { vault.Problem { .. } => return "refused: waits for the new phrase" }
+        peers.use_relay(mut s, keys, room_of(next))?
+    } } catch { vault.Problem { message } => fail simulation.devices.unexpected(message), sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), _ => fail simulation.devices.unexpected("The database does not open") }
+    g.look(by)?
+    "ok: uses another"
 }
 
 /// An approver shows a link, and the laptop takes it.
@@ -143,10 +218,12 @@ pub fn Stage.invite(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ff
     simulation.Time.set_skew(g.world.people[by].skew)
     defer simulation.Time.set_skew(0)
     try {
-        let text = provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Desk } { peers.invite(the_room())?.text() }
+        let text = provide { host.Sqlite("${g.folder}/${g.name(by)}.db", false), db.Log, db.Desk } {
+            if peers.room()?.is_none() { return "ok: has no relay yet" }
+            peers.invite()?.text()
+        }
         let link = peers.read_link(text)?
-        g.drop_line(NEW)?
-        let _ = g.running.remove(NEW)
+        g.end_program(NEW)?
         provide { host.Sqlite("${g.folder}/${g.name(NEW)}.db", false), db.Log } { sync.forget()?; let _ = peers.start_joining(link, g.name(NEW), "cli")? }
         g.world.people[NEW].device = link.way.device.clone()
     } catch { vault.Problem { message } | sync.Trouble { message, .. } => fail simulation.devices.unexpected(message), simulation.Broken { rule, detail } => fail simulation.Broken { rule, detail }, _ => fail simulation.devices.unexpected("The database does not open") }
@@ -172,57 +249,53 @@ pub fn Stage.admit(mut g: Stage, by: u64) -> str needs { crypto.Crypto, host.Ffi
     done
 }
 
-/// Shuts a removed device out, as the app does that removed it.
-pub fn Stage.shut_out(mut g: Stage, by: u64, device: str) { if g.is_connected(by) { g.lines[by].up.push(relay.shut_out_frame(device, relay.proof_of(std.bytes.of_str(KEY), device))) } }
-
 /// A program looks what there is to do, as it does every few seconds and after something was written.
-pub fn Stage.look(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } { if g.is_connected(who) { g.with_peer(who, .Look)? } }
+pub fn Stage.look(mut g: Stage, who: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } { if g.online.contains(who) { g.with_live(who, .Quiet)? } }
 
-/// The lines on which something is on its way: twice the person, and one more for what comes down.
+/// What is on its way: twice the number of the connection, and one more for what comes down.
 pub fn Stage.busy(g: Stage) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..g.lines.len() {
-        if !g.lines[i].up.is_empty() { out.push(i * 2) }
-        if !g.lines[i].down.is_empty() { out.push(i * 2 + 1) }
+    for c in g.conns {
+        if !c.up.is_empty() { out.push(c.id * 2) }
+        if !c.down.is_empty() { out.push(c.id * 2 + 1) }
     }
     out
 }
 
-/// The next frame of a line arrives.
+/// The next frame of a connection arrives.
 pub fn Stage.pass(mut g: Stage, line: u64, trick: Trick, at: u64) needs { crypto.Crypto, host.Ffi, std.sys.Fs, simulation.Time, std.sys.Clock } fails { simulation.Broken } {
-    let who = line / 2
+    let .Some(i) = g.with_id(line / 2) else { return }
     g.passed += 1
     if line % 2 == 0 {
-        if g.lines[who].up.is_empty() { return }
-        let f = g.lines[who].up[0].clone()
-        g.lines[who].up = g.lines[who].up.slice(1, g.lines[who].up.len())
-        let all = g.room.hear(g.lines[who].conn, f, now_ms())
+        if g.conns[i].up.is_empty() { return }
+        let f = g.conns[i].up[0].clone()
+        g.conns[i].up = g.conns[i].up.slice(1, g.conns[i].up.len())
+        let all = g.rooms[g.conns[i].room].hear(g.conns[i].id, f, now_ms())
         return g.follow(all)?
     }
-    if g.lines[who].down.is_empty() { return }
-    let f = g.lines[who].down[0].clone()
-    g.lines[who].down = g.lines[who].down.slice(1, g.lines[who].down.len())
+    if g.conns[i].down.is_empty() { return }
+    let f = g.conns[i].down[0].clone()
+    g.conns[i].down = g.conns[i].down.slice(1, g.conns[i].down.len())
+    let c = g.conns[i].clone()
     let is_between = f[0] == 1
-    if is_between && g.seen.len() < 200 { g.seen.push((who, f.clone())) }
+    if is_between && g.seen.len() < 200 { g.seen.push((c.who, f.clone())) }
     if is_between {
         match trick {
             .Lose => return,
-            .Twice => g.with_peer(who, .Frame { f: f.clone() })?,
-            .Change => if f.len() > 17 { let i = 17 + at % (f.len() - 17); f[i] = f[i] ^ 1 },
-            .Swap => if !g.lines[who].down.is_empty() {
-                let next = g.lines[who].down[0].clone()
-                g.lines[who].down[0] = f
+            .Twice => g.with_live(c.who, .Frame { line: c.line, data: f.clone() })?,
+            .Change => if f.len() > 17 { let n = 17 + at % (f.len() - 17); f[n] = f[n] ^ 1 },
+            .Swap => if !c.down.is_empty() {
+                let next = c.down[0].clone()
+                g.conns[i].down[0] = f
                 f = next
             },
-            .Again => g.with_peer(who, .Frame { f: [f[i] for i in 0..17u64] })?,
+            .Again => g.with_live(c.who, .Frame { line: c.line, data: [f[n] for n in 0..17u64] })?,
             .Old => if !g.seen.is_empty() {
                 let (to, old) = g.seen[at % g.seen.len()].clone()
-                if to == who { g.with_peer(who, .Frame { f: old })? }
+                if to == c.who { g.with_live(c.who, .Frame { line: c.line, data: old })? }
             },
             .None => {},
         }
-        // What the trick did can have ended it.
-        if g.lines[who].conn == 0 { return }
     }
-    g.with_peer(who, .Frame { f })?
+    g.with_live(c.who, .Frame { line: c.line, data: f })?
 }

@@ -85,6 +85,11 @@ pub extern "C" fn inkan_bell_take() -> u64 {
     })
 }
 
+/// Runs something that nobody waits for.
+pub fn spawn(work: impl Future<Output = ()> + Send + 'static) -> AbortHandle {
+    RUNTIME.spawn(work).abort_handle()
+}
+
 /// Starts `work` and answers `[id: u64, descriptor: i32]`, little endian.
 pub fn start(work: impl Future<Output = Reply> + Send + 'static) -> Reply {
     let failed = |e: std::io::Error| Failure::new(ERR_INTERNAL, e.to_string());

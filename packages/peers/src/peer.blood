@@ -28,6 +28,8 @@ priv struct Talk {
     /// Items and letters that it has from elsewhere.
     priv knows: Set<str> = Set.new()
     priv knows_letters: Map<str, str> = Map.new()
+    /// The relay's room that it was let into in this connection.
+    priv entered: str = ""
     /// What of it this device refused since it said so last.
     priv refused: Vec<str> = []
 }
@@ -113,9 +115,8 @@ priv fn Peer.device(p: Peer, id: str) -> Option<Other> {
 /// Whether what a device passes on counts as the owner's: see `is_trusted`. Who let this one in counts from the start.
 priv fn Peer.trusts(p: Peer, id: str) -> bool { is_trusted(p.state, id) || (p.joining is .Some(j) && j.guide is .Some(g) && g.device == id) }
 
-/// Whether a device may pass on what others wrote before they were removed, and keeps requests for those that are away:
-/// the owner's own, and a computer that the owner chose for it.
-pub fn is_trusted(s: vault.State, device: str) -> bool { s.devices.get_view(device) is .Some(d) && !d.is_removed && (d.is_approver || s.point(device).is_some()) }
+/// Whether a device may pass on what others wrote before they were removed, and keeps all requests: one that approves.
+pub fn is_trusted(s: vault.State, device: str) -> bool { s.devices.get_view(device) is .Some(d) && !d.is_removed && d.is_approver }
 
 // ---- What the relay says ----
 
@@ -242,6 +243,7 @@ priv fn Peer.take_words(mut p: Peer, mut l: Talk, d: Other, plain: [u8], mut out
         .Give { log, from, after, items, rev_from, rev, letters, told } => p.take_gift(mut l, d, Gift { log: log.clone(), from, after, items: items.clone(), rev_from, rev, letters: letters.clone(), told: told.clone() }, mut out)?,
         .Ask { blob, at } => give_part(p, mut l, d, blob, at, mut out)?,
         .Part { blob, at, size } => take_part(mut p, d.id, blob, at, size, bytes)?,
+        .Enter { way, key } => if p.trusts(d.id) && way.device == p.me.device { keep<Given>(GIVEN, .Some(Given { way: way.clone(), key: key.clone() }))? },
     }
 }
 
@@ -270,12 +272,16 @@ priv fn Peer.take_gift(mut p: Peer, mut l: Talk, d: Other, g: Gift, mut out: Vec
     let fits = (g.from <= here.after || g.from == 0) && (g.rev_from <= here.rev || g.rev_from == 0) && g.after >= g.from && g.after < MOST * 1000 && g.rev >= g.rev_from && vault.is_time(g.rev.to_i64())
     if fits {
         let taken = p.state.take(g.items, p.trusts(d.id))?
+        // What it gives, it has.
+        let has: Vec<str> = []
         for signed in g.items {
             let id = (vault.read_item(signed.text) catch { vault.Problem { .. } => continue }).id
+            has.push(id.clone())
             let _ = l.knows.insert(mark_of(signed))
             for other in g.told { if p.talks.get_cloned(other) is .Some(x) { let _ = x.knows.insert(mark_of(signed)); p.talks.insert(other.clone(), x) } }
             if taken.refused.contains(id) { keep_in_limbo(Waiting { id: id.clone(), from: d.id.clone(), is_vouched: p.trusts(d.id), signed: signed.clone() })?; l.refused.push(id) }
         }
+        vault.Log.settle(has)?
         if taken.has_changed { p.has_new_items = true }
         for letter in g.letters {
             l.knows_letters.insert("${letter.kind}/${letter.id}", letter.text.clone())
@@ -314,11 +320,15 @@ pub fn Peer.look(mut p: Peer) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, syn
     let now = vault.now()
     for id in p.there.items_view().to_vec() {
         let .Some(d) = p.device(id) else {
-            let _ = p.talks.remove(id)
+            if p.talks.remove(id) is .Some(known) { say_removed(p, known, id, mut out)? }
             continue
         }
         let is_new = !p.talks.contains(id)
         let l = p.talks.remove(id) ?? Talk { since: now }
+        if l.is_met && p.state.relay is .Some(r) && l.entered != r.room {
+            l.entered = r.room.clone()
+            if missing_way(p.state, id)? is .Some(g) { say(p, mut l, id, .Enter { way: g.way.clone(), key: g.key.clone() }, mut out)? }
+        }
         let is_late = (!l.is_met || l.is_busy) && (now - l.since > LATE_MS || now < l.since)
         // The other one begins, unless it does not know of this device yet.
         if is_late || (is_new && (p.begins(id) || p.strangers.remove(id))) { p.begin_again(mut l, d, mut out)? } else if l.is_met && !l.is_busy { p.give(mut l, d, mut out)? }
@@ -328,6 +338,17 @@ pub fn Peer.look(mut p: Peer) -> Vec<Out> needs { crypto.Crypto, sync.Blobs, syn
     welcome(mut p, mut out)?
     fetch(mut p, mut out)?
     out
+}
+
+/// The last thing that a device hears is that the owner removed it.
+priv fn say_removed(p: Peer, known: Talk, id: str, mut out: Vec<Out>) needs { crypto.Crypto, vault.Log } fails { vault.Problem } {
+    let l = known.clone()
+    if !l.is_met { return }
+    for row in vault.Log.rows()? {
+        if !(vault.read_item(row.signed.text)?.body is .Remove { device } && device == id) { continue }
+        let at = l.have.clone()
+        return say(p, mut l, id, .Give { log: p.log.clone(), from: at.after, after: at.after, items: [row.signed.clone()], rev_from: at.rev, rev: at.rev, letters: [], told: [] }, mut out)?
+    }
 }
 
 /// Gives a device what it lacks, a page at a time.

@@ -32,6 +32,9 @@ pub struct Point { pub device: str, pub url: str, pub rank: i64, pub was: str = 
 /// What the newest `Primary` item says.
 priv struct Primary { priv item: str = "", priv epoch: u64 = 0, priv term: u64 = 0, priv points: Vec<Point> = [] }
 
+/// What the newest `Relay` item says.
+pub struct Relay { pub url: str, pub room: str, pub ways: Vec<Lock>, pub at: i64, priv item: str, priv epoch: u64 }
+
 pub struct Version {
     pub id: str
     pub by: str
@@ -58,6 +61,7 @@ pub struct State {
     priv primary: Primary
     /// What was said last of each computer, by its device.
     priv places: Map<str, Point>
+    pub relay: Option<Relay> = .None
     /// What phrases signed but other phrases, each with the one that signed it.
     priv owned: Vec<(str, str)> = []
     priv merged: Vec<Merged> = []
@@ -198,6 +202,10 @@ priv fn check_rules(s: State, item: Item, is_vouched: bool) needs { crypto.Crypt
             if !is_owner { fail Refusal.NotAllowed }
             if !is_time(at) || rank > MOST_RANK || rank < 0 - MOST_RANK { fail Refusal.Damaged }
         },
+        .Relay { at, .. } => {
+            if !is_owner { fail Refusal.NotAllowed }
+            if !is_time(at) { fail Refusal.Damaged }
+        },
         .Device { device, .. } => if !is_owner || !is_id(device) { fail Refusal.NotAllowed },
         .Remove { .. } | .Primary { .. } => if !is_owner { fail Refusal.NotAllowed },
         // Its device signed it, and a phrase too: neither who has a device's files nor who has an old phrase can make one.
@@ -287,6 +295,10 @@ pub fn State.apply(mut s: State, item: Item) {
         .Point { at, device, url, rank, is_on, was } => {
             let is_old = s.places.get_cloned(device) is .Some(p) && !is_newer((item.epoch, at.to_u64(), item.id.clone()), (p.epoch, p.at.to_u64(), p.item.clone()))
             if !is_old { s.places.insert(device.clone(), Point { device: device.clone(), url: url.clone(), rank, was: was.clone(), is_on, item: item.id.clone(), epoch: item.epoch, at }) }
+        },
+        .Relay { at, url, room, ways } => {
+            let is_old = s.relay is .Some(r) && !is_newer((item.epoch, at.to_u64(), item.id.clone()), (r.epoch, r.at.to_u64(), r.item.clone()))
+            if !is_old { s.relay = .Some(Relay { url: url.clone(), room: room.clone(), ways: ways.clone(), at, item: item.id.clone(), epoch: item.epoch }) }
         },
         .Primary { term, device, url, standbys } => if is_newer((item.epoch, term, item.id.clone()), (s.primary.epoch, s.primary.term, s.primary.item.clone())) {
             let points: Vec<Point> = [Point { device: device.clone(), url: url.clone(), rank: 0 }]

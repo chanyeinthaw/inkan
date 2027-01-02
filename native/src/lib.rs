@@ -13,6 +13,8 @@ mod job;
 #[cfg(feature = "host")]
 mod qr;
 #[cfg(feature = "host")]
+mod relay;
+#[cfg(feature = "host")]
 mod socket;
 #[cfg(feature = "host")]
 mod sqlite;
