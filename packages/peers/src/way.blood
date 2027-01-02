@@ -30,7 +30,7 @@ pub fn Room.way_for(r: Room, device: str) -> Way fails { vault.Problem } { Way {
 pub fn room() -> Option<Room> needs { vault.Log } fails { vault.Problem } { kept<Room>(ROOM)? }
 
 /// The room in this program, for others on the same computer, and the port that it listens on.
-priv const HERE: str = "here"
+priv const HERE: str = "room here"
 priv const PORT: u32 = 46526
 
 /// Has others on this computer reach the vault through this device. The program then runs a `relay.Door` with what this

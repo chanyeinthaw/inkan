@@ -273,7 +273,7 @@ priv fn vault_command(command: str, args: Vec<str>, w: Words, dir: str) -> u8 ne
             if !d.through.is_empty() { marks.push("through ${device_name(h.s, d.through)}") }
             if d.id != h.me.device { marks.push(if online.there.contains(d.id) { "online" } else { seen_text(peers.seen_at(d.id)?) }) }
             if d.id == h.me.device { marks.push("this computer") }
-            print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.box)?}\n")?
+            print("${d.name}  ${std.text.join(marks, ", ")}  ${vault.fingerprint(d.sign)?}\n")?
         },
         "import" => import(mut h, w, dir)?,
         "export" => export(mut h, w, args, dir)?,

@@ -522,7 +522,7 @@ priv fn empty(mut s: vault.State, me: vault.Me, entry: str, field: str) needs { 
 
 pub fn tell_asks(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } { tell(d, .Asked { all: [ask_of(s, t) for t in peers.tickets(s)?] }) }
 
-priv fn tell_guests(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, sync.Desk, std.sys.Clock } fails { vault.Problem } {
+priv fn tell_guests(d: std.sync.Channel<News>, s: vault.State) needs { Native, crypto.Crypto, sync.Desk } fails { vault.Problem } {
     tell(d, .Guests { all: [Guest { device: g.device.clone(), name: g.name.clone(), kind: g.kind.clone(), mark: g.mark()? } for g in peers.guests(s)?] })
 }
 

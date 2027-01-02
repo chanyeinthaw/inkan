@@ -117,6 +117,7 @@ pub fn Live.is_ready(l: Live) -> bool { l.routes.is_empty() || (l.routes.any({ r
 
 /// Why there is no connection, in words for people.
 pub fn Standing.problem(s: Standing) -> str {
+    if s.url.is_empty() { return "No relay yet" }
     match s.why {
         relay.SHUT_OUT => "This device was removed",
         relay.FULL => "The relay has no room for another device",

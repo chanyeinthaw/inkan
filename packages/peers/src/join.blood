@@ -5,7 +5,7 @@ namespace peers
 
 /// On the approver: links that were shown, who came with one, and what those who were let in get first.
 priv const INVITE: str = "invite"
-priv const JOINING: str = "join"
+priv const JOINING: str = "guest"
 priv const WELCOMED: str = "welcome"
 /// Who came with a link and was not let in.
 priv const TURNED_DOWN: str = "turned down"

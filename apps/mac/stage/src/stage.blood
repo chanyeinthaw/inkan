@@ -101,7 +101,7 @@ priv fn knock() needs { crypto.Crypto, sync.Desk, vault.Log, std.sys.Clock } fai
     let link = peers.invite()?
     let phone = vault.Me { device: link.way.device.clone(), ..vault.new_me()? }
     let who = vault.introduce(phone, "iPhone", "iphone")?
-    sync.Desk.put("join", who.device, vault.now(), std.json.encode(who))?
+    sync.Desk.put("guest", who.device, vault.now(), std.json.encode(who))?
 }
 
 /// Fills the vault with what the mockups show.
