@@ -101,7 +101,11 @@ interface Replies {
   'passkey.use': { auth_data: string; signature: string; handle: string }
   'file.add': { file: string }
   'file.open': { path: string }
+  'file.remove': object
+  'entry.trash': object
+  'entry.erase': object
   'backup.save': { entries: number }
+  'backup.restore': { count: number }
 }
 type Call = <N extends keyof Replies>(name: N, input?: object) => Promise<Replies[N]>
 
@@ -649,6 +653,47 @@ try {
     )
     const got = await chrome.download(id, file, key?.value ?? '')
     assert.deepEqual(Buffer.from(got ?? []), content)
+  })
+
+  await step('a backup has removed files too, and brings back only what is gone', async () => {
+    const solo = await app('solo', undefined, false)
+    const words = (await solo.call('phrase.new')).words.join(' ')
+    const about = { phrase: words, name: 'Solo', kind: 'iphone' }
+    const { keys: own } = await solo.call('vault.create', about)
+    const note = (value: string) =>
+      solo.call('entry.save', {
+        fields: Object.entries({ kind: 'note', title: 'Note', value }).map(([name, value]) => ({
+          name,
+          value,
+        })),
+      })
+    const [one, other] = [await note('one'), await note('other')]
+    await writeFile(`${home}/plan.txt`, 'the plan')
+    const { file } = await solo.call('file.add', {
+      id: other.id,
+      path: `${home}/plan.txt`,
+      name: 'plan.txt',
+    })
+    await solo.call('file.remove', { id: other.id, file })
+    const path = `${home}/solo.inkan`
+    await solo.call('backup.save', { path })
+
+    await solo.call('entry.trash', { id: one.id })
+    await solo.call('entry.erase', { id: one.id })
+    assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 1)
+    assert.equal((await solo.call('backup.restore', { path, keys: own })).count, 0)
+    assert.equal((await solo.call('entries')).entries.length, 2)
+    solo.end()
+
+    const again = await app('solo-again', undefined, false)
+    const { keys: mine } = await again.call('vault.recover', { ...about, path })
+    const { versions } = await again.call('entry.history', { id: other.id })
+    const field = `file:${file}`
+    const version = versions.findLast(version => version.field === field)?.id
+    await again.call('entry.rollback', { id: other.id, field, version })
+    const opened = await again.call('file.open', { id: other.id, file, keys: mine })
+    assert.equal(await readFile(opened.path, 'utf8'), 'the plan')
+    again.end()
   })
 
   await step('the owner sees who opened what, and a laptop only itself', async () => {

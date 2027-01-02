@@ -52,8 +52,10 @@ pub fn generate(options: Options) -> str needs { std.sys.Random } fails { std.os
     let symbols = if options.has_symbols { SYMBOLS.clone() } else { "" }
     let all = "$letters$digits$symbols"
     let chars: Vec<str> = []
-    let numbers = if options.has_numbers { std.num.min(options.min_numbers, length / 3) } else { 0 }
-    let marks = if options.has_symbols { std.num.min(options.min_symbols, length / 3) } else { 0 }
+    let (numbers, marks): (u64, u64) = (if options.has_numbers { options.min_numbers } else { 0 }, if options.has_symbols { options.min_symbols } else { 0 })
+    // When not all fit, there is still one of each.
+    marks = std.num.min(marks, length - 1 - std.num.min(numbers, 1))
+    numbers = std.num.min(numbers, length - 1 - marks)
     for _ in 0..numbers { chars.push(one_of(digits)?) }
     for _ in 0..marks { chars.push(one_of(symbols)?) }
     // A letter always, so that it also fits where a site wants one.

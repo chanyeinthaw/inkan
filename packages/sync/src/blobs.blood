@@ -111,8 +111,8 @@ priv const KEEP_FILES_MS: i64 = 2_592_000_000
 /// A file may be there before the item that names it.
 priv const NEW_FILE_MS: i64 = 86_400_000
 
-/// Deletes from `folder` what no entry has had for 30 days, and what belonged to erased entries.
-pub fn sweep_files(s: vault.State, folder: str) needs { std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+/// The blobs of all files that entries have now, or had in the last 30 days and may get back.
+priv fn kept_blobs(s: vault.State) -> Set<str> needs { std.sys.Clock } {
     let kept: Set<str> = Set.new()
     for e in s.entries.values() {
         for field in e.fields.keys() {
@@ -125,6 +125,12 @@ pub fn sweep_files(s: vault.State, folder: str) needs { std.sys.Clock, std.sys.F
             }
         }
     }
+    kept
+}
+
+/// Deletes from `folder` what no entry has had for 30 days, and what belonged to erased entries.
+pub fn sweep_files(s: vault.State, folder: str) needs { std.sys.Clock, std.sys.Fs } fails { vault.Problem } {
+    let kept = kept_blobs(s)
     if !(std.sys.Fs.exists(folder) ?? false) { return }
     try {
         for file in std.sys.Fs.list(folder)? {

@@ -64,24 +64,29 @@ priv fn push_string(mut out: Vec<u8>, s: [u8]) {
     for x in s { out.push(x) }
 }
 
-/// What kind a public key is, from its own form in SSH.
+/// What kind a public key is, from its own form in SSH. None when anything but the key is in it, which could be secret.
 priv fn algorithm(public: Vec<u8>) -> Option<(str, str)> {
     let b = Bytes { all: public.clone() }
     let .Some(name) = b.string() else { return .None }
     let type = std.text.from_utf8_lossy(name)
-    let about = match type {
-        "ssh-ed25519" => "Ed25519",
-        "ssh-rsa" => {
-            let _ = b.string()
-            "RSA ${bits(b.string() ?? [])}"
-        },
-        "ecdsa-sha2-nistp256" => "ECDSA P-256",
-        "ecdsa-sha2-nistp384" => "ECDSA P-384",
-        "ecdsa-sha2-nistp521" => "ECDSA P-521",
-        "ssh-dss" => "DSA",
-        "sk-ssh-ed25519@openssh.com" | "sk-ecdsa-sha2-nistp256@openssh.com" => "Security key",
+    let (about, count): (str, u64) = match type {
+        "ssh-ed25519" => ("Ed25519", 1),
+        "ssh-rsa" => ("RSA", 2),
+        "ecdsa-sha2-nistp256" => ("ECDSA P-256", 2),
+        "ecdsa-sha2-nistp384" => ("ECDSA P-384", 2),
+        "ecdsa-sha2-nistp521" => ("ECDSA P-521", 2),
+        "ssh-dss" => ("DSA", 4),
+        "sk-ssh-ed25519@openssh.com" => ("Security key", 2),
+        "sk-ecdsa-sha2-nistp256@openssh.com" => ("Security key", 3),
         _ => return .None,
     }
+    let last: Vec<u8> = []
+    for _ in 0..count {
+        let .Some(part) = b.string() else { return .None }
+        last = part
+    }
+    if b.at != public.len() { return .None }
+    if type == "ssh-rsa" { about = "RSA ${bits(last)}" }
     .Some((type, about))
 }
 

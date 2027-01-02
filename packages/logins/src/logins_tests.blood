@@ -25,6 +25,26 @@ test "password length and enabled classes" {
     }
 }
 
+test "minimums are met when they fit" {
+    provide { std.sys.Random.Live } {
+        for (numbers, symbols, least, most) in [(7u64, 0u64, 7u64, 7u64), (4, 3, 4, 4), (9, 9, 1, 1)] {
+            let s = generate(Options { length: 8, min_numbers: numbers, min_symbols: symbols, has_symbols: symbols > 0 })?
+            let digits: u64 = 0
+            for i in 0..s.len() { if std.text.is_ascii_digit(s.byte(i)) { digits += 1 } }
+            assert digits >= least && digits <= most
+        }
+    }
+}
+
+test "websites under a shared name are not one website" {
+    for name in ["github.io", "duckdns.org", "blogspot.com", "co.uk", "www.duckdns.org", "anything.ck", "xn--55qx5d.cn"] { assert !matches(name, "https://other.${name.replace("www.", "")}") }
+    assert matches("duckdns.org", "https://www.duckdns.org") == false
+    assert matches("www.duckdns.org", "https://duckdns.org")
+    assert matches("city.kobe.jp", "https://login.city.kobe.jp")
+    assert !may_use("blogspot.com", "https://one.blogspot.com")
+    assert may_use("one.blogspot.com", "https://www.one.blogspot.com")
+}
+
 test "website authority and domain boundaries" {
     assert matches("other.org\nWWW.GitHub.COM./user", "HTTPS://Login.github.com./")
     assert matches("www.github.com", "https://github.com")

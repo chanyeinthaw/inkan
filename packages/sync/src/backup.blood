@@ -38,7 +38,8 @@ pub fn save_backup(s: vault.State, path: str) -> Saved needs { Blobs, crypto.Cry
     let head = BackupHead { inkan_backup: BACKUP, at: vault.now(), box: vault.base64(box) }
     let out = Saved { entries: living(s), files: 0, missing: 0 }
     let body = BackupBody { items: [r.signed.clone() for r in vault.Log.rows()?], files: [] }
-    for blob in blobs_of(s) { if Blobs.get(blob)?.is_some() { body.files.push(blob.clone()) } else { out.missing += 1 } }
+    for blob in kept_blobs(s).items_view() { if Blobs.has(blob)? { body.files.push(blob.clone()) } }
+    for blob in blobs_of(s) { if !body.files.contains(blob) { out.missing += 1 } }
     out.files = body.files.len()
     let bad = vault.problem("Cannot write $path")
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch { std.sys.IoError { kind, .. } => fail if kind == .Exists { vault.problem("$path exists already") } else { bad } }
@@ -168,8 +169,8 @@ pub fn Backup.compare(b: Backup, s: vault.State) -> Return {
     for e in b.state.entries.values() {
         if e.is_trashed() { continue }
         let .Some(now) = s.entries.get_view(e.id) else {
-            // It may have come back before, as a new entry.
-            if !s.entries.values().any({ x => !x.is_trashed() && is_alike(x, e) }) { out.gone.push(e.id.clone()) }
+            // It may have come back before, as a new entry, which the backup does not have.
+            if !s.entries.values().any({ x => !x.is_trashed() && !b.state.entries.contains(x.id) && is_alike(x, e) }) { out.gone.push(e.id.clone()) }
             continue
         }
         if now.is_trashed() { out.gone.push(e.id.clone()); continue }

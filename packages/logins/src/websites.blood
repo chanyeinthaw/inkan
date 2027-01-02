@@ -49,16 +49,12 @@ priv fn loopback(name: str) -> bool {
     name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)).is_ok()
 }
 
-/// Common second-level registries under country codes, plus shared hosting suffixes.
+/// Whether names below this one belong to different owners, as under `co.uk` and `github.io`.
 priv fn suffix(name: str) -> bool {
-    if name == "github.io" || name == "appspot.com" || name == "pages.dev" { return true }
     let parts = name.split(".")
     if parts.len() == 1 { return name != "localhost" }
-    if parts.len() != 2 || parts[1].len() != 2 { return false }
-    match parts[0] {
-        "ac" | "co" | "com" | "edu" | "go" | "gov" | "net" | "ne" | "org" | "or" | "mil" => true
-        _ => false
-    }
+    let above = std.text.join(parts.slice(1, parts.len()), ".")
+    SUFFIXES.contains(" $name ") || (SUFFIXES.contains(" *.$above ") && !SUFFIXES.contains(" !$name "))
 }
 
 priv fn accepts(saved: Site, page: Site) -> bool {
